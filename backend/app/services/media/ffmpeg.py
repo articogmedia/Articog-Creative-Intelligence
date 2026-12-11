@@ -1,12 +1,20 @@
 import json
 import math
 from pathlib import Path
+import re
 import shutil
 import subprocess
+from dataclasses import dataclass
 
 from fastapi import HTTPException, status
 
 from app.core.config import get_settings
+
+
+@dataclass(frozen=True)
+class TimestampedFrame:
+    timestamp_seconds: float
+    path: Path
 
 
 def probe_video(path: Path) -> dict:
@@ -120,6 +128,61 @@ def extract_keyframes(video_path: Path, output_directory: Path, interval_seconds
         ],
         output_directory,
     )
+
+
+def extract_timestamped_frames(
+    video_path: Path,
+    output_directory: Path,
+    duration_seconds: float,
+    max_frames: int = 8,
+) -> list[TimestampedFrame]:
+    settings = get_settings()
+    binary = shutil.which(settings.ffmpeg_bin)
+    if binary is None:
+        raise RuntimeError("FFmpeg is not installed or configured.")
+    if not math.isfinite(duration_seconds) or duration_seconds <= 0 or max_frames < 1:
+        raise ValueError("A positive video duration and frame limit are required.")
+
+    output_directory.mkdir(parents=True, exist_ok=True)
+    frame_count = min(max_frames, max(3, math.ceil(duration_seconds / 5)))
+    frames: list[TimestampedFrame] = []
+    for index in range(frame_count):
+        requested_time = duration_seconds * (index + 0.5) / frame_count
+        output_path = output_directory / f"review-frame-{index + 1:02d}.jpg"
+        try:
+            result = subprocess.run(
+                [
+                    binary,
+                    "-nostdin",
+                    "-v", "info",
+                    "-copyts",
+                    "-ss", f"{requested_time:.6f}",
+                    "-i", str(video_path),
+                    "-map", "0:v:0",
+                    "-frames:v", "1",
+                    "-vf", "scale=960:-2:force_original_aspect_ratio=decrease,showinfo",
+                    "-q:v", "3",
+                    "-f", "image2",
+                    str(output_path),
+                ],
+                check=True,
+                capture_output=True,
+                timeout=settings.media_timeout_seconds,
+            )
+        except subprocess.TimeoutExpired as error:
+            raise RuntimeError("Timestamped frame extraction exceeded the configured time limit.") from error
+        except subprocess.CalledProcessError as error:
+            raise RuntimeError("Timestamped frame extraction failed.") from error
+
+        log = result.stderr.decode("utf-8", errors="replace")
+        timestamp_match = re.search(r"pts_time:([0-9]+(?:\.[0-9]+)?)", log)
+        if timestamp_match is None or not output_path.is_file() or output_path.stat().st_size == 0:
+            raise RuntimeError("FFmpeg did not return a timestamped video frame.")
+        timestamp = float(timestamp_match.group(1))
+        if not math.isfinite(timestamp) or timestamp < 0:
+            raise RuntimeError("FFmpeg returned an invalid frame timestamp.")
+        frames.append(TimestampedFrame(timestamp_seconds=timestamp, path=output_path))
+    return frames
 
 
 def extract_audio(video_path: Path, output_path: Path) -> Path:

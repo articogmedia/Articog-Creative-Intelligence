@@ -37,6 +37,7 @@ class FindingSeverity(StrEnum):
 
 class EvidenceClass(StrEnum):
     MEASURED = "A"
+    MODEL_OBSERVATION = "B"
 
 
 class TechnicalCheckStatus(StrEnum):
@@ -258,7 +259,7 @@ class FindingRead(ApiSchema):
     comparison_key: str = Field(min_length=1, max_length=64)
     review_status: FindingReviewStatus = FindingReviewStatus.OPEN
     code: str
-    category: Literal["technical"]
+    category: Literal["technical", "visual"]
     severity: FindingSeverity
     title: str
     description: str

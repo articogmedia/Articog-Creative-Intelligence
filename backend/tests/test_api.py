@@ -24,11 +24,12 @@ from app.db.models import Asset, ConsentRecord, EvidenceRecord, Finding, Reviewe
 from app.db.session import SessionLocal, engine
 from app.main import app
 from app.services.ai.providers import (
-    AIProviderError,
+    AIProviderInvalidResponse,
     AIProviderRateLimited,
     AIProviderTimeout,
     AIProviderUnavailable,
     FindingBatch,
+    ProviderImage,
 )
 from app.services.ai.gemini import GeminiProvider
 
@@ -481,12 +482,43 @@ class ReviewApiTests(unittest.TestCase):
                     quote_or_observation="Measured silence interval: 1.250s from 1.250s to 2.500s.",
                 )
             )
+            visual_finding = Finding(
+                workspace_id="workspace-a",
+                job_id=job.id,
+                dedupe_key="visual-frame-key-000000000000000000000000000000",
+                code="VISUAL_PRODUCT_OBSCURED",
+                category="visual",
+                severity="should_fix",
+                title="Product is obscured",
+                description="The product is partly hidden in the supplied frame.",
+                suggested_fix="Reframe the shot so the product is visible.",
+                confidence=0.75,
+            )
+            session.add(visual_finding)
+            session.flush()
+            session.add(
+                EvidenceRecord(
+                    workspace_id="workspace-a",
+                    finding_id=visual_finding.id,
+                    asset_id=asset.id,
+                    start_seconds=2.5,
+                    end_seconds=2.5,
+                    evidence_type="gemini_frame_observation",
+                    evidence_class="B",
+                    quote_or_observation="The product is partly behind a foreground object.",
+                )
+            )
             job_id = job.id
             session.commit()
 
         response = self.client.get(f"/api/v1/jobs/{job_id}/findings", headers=self.auth)
         self.assertEqual(response.status_code, 200, response.text)
-        finding_read = response.json()["findings"][0]
+        finding_read = next(
+            item for item in response.json()["findings"] if item["code"] == "AUDIO_SILENCE_INTERVAL"
+        )
+        visual_read = next(
+            item for item in response.json()["findings"] if item["code"] == "VISUAL_PRODUCT_OBSCURED"
+        )
         self.assertEqual(finding_read["severity"], "must_fix")
         self.assertEqual(finding_read["review_status"], "open")
         self.assertEqual(
@@ -500,6 +532,9 @@ class ReviewApiTests(unittest.TestCase):
         self.assertEqual(evidence["start_seconds"], 1.25)
         self.assertEqual(evidence["end_seconds"], 2.5)
         self.assertIn("Measured silence interval", evidence["quote_or_observation"])
+        self.assertEqual(visual_read["category"], "visual")
+        self.assertEqual(visual_read["evidence"][0]["evidence_class"], "B")
+        self.assertEqual(visual_read["evidence"][0]["start_seconds"], 2.5)
         project_summary = self.client.get("/api/v1/projects", headers=self.auth).json()[0]
         self.assertEqual(project_summary["latest_job_id"], str(job_id))
         self.assertTrue(project_summary["latest_job_has_must_fix"])
@@ -746,6 +781,7 @@ class GeminiAdapterTests(unittest.IsolatedAsyncioTestCase):
     class Client:
         def __init__(self, response: object | Exception) -> None:
             self.response = response
+            self.calls = []
 
         async def __aenter__(self) -> "GeminiAdapterTests.Client":
             return self
@@ -755,7 +791,7 @@ class GeminiAdapterTests(unittest.IsolatedAsyncioTestCase):
             return None
 
         async def post(self, *args, **kwargs):
-            del args, kwargs
+            self.calls.append((args, kwargs))
             if isinstance(self.response, Exception):
                 raise self.response
             return self.response
@@ -790,8 +826,51 @@ class GeminiAdapterTests(unittest.IsolatedAsyncioTestCase):
                 {"candidates": [{"content": {"parts": [{"text": '{"findings":[{"made_up":true}]}'}]}}]},
             )
         )
-        with self.assertRaises(AIProviderError):
+        with self.assertRaises(AIProviderInvalidResponse):
             await GeminiProvider().generate_findings("test prompt")
+
+    @patch("app.services.ai.gemini.get_settings")
+    @patch("app.services.ai.gemini.httpx.AsyncClient")
+    async def test_frame_images_and_findings_schema_are_sent(self, client_factory, settings_factory) -> None:
+        settings_factory.return_value = self.settings()
+        client = self.Client(
+            self.Response(
+                200,
+                {
+                    "candidates": [
+                        {
+                            "content": {
+                                "parts": [
+                                    {
+                                        "text": (
+                                            '{"findings":[{"code":"VISUAL_TEXT_CROPPED",'
+                                            '"severity":"should_fix","title":"Text is cropped",'
+                                            '"description":"The title is clipped at the right edge.",'
+                                            '"suggested_fix":"Reposition the title within the safe area.",'
+                                            '"confidence":0.8,"evidence":[{"start_seconds":2.5,'
+                                            '"end_seconds":2.5,"evidence_type":"gemini_frame_observation",'
+                                            '"evidence_class":"B","quote_or_observation":"The final letter '
+                                            'touches the right edge at 2.5 seconds."}]}]}'
+                                        )
+                                    }
+                                ]
+                            }
+                        }
+                    ]
+                },
+            )
+        )
+        client_factory.return_value = client
+        image = ProviderImage(2.5, "image/jpeg", b"frame-bytes")
+        batch = await GeminiProvider().generate_findings("visual review prompt", [image])
+        request = client.calls[0][1]["json"]
+        parts = request["contents"][0]["parts"]
+        self.assertEqual(len(batch.findings), 1)
+        self.assertEqual(parts[0]["text"], "visual review prompt")
+        self.assertEqual(parts[2]["inline_data"]["mime_type"], "image/jpeg")
+        self.assertEqual(parts[2]["inline_data"]["data"], "ZnJhbWUtYnl0ZXM=")
+        self.assertEqual(request["generationConfig"]["responseMimeType"], "application/json")
+        self.assertIn("evidence", request["generationConfig"]["responseSchema"]["properties"]["findings"]["items"]["properties"])
 
 
 if __name__ == "__main__":

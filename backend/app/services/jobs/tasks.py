@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import logging
 from pathlib import Path
@@ -10,6 +11,8 @@ from app.core.config import get_settings
 from app.db.models import Asset, EvidenceRecord, Finding, Project, ReviewJob
 from app.db.session import SessionLocal
 from app.schemas.reviews import AssetCategory, JobStatus
+from app.services.ai.providers import FindingOutput
+from app.services.ai.visual_review import VisualReviewOutcome, run_visual_review
 from app.services.jobs.queue import create_celery_app
 from app.services.media.checks import (
     TechnicalChecksReport,
@@ -103,7 +106,15 @@ def process_review_job(job_id: str) -> None:
                 session.refresh(job)
                 if job.status == JobStatus.CANCELLED.value:
                     return
-                job.check_results_json = serialize_check_results(report.checks)
+                job.check_results_json = serialize_check_results(report.checks) + [
+                    {
+                        "check_id": "visual_review",
+                        "status": "incomplete",
+                        "message": "Visual review requires complete video metadata.",
+                        "measured_values": {},
+                        "error_code": "VIDEO_METADATA_INCOMPLETE",
+                    }
+                ]
                 job.status = JobStatus.FAILED.value
                 job.stage = "metadata_incomplete"
                 job.error_code = (
@@ -113,7 +124,15 @@ def process_review_job(job_id: str) -> None:
                 )
                 session.commit()
                 return
-            _save_report(session, job, asset, report)
+            update_stage("visual_review", 82)
+            visual_review = asyncio.run(
+                run_visual_review(
+                    video_path,
+                    float(report.metadata["duration_seconds"]),
+                    project,
+                )
+            )
+            _save_report(session, job, asset, report, visual_review)
         except ReviewCancelled:
             session.refresh(job)
             if job.status != JobStatus.CANCELLED.value:
@@ -124,9 +143,9 @@ def process_review_job(job_id: str) -> None:
             _fail_job(session, job, error.error_code)
             logger.warning("Review job %s failed: %s", job.id, error.error_code)
         except Exception:
-            logger.exception("Unexpected technical-check failure for review job %s", job.id)
+            logger.exception("Unexpected review-processing failure for review job %s", job.id)
             session.rollback()
-            _fail_job(session, job, "TECHNICAL_CHECK_FAILED")
+            _fail_job(session, job, "REVIEW_PROCESSING_FAILED")
             raise
 
 
@@ -145,11 +164,14 @@ def _save_report(
     job: ReviewJob,
     asset: Asset,
     report: TechnicalChecksReport,
+    visual_review: VisualReviewOutcome,
 ) -> None:
     session.refresh(job)
     if job.status == JobStatus.CANCELLED.value:
         raise ReviewCancelled()
-    job.check_results_json = serialize_check_results(report.checks)
+    job.check_results_json = serialize_check_results(report.checks) + [
+        visual_review.as_check_result()
+    ]
     asset.metadata_json = report.metadata or None
     job.stage = "saving_findings"
     job.progress = 95
@@ -195,11 +217,59 @@ def _save_report(
         )
         existing_keys.add(dedupe_key)
 
+    _save_visual_findings(session, job, asset, visual_review.findings, existing_keys)
+
     job.status = JobStatus.COMPLETED.value
     job.stage = "completed"
     job.progress = 100
     job.error_code = None
     session.commit()
+
+
+def _save_visual_findings(
+    session: Session,
+    job: ReviewJob,
+    asset: Asset,
+    findings: list[FindingOutput],
+    existing_keys: set[str],
+) -> None:
+    for draft in findings:
+        first_evidence = draft.evidence[0]
+        dedupe_key = _finding_key(
+            draft.code,
+            first_evidence.start_seconds,
+            first_evidence.end_seconds,
+        )
+        if dedupe_key in existing_keys:
+            continue
+        finding = Finding(
+            workspace_id=job.workspace_id,
+            job_id=job.id,
+            dedupe_key=dedupe_key,
+            code=draft.code,
+            category="visual",
+            severity=draft.severity.value,
+            title=draft.title,
+            description=draft.description,
+            suggested_fix=draft.suggested_fix,
+            confidence=draft.confidence,
+        )
+        session.add(finding)
+        session.flush()
+        for item in draft.evidence:
+            session.add(
+                EvidenceRecord(
+                    workspace_id=job.workspace_id,
+                    finding_id=finding.id,
+                    asset_id=asset.id,
+                    start_seconds=item.start_seconds,
+                    end_seconds=item.end_seconds,
+                    evidence_type=item.evidence_type,
+                    evidence_class=item.evidence_class.value,
+                    quote_or_observation=item.quote_or_observation,
+                )
+            )
+        existing_keys.add(dedupe_key)
 
 
 def _finding_key(code: str, start_seconds: float, end_seconds: float) -> str:

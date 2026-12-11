@@ -247,7 +247,9 @@ export default function ReviewReport({
       "VIDEO_FRAME_RATE_",
     ].some((prefix) => finding.code.startsWith(prefix)),
   );
-  const brokenFindings = findings.filter((finding) => !metadataFindings.includes(finding));
+  const brokenFindings = findings.filter(
+    (finding) => finding.category === "technical" && !metadataFindings.includes(finding),
+  );
   const fileState = getCheckDisplayState(job, ["metadata"], metadataFindings);
   const brokenState = getCheckDisplayState(
     job,
@@ -273,7 +275,7 @@ export default function ReviewReport({
         ? "Fix first"
         : "Stop / hold";
   const verdictExplanation = hasMustFix
-    ? "A measured must-fix issue needs review before this can proceed."
+    ? "A must-fix finding needs review before this can proceed."
     : !allChecksComplete
       ? "One or more technical checks are incomplete. This is not a pass."
       : rightsLoadState !== "loaded"
@@ -281,8 +283,8 @@ export default function ReviewReport({
         : !rightsComplete
           ? "Label and rights checks still need human confirmation. This is not a pass."
           : hasShouldFix
-            ? "Measured issues need review before this can proceed."
-            : "Creative effectiveness has not been assessed. No approval verdict is available.";
+            ? "Findings need review before this can proceed."
+            : "Frame observations do not assess overall creative effectiveness. No approval verdict is available.";
 
   const measuredDuration = job?.check_results_json.find((check) => check.check_id === "metadata")
     ?.measured_values.duration_seconds;
@@ -525,7 +527,7 @@ export default function ReviewReport({
               <h4>{title}</h4>
               <span className={`check-state ${checkStateClass(state)}`}>{state}</span>
               {title === "Does it do its job?" && (
-                <p>Creative effectiveness is not assessed by the current checks.</p>
+                <p>Frame observations do not score criteria or determine overall effectiveness.</p>
               )}
             </article>
           ))}
@@ -560,7 +562,7 @@ export default function ReviewReport({
           {videoType === "meta_ad" ? "Meta ad · Section 4.1" : "Brand film · Section 4.6"}
         </p>
         <p className="small muted">
-          These criteria are not assessed by the current technical checks.
+          These criteria are not scored. Frame observations are limited and do not assess audio or overall effectiveness.
         </p>
         <ul className="rubric-list">
           {REVIEW_RUBRICS[videoType].map((criterion) => (

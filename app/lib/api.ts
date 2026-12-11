@@ -390,7 +390,7 @@ export type FindingResponse = {
   comparison_key: string;
   review_status: "open" | "accepted" | "rejected" | "intentional";
   code: string;
-  category: "technical";
+  category: "technical" | "visual";
   severity: "must_fix" | "should_fix" | "can_accept";
   title: string;
   description: string;
@@ -402,7 +402,7 @@ export type FindingResponse = {
     start_seconds: number;
     end_seconds: number;
     evidence_type: string;
-    evidence_class: "A";
+    evidence_class: "A" | "B";
     quote_or_observation: string;
   }>;
 };

@@ -1,4 +1,5 @@
-from typing import Protocol
+from dataclasses import dataclass
+from typing import Literal, Protocol, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -23,7 +24,18 @@ class FindingBatch(BaseModel):
     findings: list[FindingOutput]
 
 
+@dataclass(frozen=True)
+class ProviderImage:
+    timestamp_seconds: float
+    mime_type: Literal["image/jpeg", "image/png"]
+    data: bytes
+
+
 class AIProviderError(RuntimeError):
+    pass
+
+
+class AIProviderInvalidResponse(AIProviderError):
     pass
 
 
@@ -42,5 +54,9 @@ class AIProviderUnavailable(AIProviderError):
 
 
 class AIProvider(Protocol):
-    async def generate_findings(self, prompt: str) -> FindingBatch:
+    async def generate_findings(
+        self,
+        prompt: str,
+        images: Sequence[ProviderImage] = (),
+    ) -> FindingBatch:
         """Return validated findings, or raise a typed provider error."""

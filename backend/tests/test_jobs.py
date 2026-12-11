@@ -12,7 +12,18 @@ from sqlalchemy.orm import sessionmaker
 
 from app.db.base import Base
 from app.db.models import Asset, EvidenceRecord, Finding, Project, ReviewJob
-from app.schemas.reviews import AssetCategory, JobStatus, VideoType
+from app.schemas.reviews import (
+    AssetCategory,
+    Evidence,
+    EvidenceClass,
+    FindingSeverity,
+    JobStatus,
+    TechnicalCheckStatus,
+    VideoType,
+)
+from app.services.ai.providers import FindingOutput
+from app.services.ai.visual_review import VisualReviewOutcome
+from app.services.media.ffmpeg import extract_timestamped_frames
 from video_fixtures import generate_video_fixtures
 
 
@@ -41,6 +52,7 @@ class ReviewJobProcessingTests(unittest.TestCase):
             ffmpeg_bin=ffmpeg,
             ffprobe_bin=ffprobe,
             media_timeout_seconds=30,
+            gemini_api_key="",
         )
         cls.engine = create_engine(f"sqlite:///{(cls.root / 'jobs.db').as_posix()}")
         cls.session_factory = sessionmaker(bind=cls.engine, expire_on_commit=False)
@@ -105,6 +117,7 @@ class ReviewJobProcessingTests(unittest.TestCase):
     def _run_task(self, job_id: str) -> None:
         with (
             patch.object(tasks, "get_settings", return_value=self.settings),
+            patch("app.services.ai.visual_review.get_settings", return_value=self.settings),
             patch("app.services.media.checks.get_settings", return_value=self.settings),
             patch("app.services.media.ffmpeg.get_settings", return_value=self.settings),
         ):
@@ -132,6 +145,11 @@ class ReviewJobProcessingTests(unittest.TestCase):
             self.assertEqual(job.progress, 100)
             self.assertTrue(job.check_results_json)
             self.assertTrue(all(result["status"] in {"complete", "incomplete"} for result in job.check_results_json))
+            visual_check = next(
+                result for result in job.check_results_json if result["check_id"] == "visual_review"
+            )
+            self.assertEqual(visual_check["status"], "incomplete")
+            self.assertEqual(visual_check["error_code"], "GEMINI_NOT_CONFIGURED")
             finding_count = session.scalar(
                 select(func.count(Finding.id)).where(Finding.job_id == job_id)
             )
@@ -151,6 +169,111 @@ class ReviewJobProcessingTests(unittest.TestCase):
                 select(func.count(Finding.id)).where(Finding.job_id == job_id)
             )
             self.assertEqual(repeated_count, finding_count)
+
+    def test_visual_findings_are_saved_with_model_observation_evidence(self) -> None:
+        job_id, _ = self._create_job(source=self.videos["clean"])
+        draft = FindingOutput(
+            code="VISUAL_TEXT_CROPPED",
+            severity=FindingSeverity.SHOULD_FIX,
+            title="Text is cropped",
+            description="A title is clipped at the right edge.",
+            suggested_fix="Reposition the title within the safe area.",
+            confidence=0.8,
+            evidence=[
+                Evidence(
+                    start_seconds=1.5,
+                    end_seconds=1.5,
+                    evidence_type="gemini_frame_observation",
+                    evidence_class=EvidenceClass.MODEL_OBSERVATION,
+                    quote_or_observation="The title touches the right edge at 1.5 seconds.",
+                )
+            ],
+        )
+        outcome = VisualReviewOutcome(
+            status=TechnicalCheckStatus.COMPLETE,
+            message="Visual review completed; 1 frame-based finding returned.",
+            error_code=None,
+            findings=[draft],
+        )
+
+        async def return_visual_review(*args, **kwargs):
+            del args, kwargs
+            return outcome
+
+        with patch.object(tasks, "run_visual_review", side_effect=return_visual_review):
+            self._run_task(job_id)
+
+        with self.session_factory() as session:
+            finding = session.scalar(
+                select(Finding).where(Finding.job_id == job_id, Finding.category == "visual")
+            )
+            self.assertIsNotNone(finding)
+            self.assertEqual(finding.code, "VISUAL_TEXT_CROPPED")
+            self.assertEqual(finding.confidence, 0.8)
+            evidence = session.scalar(
+                select(EvidenceRecord).where(EvidenceRecord.finding_id == finding.id)
+            )
+            self.assertIsNotNone(evidence)
+            self.assertEqual(evidence.evidence_class, "B")
+            self.assertEqual(evidence.evidence_type, "gemini_frame_observation")
+            self.assertEqual(evidence.start_seconds, 1.5)
+            self.assertEqual(evidence.end_seconds, 1.5)
+
+            job = session.get(ReviewJob, job_id)
+            self.assertIsNotNone(job)
+            job.status = JobStatus.QUEUED.value
+            session.commit()
+
+        with patch.object(tasks, "run_visual_review", side_effect=return_visual_review):
+            self._run_task(job_id)
+
+        with self.session_factory() as session:
+            visual_count = session.scalar(
+                select(func.count(Finding.id)).where(
+                    Finding.job_id == job_id,
+                    Finding.category == "visual",
+                )
+            )
+            self.assertEqual(visual_count, 1)
+
+    def test_ffmpeg_frame_extraction_returns_actual_timestamps(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="articog-frame-test-", dir=self.root) as directory:
+            with patch("app.services.media.ffmpeg.get_settings", return_value=self.settings):
+                frames = extract_timestamped_frames(
+                    self.videos["clean"],
+                    Path(directory),
+                    duration_seconds=5.0,
+                )
+            self.assertEqual(len(frames), 3)
+            self.assertTrue(all(frame.path.is_file() for frame in frames))
+            self.assertTrue(all(frame.path.stat().st_size > 0 for frame in frames))
+            self.assertAlmostEqual(frames[1].timestamp_seconds, 2.5, delta=0.1)
+
+    def test_cancellation_after_technical_checks_skips_visual_provider(self) -> None:
+        job_id, _ = self._create_job(source=self.videos["clean"])
+        actual_checks = tasks.run_technical_checks
+
+        def cancel_after_checks(video_path, video_type, on_stage):
+            report = actual_checks(video_path, video_type, on_stage)
+            with self.session_factory() as session:
+                session.execute(
+                    update(ReviewJob)
+                    .where(ReviewJob.id == job_id)
+                    .values(status=JobStatus.CANCELLED.value, stage="cancelled")
+                )
+                session.commit()
+            return report
+
+        with (
+            patch.object(tasks, "run_technical_checks", side_effect=cancel_after_checks),
+            patch.object(tasks, "run_visual_review") as visual_review,
+        ):
+            self._run_task(job_id)
+
+        visual_review.assert_not_called()
+        with self.session_factory() as session:
+            job = session.get(ReviewJob, job_id)
+            self.assertEqual(job.status, JobStatus.CANCELLED.value)
 
     def test_cancellation_between_checks_is_preserved(self) -> None:
         job_id, _ = self._create_job(source=self.videos["black"])

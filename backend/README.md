@@ -22,13 +22,15 @@ python -m app.db.init_db
 uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
-To run asynchronous technical checks, configure `REDIS_URL` and run the worker in a second backend terminal:
+To run asynchronous checks, configure `REDIS_URL` and run the worker in a second backend terminal:
 
 ```powershell
 celery -A app.services.jobs.tasks.celery_app worker --loglevel=INFO --pool=solo
 ```
 
-The worker performs deterministic FFmpeg/ffprobe checks and stores measured technical findings. Checks that cannot run are returned as `incomplete`; a required metadata failure marks the job failed with an explicit error code. This does not perform Gemini, creative evaluation, or automated approval.
+The worker performs deterministic FFmpeg/ffprobe checks and stores measured technical findings. It then sends up to eight timestamped, resized video frames and project context to the configured Gemini model for a limited visual review. The visual pass uses the selected Meta Ad or Brand Film criteria, accepts only findings tied to supplied frame timestamps, and stores them as visual findings with model-observation evidence. Audio, motion, legal rights, factual claims, and overall approval are not evaluated by this frame-only pass. If Gemini is not configured or a provider/frame check fails, the visual check is marked `incomplete`; no AI findings are fabricated. Technical checks remain independently recorded, and the worker does not approve or edit videos.
+
+Set `GEMINI_API_KEY` in `backend/.env` to enable the visual pass. The key stays in the backend process and is never sent to the browser. `GEMINI_MODEL` and `GEMINI_TIMEOUT_SECONDS` select the provider model and request timeout.
 
 `python -m app.db.init_db` preserves existing local SQLite project/job data and adds the new finding, evidence, and check-result fields. It maps legacy severity values to the current severity set and fills missing legacy evidence end-times from their start-times. Do not delete the database to upgrade it. `Base.metadata.create_all` plus this local migration is not a substitute for reviewed deployment migrations.
 
@@ -65,17 +67,18 @@ Mutating create/upload/job requests require an `Idempotency-Key`. Project and as
 - `app/core`: environment configuration and constant-time bearer-token-to-workspace authentication.
 - `app/schemas`: strict Pydantic contracts and validated finding/evidence structures.
 - `app/db`: SQLAlchemy models and sessions for projects, assets/versions, references, rubrics, jobs, findings/evidence, decisions, consent and outcomes.
-- `app/services/media`: ffprobe validation, FFmpeg keyframe/audio extraction, and explicit transcription/OCR provider boundaries.
+- `app/services/media`: ffprobe validation, FFmpeg keyframe/audio extraction, timestamped visual-review frame extraction, and explicit transcription/OCR provider boundaries.
 - `app/services/media/checks.py`: ffprobe metadata and FFmpeg blackdetect, freezedetect, silencedetect and ebur128 checks. Findings are measurement-backed with timestamped evidence.
 - `app/services/media/checks_config.py`: all profile thresholds and severities, explicitly marked as pilot values. Brand-film black/frozen-frame findings cannot be `must_fix`.
-- `app/services/ai`: provider protocol and configurable Gemini REST adapter. Provider timeouts, rate limits, HTTP errors, malformed JSON and schema violations fail explicitly.
+- `app/services/ai`: provider protocol, configurable Gemini REST adapter, and frame-based visual-review prompt/evidence validation. Gemini receives structured JSON constraints and image frames; timeout, rate limit, HTTP, schema, and unverifiable-timestamp outcomes are explicit incomplete checks.
 - `app/services/jobs`: Celery/Redis enqueue, status persistence, cancellation and retry contracts.
 
 The API and Next.js client are connected through a same-origin server-side proxy. `ARTICOG_API_TOKEN` is never prefixed with `NEXT_PUBLIC_` and is not sent to browser code. CORS is restricted to configured origins for direct service use. The dashboard's "Ready for review" count means the latest job completed all five technical checks without a must-fix finding; it means ready for human review, not approved.
 
-## Not complete or tested
+## Integration status and limitations
 
-- The Gemini adapter has **not** been tested against a real Gemini account/API key and is not invoked by this worker.
+- The Gemini adapter is connected to the Celery review worker and covered by mocked provider/worker tests. It has **not** been tested against a real Gemini account/API key; configure a key and run a real review before treating provider connectivity or model output quality as verified.
+- The visual pass reviews selected still frames only. It does not evaluate motion, audio, transcript, OCR, full-video continuity, reference assets, factual claims, rights, rubric scores, or approval readiness. Rubric criteria that cannot be assessed from still frames are explicitly excluded from visual findings.
 - Redis/Celery has not been tested against a live broker. Configure Redis to run jobs asynchronously.
 - FFmpeg/ffprobe must be available on `PATH`. Tests generate black-section, silent-audio and clean videos with FFmpeg and run the real checks against them.
 - Technical-check thresholds are pilot values and require product/platform review before production use. They do not determine creative quality or approve a video.
