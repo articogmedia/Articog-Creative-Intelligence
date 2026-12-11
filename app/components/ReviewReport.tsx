@@ -3,14 +3,17 @@
 import { useEffect, useMemo, useState } from "react";
 import FindingThumbnail from "./FindingThumbnail";
 import {
+  getProject,
   getLabelRightsChecklist,
   getProjectVersionHistory,
+  getSignedAssetUrl,
   updateFindingDecision,
   saveLabelRightsChecklist,
   type AIGeneratedComponent,
   type AIGeneratedContentStatus,
   type FindingResponse,
   type LabelRightsChecklistData,
+  type ProjectResponse,
   type ReviewJobResponse,
   type RightsCheckStatus,
   type VersionSummaryResponse,
@@ -19,9 +22,12 @@ import { REVIEW_RUBRICS } from "../reviews/rubrics";
 
 type VideoType = "meta_ad" | "brand_film";
 type ReviewFindingStatus = FindingResponse["review_status"];
-type CheckDisplayState = "Checked" | "Failed" | "Incomplete" | "Not checked";
+type CheckDisplayState = "Checked" | "Failed" | "Incomplete" | "In progress" | "Not checked";
+type AnalysisGroup = "technical" | "visual" | "creative";
 
 const REQUIRED_CHECKS = ["metadata", "black_frames", "frozen_frames", "silence", "loudness"];
+const SEVERITIES: FindingResponse["severity"][] = ["must_fix", "should_fix", "can_accept"];
+const REVIEW_STATUSES: ReviewFindingStatus[] = ["open", "accepted", "rejected", "intentional"];
 const AI_COMPONENTS: { value: AIGeneratedComponent; label: string }[] = [
   { value: "person", label: "Person" },
   { value: "voice", label: "Voice" },
@@ -85,20 +91,8 @@ function allRequiredChecksComplete(job: ReviewJobResponse | null): boolean {
   );
 }
 
-function getCheckDisplayState(
-  job: ReviewJobResponse | null,
-  checks: string[],
-  findings: FindingResponse[],
-): CheckDisplayState {
-  if (!job || job.status === "queued" || job.status === "running") return "Not checked";
-  if (job.status !== "completed") return "Incomplete";
-
-  const results = checks.map((checkId) =>
-    job.check_results_json.find((check) => check.check_id === checkId),
-  );
-  if (results.some((result) => !result || result.status === "incomplete")) return "Incomplete";
-  if (findings.length > 0) return "Failed";
-  return "Checked";
+function getCheck(job: ReviewJobResponse | null, checkId: string) {
+  return job?.check_results_json.find((check) => check.check_id === checkId);
 }
 
 function findingTime(finding: FindingResponse): string {
@@ -116,31 +110,35 @@ function checkStateClass(state: CheckDisplayState): string {
   return state.toLowerCase().replaceAll(" ", "-");
 }
 
-function versionFindings(version: VersionSummaryResponse): Map<string, FindingResponse> {
-  return new Map(version.findings.map((finding) => [finding.comparison_key, finding]));
+function getAnalysisState(job: ReviewJobResponse | null, checkIds: string[]): CheckDisplayState {
+  if (!job) return "Not checked";
+  if (job.status === "queued" || job.status === "running") return "In progress";
+  if (job.status === "failed") return "Failed";
+  if (job.status !== "completed") return "Incomplete";
+  const results = checkIds.map((checkId) => getCheck(job, checkId));
+  if (results.every((result) => result?.status === "complete")) return "Checked";
+  if (results.every((result) => !result)) return "Not checked";
+  return "Incomplete";
 }
 
-function versionChanges(before: VersionSummaryResponse, after: VersionSummaryResponse) {
-  const previous = versionFindings(before);
-  const current = versionFindings(after);
-  const changes: { label: string; finding: FindingResponse }[] = [];
+function csvEscape(value: unknown): string {
+  const text = value === null || value === undefined ? "" : String(value);
+  return `"${text.replaceAll('"', '""')}"`;
+}
 
-  for (const [key, finding] of previous) {
-    const currentFinding = current.get(key);
-    if (!currentFinding) {
-      changes.push({ label: "Fixed · not detected in newer check", finding });
-    } else {
-      const state =
-        currentFinding.review_status === "open"
-          ? "Still open"
-          : `Still present · ${currentFinding.review_status}`;
-      changes.push({ label: state, finding: currentFinding });
-    }
-  }
-  for (const [key, finding] of current) {
-    if (!previous.has(key)) changes.push({ label: "New", finding });
-  }
-  return changes;
+function downloadText(filename: string, mimeType: string, content: string): void {
+  const url = URL.createObjectURL(new Blob([content], { type: mimeType }));
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  URL.revokeObjectURL(url);
+}
+
+function fileSafeName(value: string): string {
+  return value.trim().replace(/[^a-z0-9-_]+/gi, "-").replace(/^-+|-+$/g, "") || "review";
 }
 
 export default function ReviewReport({
@@ -153,7 +151,9 @@ export default function ReviewReport({
   videoUrl,
   videoDuration,
   onSeek,
+  onFindingSelected,
   onFindingDecisionSaved,
+  onRetryFindings,
 }: {
   projectId: string;
   videoType: VideoType;
@@ -164,8 +164,13 @@ export default function ReviewReport({
   videoUrl: string | null;
   videoDuration: number | null;
   onSeek: (seconds: number) => void;
+  onFindingSelected: (findingId: string) => void;
   onFindingDecisionSaved: (findingId: string, status: ReviewFindingStatus) => void;
+  onRetryFindings: () => void;
 }) {
+  const [project, setProject] = useState<ProjectResponse | null>(null);
+  const [projectState, setProjectState] = useState<"loading" | "loaded" | "error">("loading");
+  const [projectError, setProjectError] = useState("");
   const [rights, setRights] = useState<LabelRightsChecklistData>(EMPTY_CHECKLIST);
   const [rightsLoadState, setRightsLoadState] = useState<"loading" | "loaded" | "error">("loading");
   const [rightsError, setRightsError] = useState("");
@@ -179,9 +184,18 @@ export default function ReviewReport({
   const [decisionSaving, setDecisionSaving] = useState<string | null>(null);
   const [decisionError, setDecisionError] = useState("");
   const [decisionStatuses, setDecisionStatuses] = useState<Record<string, ReviewFindingStatus>>({});
+  const [decisionSaved, setDecisionSaved] = useState<Record<string, boolean>>({});
+  const [severityFilters, setSeverityFilters] = useState<FindingResponse["severity"][]>(SEVERITIES);
+  const [statusFilters, setStatusFilters] = useState<ReviewFindingStatus[]>(REVIEW_STATUSES);
+  const [comparisonSelection, setComparisonSelection] = useState({ beforeId: "", afterId: "" });
+  const [versionVideoUrls, setVersionVideoUrls] = useState<Record<string, string>>({});
+  const [versionVideoErrors, setVersionVideoErrors] = useState<Record<string, string>>({});
 
   useEffect(() => {
     let active = true;
+    setProject(null);
+    setProjectState("loading");
+    setProjectError("");
     setRights(EMPTY_CHECKLIST);
     setRightsLoadState("loading");
     setRightsError("");
@@ -190,6 +204,18 @@ export default function ReviewReport({
     setVersions([]);
     setVersionsState("loading");
     setVersionsError("");
+
+    getProject(projectId)
+      .then((response) => {
+        if (!active) return;
+        setProject(response);
+        setProjectState("loaded");
+      })
+      .catch((error: unknown) => {
+        if (!active) return;
+        setProjectState("error");
+        setProjectError(displayError(error, "Could not load review context. Try again."));
+      });
 
     getLabelRightsChecklist(projectId)
       .then((response) => {
@@ -206,7 +232,12 @@ export default function ReviewReport({
     getProjectVersionHistory(projectId)
       .then((response) => {
         if (!active) return;
-        setVersions([...response.versions].sort((a, b) => a.asset.version - b.asset.version));
+        const ordered = [...response.versions].sort((a, b) => a.asset.version - b.asset.version);
+        setVersions(ordered);
+        setComparisonSelection({
+          beforeId: ordered.length > 1 ? ordered[ordered.length - 2].asset.id : "",
+          afterId: ordered.length ? ordered[ordered.length - 1].asset.id : "",
+        });
         setVersionsState("loaded");
       })
       .catch((error: unknown) => {
@@ -219,6 +250,43 @@ export default function ReviewReport({
       active = false;
     };
   }, [loadAttempt, projectId]);
+
+  useEffect(() => {
+    let active = true;
+    const selectedVersions = [comparisonSelection.beforeId, comparisonSelection.afterId]
+      .map((id) => versions.find((version) => version.asset.id === id))
+      .filter((version): version is VersionSummaryResponse => Boolean(version));
+    setVersionVideoUrls({});
+    setVersionVideoErrors({});
+    if (!selectedVersions.length) return;
+
+    Promise.all(
+      selectedVersions.map(async (version) => {
+        try {
+          const signed = await getSignedAssetUrl(version.asset.id);
+          return { id: version.asset.id, url: signed.url, error: "" };
+        } catch (error) {
+          return {
+            id: version.asset.id,
+            url: "",
+            error: displayError(error, "Could not load this version preview."),
+          };
+        }
+      }),
+    ).then((results) => {
+      if (!active) return;
+      setVersionVideoUrls(
+        Object.fromEntries(results.filter((item) => item.url).map((item) => [item.id, item.url])),
+      );
+      setVersionVideoErrors(
+        Object.fromEntries(results.filter((item) => item.error).map((item) => [item.id, item.error])),
+      );
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [comparisonSelection.afterId, comparisonSelection.beforeId, versions]);
 
   useEffect(() => {
     setDecisionStatuses(
@@ -239,52 +307,66 @@ export default function ReviewReport({
     should_fix: findings.filter((finding) => finding.severity === "should_fix").length,
     can_accept: findings.filter((finding) => finding.severity === "can_accept").length,
   };
-  const metadataFindings = findings.filter((finding) =>
-    [
-      "VIDEO_DURATION_",
-      "VIDEO_RESOLUTION_",
-      "VIDEO_ASPECT_RATIO_",
-      "VIDEO_FRAME_RATE_",
-    ].some((prefix) => finding.code.startsWith(prefix)),
-  );
-  const brokenFindings = findings.filter(
-    (finding) => finding.category === "technical" && !metadataFindings.includes(finding),
-  );
-  const fileState = getCheckDisplayState(job, ["metadata"], metadataFindings);
-  const brokenState = getCheckDisplayState(
-    job,
-    ["black_frames", "frozen_frames", "silence", "loudness"],
-    brokenFindings,
-  );
-  const allChecksComplete = allRequiredChecksComplete(job);
+  const technicalState = getAnalysisState(job, REQUIRED_CHECKS);
+  const visualState = getAnalysisState(job, ["visual_review"]);
+  const creativeState: CheckDisplayState = "Not checked";
+  const technicalChecksComplete = allRequiredChecksComplete(job);
+  const visualCheck = job ? getCheck(job, "visual_review") : null;
   const rightsComplete =
     rightsLoadState === "loaded" &&
     rights.ai_generated_content !== "not_checked" &&
     RIGHTS_ITEMS.every(({ key }) => rights[key] !== "not_checked");
   const rightsValid =
     rights.ai_generated_content !== "present" || rights.ai_generated_components.length > 0;
-  const checksIncomplete =
-    !allChecksComplete || rightsLoadState !== "loaded" || !rightsComplete;
   const hasMustFix = counts.must_fix > 0;
-  const hasShouldFix = counts.should_fix > 0;
-  const verdict = hasMustFix
+  const reviewState = job?.status === "failed" || job?.status === "cancelled"
     ? "Stop / hold"
-    : checksIncomplete
-      ? "Stop / hold"
-      : hasShouldFix
-        ? "Fix first"
-        : "Stop / hold";
+    : hasMustFix
+      ? "Fix first"
+      : technicalChecksComplete && visualCheck?.status === "complete" && rightsComplete
+        ? "Human review required"
+        : "Review incomplete";
   const verdictExplanation = hasMustFix
-    ? "A must-fix finding needs review before this can proceed."
-    : !allChecksComplete
-      ? "One or more technical checks are incomplete. This is not a pass."
-      : rightsLoadState !== "loaded"
-        ? "Label and rights checks could not be confirmed. This is not a pass."
-        : !rightsComplete
-          ? "Label and rights checks still need human confirmation. This is not a pass."
-          : hasShouldFix
-            ? "Findings need review before this can proceed."
-            : "Frame observations do not assess overall creative effectiveness. No approval verdict is available.";
+    ? "Review the must-fix findings. Human approval remains required."
+    : job?.status === "failed"
+      ? "Checks failed. Resolve the error and run them again."
+      : job?.status === "cancelled"
+        ? "Checks were cancelled and have not completed."
+        : !technicalChecksComplete
+          ? "One or more technical checks are incomplete."
+          : visualCheck?.status !== "complete"
+            ? visualCheck?.message || "Visual review is incomplete; creative effectiveness has not been assessed."
+            : !rightsComplete
+              ? "Confirm the label and rights checklist before a human reviewer decides."
+              : "All available checks are recorded. A human reviewer must make the final decision.";
+  const filteredFindings = sortedFindings.filter(
+    (finding) =>
+      severityFilters.includes(finding.severity) &&
+      statusFilters.includes(decisionStatuses[finding.id] ?? finding.review_status),
+  );
+  const groupedFindings: { id: AnalysisGroup; title: string; state: CheckDisplayState; findings: FindingResponse[] }[] = [
+    {
+      id: "technical",
+      title: "Technical Quality",
+      state: technicalState,
+      findings: filteredFindings.filter((finding) => finding.category === "technical"),
+    },
+    {
+      id: "visual",
+      title: "Visual Consistency",
+      state: visualState,
+      findings: filteredFindings.filter((finding) => finding.category === "visual"),
+    },
+    { id: "creative", title: "Creative Effectiveness", state: creativeState, findings: [] },
+  ];
+  const comparisonBefore = versions.find(
+    (version) => version.asset.id === comparisonSelection.beforeId,
+  );
+  const comparisonAfter = versions.find(
+    (version) => version.asset.id === comparisonSelection.afterId,
+  );
+  const currentVersion =
+    versions.find((version) => version.asset.id === job?.main_asset_id) ?? null;
 
   const measuredDuration = job?.check_results_json.find((check) => check.check_id === "metadata")
     ?.measured_values.duration_seconds;
@@ -340,6 +422,7 @@ export default function ReviewReport({
     try {
       await updateFindingDecision(findingId, status);
       setDecisionStatuses((current) => ({ ...current, [findingId]: status }));
+      setDecisionSaved((current) => ({ ...current, [findingId]: true }));
       onFindingDecisionSaved(findingId, status);
     } catch (error) {
       setDecisionError(displayError(error, "Could not save this finding status. Try again."));
@@ -348,12 +431,119 @@ export default function ReviewReport({
     }
   }
 
+  function exportReviewJson() {
+    downloadText(
+      `${fileSafeName(project?.name ?? "review")}-report.json`,
+      "application/json",
+      JSON.stringify(
+        {
+          project: project
+            ? {
+                name: project.name,
+                video_type: project.video_type,
+                objective: project.objective,
+                audience: project.audience,
+                platform_placement: project.platform_placement,
+                territory: project.territory,
+                language: project.language,
+                production_stage: project.production_stage,
+                creative_brief: project.creative_brief,
+              }
+            : null,
+          video_version: currentVersion
+            ? {
+                version: currentVersion.asset.version,
+                filename: currentVersion.asset.original_filename,
+              }
+            : null,
+          job_status: job?.status ?? null,
+          checks: job?.check_results_json ?? [],
+          findings: findings.map((finding) => ({
+            ...finding,
+            review_status: decisionStatuses[finding.id] ?? finding.review_status,
+          })),
+          label_rights_checklist: rights,
+        },
+        null,
+        2,
+      ),
+    );
+  }
+
+  function exportReviewCsv() {
+    const header = [
+      "project",
+      "video_type",
+      "version",
+      "timestamp_start_seconds",
+      "timestamp_end_seconds",
+      "severity",
+      "problem",
+      "evidence",
+      "suggested_fix",
+      "review_status",
+    ];
+    const rows = findings.map((finding) => [
+      project?.name,
+      project?.video_type,
+      currentVersion?.asset.version,
+      finding.evidence[0]?.start_seconds,
+      finding.evidence[0]?.end_seconds,
+      finding.severity,
+      finding.title,
+      finding.evidence.map((item) => item.quote_or_observation).join(" | "),
+      finding.suggested_fix,
+      decisionStatuses[finding.id] ?? finding.review_status,
+    ]);
+    const content = [header, ...rows].map((row) => row.map(csvEscape).join(",")).join("\r\n");
+    downloadText(`${fileSafeName(project?.name ?? "review")}-findings.csv`, "text/csv;charset=utf-8", content);
+  }
+
   return (
     <div className="review-report">
-      <section className="report-verdict" aria-label="Review verdict">
+      <section className="report-export-toolbar" aria-label="Report export">
         <div>
-          <span className="small muted">Verdict</span>
-          <h3>{verdict}</h3>
+          <strong>{project?.name ?? "Review report"}</strong>
+          <p className="small muted">
+            {projectState === "loading"
+              ? "Loading review context…"
+              : projectState === "error"
+                ? projectError
+                : `${project?.video_type === "meta_ad" ? "Meta ad" : "Brand film"} · ${currentVersion ? `v${currentVersion.asset.version}` : "Video version unavailable"}`}
+          </p>
+          {projectState === "error" && (
+            <button type="button" className="btn ghost" onClick={() => setLoadAttempt((value) => value + 1)}>
+              Try again
+            </button>
+          )}
+        </div>
+        <div className="report-export-actions">
+          <button type="button" className="btn ghost" onClick={() => window.print()}>
+            Print / save PDF
+          </button>
+          <button
+            type="button"
+            className="btn ghost"
+            disabled={projectState !== "loaded"}
+            onClick={exportReviewJson}
+          >
+            Export JSON
+          </button>
+          <button
+            type="button"
+            className="btn ghost"
+            disabled={projectState !== "loaded"}
+            onClick={exportReviewCsv}
+          >
+            Export CSV
+          </button>
+        </div>
+      </section>
+
+      <section className="report-verdict" aria-label="Review status">
+        <div>
+          <span className="small muted">Review status</span>
+          <h3>{reviewState}</h3>
           <p>{verdictExplanation}</p>
         </div>
         <dl className="finding-counts" aria-label="Finding counts">
@@ -399,7 +589,10 @@ export default function ReviewReport({
                   style={{ left: `${position}%` }}
                   aria-label={`${finding.severity.replaceAll("_", " ")} finding at ${start.toFixed(2)} seconds: ${finding.title}`}
                   title={`${finding.severity.replaceAll("_", " ")} · ${start.toFixed(2)}s`}
-                  onClick={() => onSeek(start)}
+                  onClick={() => {
+                    onSeek(start);
+                    onFindingSelected(finding.id);
+                  }}
                 >
                   <span>{finding.severity.replaceAll("_", " ")} · {start.toFixed(2)}s</span>
                 </button>
@@ -417,118 +610,234 @@ export default function ReviewReport({
         </div>
         {decisionError && <p className="error-message" role="alert">{decisionError}</p>}
         {!findingsLoaded ? (
-          <p className="small muted" role="status">
-            {findingsError
-              ? "Findings could not be loaded. Try again."
-              : job?.status === "queued" || job?.status === "running"
-              ? "Findings will appear when technical checks finish."
-              : job?.status === "failed"
-                ? "No findings are available because technical checks failed."
-                : job?.status === "cancelled"
-                  ? "No findings are available because technical checks were cancelled."
-                  : "Loading findings…"}
-          </p>
-        ) : sortedFindings.length === 0 ? (
-          <p className="small muted">
-            {allRequiredChecksComplete(job)
-              ? "No findings were recorded by the completed technical checks. Creative effectiveness was not assessed."
-              : "No findings were recorded, but one or more checks are incomplete. This is not a pass."}
-          </p>
-        ) : (
-          <div className="table-scroll" role="region" aria-label="Finding details" tabIndex={0}>
-            <table className="table findings-table">
-              <thead>
-                <tr>
-                  <th>Time</th>
-                  <th>Frame</th>
-                  <th>Severity</th>
-                  <th>Problem</th>
-                  <th>Suggested fix</th>
-                  <th>Status</th>
-                </tr>
-              </thead>
-              <tbody>
-                {sortedFindings.map((finding) => {
-                  const start = findingStart(finding);
-                  return (
-                    <tr key={finding.id}>
-                      <td>
-                        {start === null ? (
-                          "Time unavailable"
-                        ) : (
-                          <button
-                            type="button"
-                            className="finding-time-button"
-                            onClick={() => onSeek(start)}
-                            aria-label={`Jump video to ${start.toFixed(2)} seconds`}
-                          >
-                            {findingTime(finding)}
-                          </button>
-                        )}
-                      </td>
-                      <td>
-                        <FindingThumbnail src={videoUrl} seconds={start} title={finding.title} />
-                      </td>
-                      <td>
-                        <span className={`finding-severity ${finding.severity}`}>
-                          {finding.severity.replaceAll("_", " ")}
-                        </span>
-                      </td>
-                      <td className="finding-problem">
-                        <strong>{finding.title}</strong>
-                        <p>{finding.description}</p>
-                        <ul className="finding-evidence">
-                          {finding.evidence.map((evidence) => (
-                            <li key={evidence.id ?? `${finding.id}-${evidence.start_seconds}`}>
-                              {evidence.start_seconds.toFixed(2)}–{evidence.end_seconds.toFixed(2)}s:{" "}
-                              {evidence.quote_or_observation}
-                            </li>
-                          ))}
-                        </ul>
-                      </td>
-                      <td>{finding.suggested_fix}</td>
-                      <td>
-                        <label className="visually-hidden" htmlFor={`finding-status-${finding.id}`}>
-                          Status for {finding.title}
-                        </label>
-                        <select
-                          id={`finding-status-${finding.id}`}
-                          className="select finding-status-select"
-                          value={decisionStatuses[finding.id] ?? finding.review_status}
-                          disabled={decisionSaving === finding.id}
-                          onChange={(event) =>
-                            void saveFindingDecision(finding.id, event.target.value as ReviewFindingStatus)
-                          }
-                        >
-                          <option value="open">Open</option>
-                          <option value="accepted">Accepted</option>
-                          <option value="rejected">Rejected</option>
-                          <option value="intentional">Intentional</option>
-                        </select>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+          <div className="small muted" role={findingsError ? "alert" : "status"}>
+            <p>
+              {findingsError
+                ? findingsError
+                : job?.status === "queued" || job?.status === "running"
+                  ? "Checks are still running. Findings may appear when they finish."
+                  : job?.status === "failed"
+                    ? "Checks failed. No complete finding set is available."
+                    : job?.status === "cancelled"
+                      ? "Checks were cancelled. No complete finding set is available."
+                      : "Loading findings…"}
+            </p>
+            {findingsError && (
+              <button type="button" className="btn ghost" onClick={onRetryFindings}>
+                Try again
+              </button>
+            )}
           </div>
+        ) : (
+          <>
+            <div className="finding-filter-groups" aria-label="Filter findings">
+              <fieldset>
+                <legend>Severity</legend>
+                {SEVERITIES.map((severity) => (
+                  <label key={severity}>
+                    <input
+                      type="checkbox"
+                      checked={severityFilters.includes(severity)}
+                      onChange={(event) =>
+                        setSeverityFilters((current) =>
+                          event.target.checked
+                            ? [...current, severity]
+                            : current.filter((value) => value !== severity),
+                        )
+                      }
+                    />
+                    {severity.replaceAll("_", " ")}
+                  </label>
+                ))}
+              </fieldset>
+              <fieldset>
+                <legend>Review status</legend>
+                {REVIEW_STATUSES.map((status) => (
+                  <label key={status}>
+                    <input
+                      type="checkbox"
+                      checked={statusFilters.includes(status)}
+                      onChange={(event) =>
+                        setStatusFilters((current) =>
+                          event.target.checked
+                            ? [...current, status]
+                            : current.filter((value) => value !== status),
+                        )
+                      }
+                    />
+                    {status}
+                  </label>
+                ))}
+              </fieldset>
+            </div>
+            {findings.length === 0 ? (
+              <p className="small muted">
+                {job?.status === "failed"
+                  ? "Checks failed. No findings are available."
+                  : job?.status === "cancelled"
+                    ? "Checks were cancelled. No findings are available."
+                    : job?.status === "queued" || job?.status === "running"
+                      ? "Checks are still running. No findings are available yet."
+                      : technicalChecksComplete
+                        ? "No technical or visual findings were recorded by the completed checks. Creative effectiveness was not assessed."
+                        : "No findings were recorded, but checks are incomplete. This is not a pass."}
+              </p>
+            ) : filteredFindings.length === 0 ? (
+              <p className="small muted">No findings match the selected filters.</p>
+            ) : null}
+            {groupedFindings.map((group) => (
+              <section className="finding-group" key={group.id} aria-label={group.title}>
+                <div className="section-heading">
+                  <h4>{group.title}</h4>
+                  <span className={`check-state ${checkStateClass(group.state)}`}>{group.state}</span>
+                </div>
+                {group.id === "creative" ? (
+                  <p className="small muted">
+                    Creative effectiveness has not been evaluated by the available checks.
+                  </p>
+                ) : group.findings.length === 0 ? (
+                  findings.length > 0 && filteredFindings.length > 0 ? null : (
+                    <p className="small muted">
+                      {group.state === "Incomplete" || group.state === "In progress"
+                        ? "No complete finding set is available for this group."
+                        : "No findings recorded for this group."}
+                    </p>
+                  )
+                ) : (
+                  <div className="table-scroll" role="region" aria-label={`${group.title} findings`} tabIndex={0}>
+                    <table className="table findings-table">
+                      <thead>
+                        <tr>
+                          <th>Time</th>
+                          <th>Frame</th>
+                          <th>Severity</th>
+                          <th>Problem</th>
+                          <th>Suggested fix</th>
+                          <th>Status</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {group.findings.map((finding) => {
+                          const start = findingStart(finding);
+                          return (
+                            <tr key={finding.id}>
+                              <td>
+                                {start === null ? (
+                                  "Time unavailable"
+                                ) : (
+                                  <button
+                                    type="button"
+                                    className="finding-time-button"
+                                    onClick={() => {
+                                      onSeek(start);
+                                      onFindingSelected(finding.id);
+                                    }}
+                                    aria-label={`Jump video to ${start.toFixed(2)} seconds`}
+                                  >
+                                    {findingTime(finding)}
+                                  </button>
+                                )}
+                              </td>
+                              <td>
+                                <FindingThumbnail src={videoUrl} seconds={start} title={finding.title} />
+                              </td>
+                              <td>
+                                <span className={`finding-severity ${finding.severity}`}>
+                                  {finding.severity.replaceAll("_", " ")}
+                                </span>
+                              </td>
+                              <td className="finding-problem">
+                                <button
+                                  type="button"
+                                  className="finding-select-button"
+                                  onClick={() => {
+                                    if (start !== null) onSeek(start);
+                                    onFindingSelected(finding.id);
+                                  }}
+                                >
+                                  {finding.title}
+                                </button>
+                                <p>{finding.description}</p>
+                                {finding.confidence !== null && finding.confidence !== undefined && (
+                                  <p className="small muted">Confidence: {Math.round(finding.confidence * 100)}%</p>
+                                )}
+                                <ul className="finding-evidence">
+                                  {finding.evidence.length ? finding.evidence.map((evidence) => (
+                                    <li key={evidence.id ?? `${finding.id}-${evidence.start_seconds}`}>
+                                      {evidence.start_seconds.toFixed(2)}–{evidence.end_seconds.toFixed(2)}s:{" "}
+                                      {evidence.quote_or_observation}
+                                    </li>
+                                  )) : <li>Evidence is unavailable.</li>}
+                                </ul>
+                              </td>
+                              <td>{finding.suggested_fix || "Suggested fix unavailable."}</td>
+                              <td>
+                                <label className="visually-hidden" htmlFor={`finding-status-${finding.id}`}>
+                                  Status for {finding.title}
+                                </label>
+                                <select
+                                  id={`finding-status-${finding.id}`}
+                                  className="select finding-status-select"
+                                  value={decisionStatuses[finding.id] ?? finding.review_status}
+                                  disabled={decisionSaving === finding.id}
+                                  onChange={(event) => {
+                                    setDecisionSaved((current) => ({ ...current, [finding.id]: false }));
+                                    void saveFindingDecision(finding.id, event.target.value as ReviewFindingStatus);
+                                  }}
+                                >
+                                  <option value="open">Open</option>
+                                  <option value="accepted">Accepted</option>
+                                  <option value="rejected">Rejected</option>
+                                  <option value="intentional">Intentional</option>
+                                </select>
+                                <span className="finding-status-print">
+                                  {decisionStatuses[finding.id] ?? finding.review_status}
+                                </span>
+                                <span className="small muted decision-save-state" role="status">
+                                  {decisionSaving === finding.id
+                                    ? "Saving…"
+                                    : decisionSaved[finding.id]
+                                      ? "Saved"
+                                      : ""}
+                                </span>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </section>
+            ))}
+          </>
         )}
       </section>
 
       <section className="report-checks" aria-label="Review checks">
-        <h3 className="section-title">Checks</h3>
+        <h3 className="section-title">Analysis coverage</h3>
         <div className="check-card-grid">
           {[
-            { title: "Is the file correct?", state: fileState },
-            { title: "Is anything broken?", state: brokenState },
-            { title: "Does it do its job?", state: "Not checked" as CheckDisplayState },
-          ].map(({ title, state }) => (
+            {
+              title: "Technical Quality",
+              state: technicalState,
+              detail: `${job?.check_results_json.filter((check) => REQUIRED_CHECKS.includes(check.check_id) && check.status === "complete").length ?? 0} of ${REQUIRED_CHECKS.length} technical checks complete.`,
+            },
+            {
+              title: "Visual Consistency",
+              state: visualState,
+              detail: visualCheck?.message ?? "Visual frame review is not available.",
+            },
+            {
+              title: "Creative Effectiveness",
+              state: creativeState,
+              detail: "No applicable effectiveness checks are available yet.",
+            },
+          ].map(({ title, state, detail }) => (
             <article className="report-check-card" key={title}>
               <h4>{title}</h4>
               <span className={`check-state ${checkStateClass(state)}`}>{state}</span>
-              {title === "Does it do its job?" && (
-                <p>Frame observations do not score criteria or determine overall effectiveness.</p>
-              )}
+              <p>{detail}</p>
             </article>
           ))}
         </div>
@@ -537,7 +846,7 @@ export default function ReviewReport({
             {job.check_results_json.map((check) => (
               <li key={check.check_id}>
                 <strong>{check.check_id.replaceAll("_", " ")}</strong>
-                <span className={`check-state ${check.status}`}>
+                <span className={`check-state ${check.status === "complete" ? "checked" : "incomplete"}`}>
                   {check.status === "complete" ? "Checked" : "Incomplete"}
                 </span>
                 <p>{check.message}</p>
@@ -548,7 +857,9 @@ export default function ReviewReport({
           <p className="small muted">
             {job?.status === "queued" || job?.status === "running"
               ? "Technical checks are still running."
-              : "Technical checks have not run."}
+              : job?.status === "failed"
+                ? "Technical checks failed. See the job error for details."
+                : "Technical checks have not run."}
           </p>
         )}
       </section>
@@ -706,42 +1017,102 @@ export default function ReviewReport({
         )}
         {versionsState === "loaded" && versions.length > 1 && (
           <div className="version-comparisons">
-            {versions.slice(1).map((after, index) => {
-              const before = versions[index];
-              const canCompare =
-                allRequiredChecksComplete(before.job) && allRequiredChecksComplete(after.job);
-              return (
-                <article className="version-comparison" key={`${before.asset.id}-${after.asset.id}`}>
-                  <h4>v{before.asset.version} to v{after.asset.version}</h4>
-                  {!canCompare ? (
-                    <p className="small muted">
-                      Comparison unavailable because both versions need completed technical checks.
-                    </p>
-                  ) : (
-                    <>
-                      <p className="small muted">
-                        “Not detected” means the newer completed check did not find the same measured issue.
-                      </p>
-                      {versionChanges(before, after).length === 0 ? (
-                        <p className="small muted">No measured finding changes were recorded.</p>
+            <h4>Compare versions</h4>
+            <div className="version-selectors">
+              <label>
+                Earlier version
+                <select
+                  className="select"
+                  value={comparisonSelection.beforeId}
+                  onChange={(event) =>
+                    setComparisonSelection((current) => ({ ...current, beforeId: event.target.value }))
+                  }
+                >
+                  {versions.map((version) => (
+                    <option key={version.asset.id} value={version.asset.id} disabled={version.asset.id === comparisonSelection.afterId}>
+                      v{version.asset.version}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Later version
+                <select
+                  className="select"
+                  value={comparisonSelection.afterId}
+                  onChange={(event) =>
+                    setComparisonSelection((current) => ({ ...current, afterId: event.target.value }))
+                  }
+                >
+                  {versions.map((version) => (
+                    <option key={version.asset.id} value={version.asset.id} disabled={version.asset.id === comparisonSelection.beforeId}>
+                      v{version.asset.version}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            {comparisonBefore && comparisonAfter ? (
+              <>
+                <p className="small muted">
+                  Findings are not classified as fixed, remaining or new because historical review-context snapshots are unavailable.
+                </p>
+                <div className="version-preview-grid">
+                  {[comparisonBefore, comparisonAfter].map((version) => (
+                    <article className="version-preview" key={version.asset.id}>
+                      <div className="version-heading">
+                        <strong>v{version.asset.version}</strong>
+                        <span>{version.asset.original_filename}</span>
+                        <span className="small muted">
+                          {version.job?.status === "completed"
+                            ? "Checks complete"
+                            : version.job?.status === "failed"
+                              ? "Checks failed"
+                              : version.job?.status === "running" || version.job?.status === "queued"
+                                ? "Checks in progress"
+                                : "Not checked"}
+                        </span>
+                      </div>
+                      {versionVideoErrors[version.asset.id] ? (
+                        <p className="error-message" role="alert">{versionVideoErrors[version.asset.id]}</p>
+                      ) : versionVideoUrls[version.asset.id] ? (
+                        <video
+                          className="version-preview-video"
+                          src={versionVideoUrls[version.asset.id]}
+                          controls
+                          playsInline
+                          preload="metadata"
+                          aria-label={`Preview video version ${version.asset.version}`}
+                        />
                       ) : (
-                        <ul>
-                          {versionChanges(before, after).map(({ label, finding }, changeIndex) => (
-                            <li key={`${finding.comparison_key}-${changeIndex}`}>
-                              <span>{label}</span>
+                        <p className="small muted" role="status">Loading video preview…</p>
+                      )}
+                      {version.findings.length > 0 ? (
+                        <ul className="version-finding-list">
+                          {version.findings.map((finding) => (
+                            <li key={finding.id}>
                               <span className={`finding-severity ${finding.severity}`}>
                                 {finding.severity.replaceAll("_", " ")}
                               </span>
                               <span>{finding.title}</span>
+                              <span className="small muted">{finding.review_status}</span>
                             </li>
                           ))}
                         </ul>
+                      ) : (
+                        <p className="small muted">
+                          {version.job?.status === "completed"
+                            ? "No findings recorded for this version."
+                            : "Findings are unavailable until checks complete."}
+                        </p>
                       )}
-                    </>
-                  )}
-                </article>
-              );
-            })}
+                    </article>
+                  ))}
+                </div>
+              </>
+            ) : (
+              <p className="small muted">Choose two different versions to preview them side by side.</p>
+            )}
           </div>
         )}
       </section>

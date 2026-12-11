@@ -4,6 +4,13 @@ export type ProjectResponse = {
   id: string;
   name: string;
   video_type: "meta_ad" | "brand_film";
+  objective: string;
+  audience: string;
+  platform_placement: string;
+  territory: string;
+  language: string;
+  production_stage: string;
+  creative_brief: string | null;
   created_at: string;
 };
 

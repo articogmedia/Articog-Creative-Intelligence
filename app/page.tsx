@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import ReviewWizard from "./components/ReviewWizard";
 import ReviewReport from "./components/ReviewReport";
+import FindingThumbnail from "./components/FindingThumbnail";
 import {
   getFindings,
   getProjects,
@@ -244,6 +245,8 @@ export default function Home() {
   const [detailFindings, setDetailFindings] = useState<FindingResponse[]>([]);
   const [findingsLoaded, setFindingsLoaded] = useState(false);
   const [detailError, setDetailError] = useState("");
+  const [detailRetry, setDetailRetry] = useState(0);
+  const [selectedFindingId, setSelectedFindingId] = useState<string | null>(null);
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
   const [videoError, setVideoError] = useState("");
   const [videoDuration, setVideoDuration] = useState<number | null>(null);
@@ -313,6 +316,7 @@ export default function Home() {
       setDetailFindings([]);
       setFindingsLoaded(false);
       setDetailError("");
+      setSelectedFindingId(null);
       return;
     }
 
@@ -323,6 +327,7 @@ export default function Home() {
     setDetailFindings([]);
     setFindingsLoaded(false);
     setDetailError("");
+    setSelectedFindingId(null);
 
     async function pollJob() {
       try {
@@ -334,6 +339,7 @@ export default function Home() {
           if (!active) return;
           setDetailFindings(result.findings);
           setFindingsLoaded(true);
+          setSelectedFindingId(result.findings[0]?.id ?? null);
           return;
         }
         setDetailFindings([]);
@@ -352,7 +358,9 @@ export default function Home() {
       active = false;
       if (timer !== undefined) clearTimeout(timer);
     };
-  }, [page, selectedJobId]);
+  }, [detailRetry, page, selectedJobId]);
+
+  const selectedFinding = detailFindings.find((finding) => finding.id === selectedFindingId) ?? null;
 
   useEffect(() => {
     const assetId = page === "Review Details" ? detailJob?.main_asset_id : undefined;
@@ -799,6 +807,50 @@ export default function Home() {
                   {videoError && videoUrl && <p className="error-message" role="alert">{videoError}</p>}
                 </section>
 
+                {findingsLoaded && selectedFinding && (
+                  <section className="selected-finding-panel" aria-label="Selected finding">
+                    <div className="selected-finding-frame">
+                      <FindingThumbnail
+                        src={videoUrl}
+                        seconds={selectedFinding.evidence[0]?.start_seconds ?? null}
+                        title={selectedFinding.title}
+                      />
+                    </div>
+                    <div className="selected-finding-content">
+                      <div className="selected-finding-meta">
+                        <span className={`finding-severity ${selectedFinding.severity}`}>
+                          {selectedFinding.severity.replaceAll("_", " ")}
+                        </span>
+                        <span className="small muted">
+                          {selectedFinding.evidence[0]
+                            ? `${selectedFinding.evidence[0].start_seconds.toFixed(2)}–${selectedFinding.evidence[0].end_seconds.toFixed(2)}s`
+                            : "Timestamp unavailable"}
+                        </span>
+                        {Number.isFinite(selectedFinding.confidence) && (
+                          <span className="small muted">
+                            Confidence: {Math.round(selectedFinding.confidence * 100)}%
+                          </span>
+                        )}
+                      </div>
+                      <h2>{selectedFinding.title}</h2>
+                      <p>{selectedFinding.description}</p>
+                      <p><strong>Suggested fix:</strong> {selectedFinding.suggested_fix || "Unavailable."}</p>
+                      {selectedFinding.evidence.length > 0 ? (
+                        <ul className="finding-evidence">
+                          {selectedFinding.evidence.map((evidence) => (
+                            <li key={evidence.id ?? `${selectedFinding.id}-${evidence.start_seconds}`}>
+                              {evidence.start_seconds.toFixed(2)}–{evidence.end_seconds.toFixed(2)}s:{" "}
+                              {evidence.quote_or_observation}
+                            </li>
+                          ))}
+                        </ul>
+                      ) : (
+                        <p className="small muted">Evidence is unavailable for this finding.</p>
+                      )}
+                    </div>
+                  </section>
+                )}
+
                 <p className="result-message" role="status">{checkStateMessage}</p>
 
                 <ReviewReport
@@ -811,7 +863,9 @@ export default function Home() {
                   videoUrl={videoUrl}
                   videoDuration={videoDuration}
                   onSeek={seekToFinding}
+                  onFindingSelected={setSelectedFindingId}
                   onFindingDecisionSaved={onFindingDecisionSaved}
+                  onRetryFindings={() => setDetailRetry((attempt) => attempt + 1)}
                 />
               </>
             ) : (
