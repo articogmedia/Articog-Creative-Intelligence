@@ -7,3 +7,6 @@ __pycache__
 *.pyc
 .DS_Store
 storage/
+backend/private_assets/
+backend/articog.db
+*.db

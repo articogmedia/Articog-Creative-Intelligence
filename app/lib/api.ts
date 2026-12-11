@@ -1,0 +1,388 @@
+import type { AssetCategory, ReviewFormData, ReviewSubmission, VideoType } from "../reviews/types";
+
+export type ProjectResponse = {
+  id: string;
+  name: string;
+  video_type: "meta_ad" | "brand_film";
+  created_at: string;
+};
+
+export type ProjectListItem = {
+  id: string;
+  name: string;
+  video_type: "meta_ad" | "brand_film";
+  created_at: string;
+  latest_job_status: ReviewJobResponse["status"] | null;
+  reference_count: number;
+};
+
+export type AssetResponse = {
+  id: string;
+  project_id: string;
+  category: string;
+  original_filename: string;
+  size_bytes: number;
+  version: number;
+  validated: boolean;
+};
+
+export type SignedAssetUrlResponse = {
+  url: string;
+  expires_at: string;
+};
+
+export type ReviewJobResponse = {
+  id: string;
+  project_id: string;
+  main_asset_id: string;
+  status: "queued" | "running" | "completed" | "failed" | "cancelled";
+  progress: number;
+  stage: string;
+  error_code: string | null;
+};
+
+export type SubmissionProgress = {
+  filename: string;
+  percent: number;
+  uploadedCount: number;
+  totalCount: number;
+};
+
+export type IdempotencyKeys = {
+  project: string;
+  job: string;
+  asset: (assetId: string) => string;
+};
+
+export type SubmissionResult = {
+  project: ProjectResponse;
+  job: ReviewJobResponse;
+};
+
+export class ReviewApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly code: string,
+    readonly resourceId?: string,
+  ) {
+    super(message);
+    this.name = "ReviewApiError";
+  }
+}
+
+export class ReviewSubmissionError extends ReviewApiError {
+  constructor(
+    message: string,
+    status: number,
+    code: string,
+    readonly projectId: string,
+    readonly mainAssetId?: string,
+    readonly jobId?: string,
+  ) {
+    super(message, status, code, jobId);
+    this.name = "ReviewSubmissionError";
+  }
+}
+
+const API_PREFIX = "/api/backend/api/v1";
+
+export function getApiHealth(): Promise<{ status: string; service: string; processing: string }> {
+  return fetch("/api/backend/health", { cache: "no-store" }).then((response) =>
+    parseResponse<{ status: string; service: string; processing: string }>(response),
+  );
+}
+
+function toApiVideoType(videoType: VideoType): "meta_ad" | "brand_film" {
+  return videoType === "Meta Ad" ? "meta_ad" : "brand_film";
+}
+
+function toApiAssetCategory(category: AssetCategory): string {
+  return category
+    .replaceAll(" ", "_")
+    .replaceAll("-", "_")
+    .toLowerCase();
+}
+
+async function requestJson<T>(
+  path: string,
+  method: "GET" | "POST" | "PATCH",
+  body?: unknown,
+  idempotencyKey?: string,
+): Promise<T> {
+  const headers = new Headers();
+  if (body !== undefined) headers.set("Content-Type", "application/json");
+  if (idempotencyKey) headers.set("Idempotency-Key", idempotencyKey);
+  const response = await fetch(`${API_PREFIX}${path}`, {
+    method,
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+    cache: "no-store",
+  });
+  return parseResponse<T>(response);
+}
+
+async function parseResponse<T>(response: Response): Promise<T> {
+  const body: unknown = await response.json().catch(() => null);
+  if (!response.ok) {
+    const detail =
+      typeof body === "object" && body !== null && "detail" in body
+        ? (body as { detail: unknown }).detail
+        : null;
+    const code =
+      typeof detail === "object" && detail !== null && "code" in detail
+        ? String((detail as { code: unknown }).code)
+        : "REQUEST_FAILED";
+    const resourceId =
+      typeof detail === "object" && detail !== null && "job_id" in detail
+        ? String((detail as { job_id: unknown }).job_id)
+        : undefined;
+    const message =
+      typeof detail === "object" && detail !== null && "message" in detail
+        ? String((detail as { message: unknown }).message)
+        : typeof detail === "string"
+          ? detail
+          : "The review request could not be completed.";
+    throw new ReviewApiError(message, response.status, code, resourceId);
+  }
+  return body as T;
+}
+
+function uploadAsset(
+  projectId: string,
+  category: AssetCategory,
+  file: File,
+  idempotencyKey: string,
+  onProgress: (percent: number) => void,
+  endpoint = `/projects/${projectId}/assets`,
+): Promise<AssetResponse> {
+  return new Promise((resolve, reject) => {
+    const formData = new FormData();
+    formData.set("category", toApiAssetCategory(category));
+    formData.set("upload", file, file.name);
+    const request = new XMLHttpRequest();
+    request.open("POST", `${API_PREFIX}${endpoint}`);
+    request.setRequestHeader("Idempotency-Key", idempotencyKey);
+    request.upload.onprogress = (event) => {
+      if (event.lengthComputable) onProgress(Math.round((event.loaded / event.total) * 100));
+    };
+    request.onerror = () => reject(new ReviewApiError("The asset upload failed.", 0, "UPLOAD_FAILED"));
+    request.onabort = () => reject(new ReviewApiError("The asset upload was cancelled.", 0, "UPLOAD_CANCELLED"));
+    request.onload = async () => {
+      try {
+        const response = new Response(request.responseText, {
+          status: request.status,
+          headers: { "Content-Type": request.getResponseHeader("Content-Type") ?? "application/json" },
+        });
+        resolve(await parseResponse<AssetResponse>(response));
+      } catch (error) {
+        reject(error);
+      }
+    };
+    request.send(formData);
+  });
+}
+
+async function validateVideo(assetId: string): Promise<void> {
+  const response = await fetch(`${API_PREFIX}/assets/${assetId}/validate-video`, {
+    method: "POST",
+    cache: "no-store",
+  });
+  await parseResponse<unknown>(response);
+}
+
+export async function submitReview(
+  data: ReviewFormData,
+  keys: IdempotencyKeys,
+  onProgress: (progress: SubmissionProgress) => void,
+): Promise<SubmissionResult> {
+  if (!data.videoType) throw new ReviewApiError("Choose a video type before submitting.", 400, "INVALID_SETUP");
+  const submission: ReviewSubmission = {
+    ...data,
+    videoType: data.videoType,
+    assets: Object.fromEntries(
+      Object.entries(data.assets).map(([category, assets]) => [
+        category,
+        assets.map(({ file }) => file),
+      ]),
+    ) as Record<AssetCategory, File[]>,
+  };
+  const { projectName, objective, audience, platform, country, language, productionStage, creativeBrief } =
+    submission;
+  const project = await requestJson<ProjectResponse>(
+    "/projects",
+    "POST",
+    {
+      name: projectName,
+      video_type: toApiVideoType(data.videoType),
+      objective,
+      audience,
+      platform_placement: platform,
+      territory: country,
+      language,
+      production_stage: productionStage,
+      creative_brief: creativeBrief || null,
+    },
+    keys.project,
+  );
+
+  const files = Object.entries(data.assets).flatMap(([category, categoryAssets]) =>
+    categoryAssets.map(({ id, file }) => ({ id, category: category as AssetCategory, file })),
+  );
+  let uploadedCount = 0;
+  let mainAsset: AssetResponse | null = null;
+  try {
+    for (const { id, category, file } of files) {
+      const asset = await uploadAsset(
+        project.id,
+        category,
+        file,
+        keys.asset(id),
+        (percent) =>
+          onProgress({
+            filename: file.name,
+            percent,
+            uploadedCount,
+            totalCount: files.length,
+          }),
+      );
+      uploadedCount += 1;
+      onProgress({
+        filename: file.name,
+        percent: 100,
+        uploadedCount,
+        totalCount: files.length,
+      });
+      if (category === "Main video") {
+        mainAsset = asset;
+        await validateVideo(asset.id);
+      }
+    }
+    if (!mainAsset) throw new ReviewApiError("A main video is required.", 400, "MAIN_VIDEO_REQUIRED");
+
+    const job = await requestJson<ReviewJobResponse>(
+      `/projects/${project.id}/jobs`,
+      "POST",
+      { main_asset_id: mainAsset.id },
+      keys.job,
+    );
+    if (job.status === "failed") {
+      throw new ReviewApiError("The review job was not queued.", 503, job.error_code ?? "JOB_FAILED", job.id);
+    }
+    return { project, job };
+  } catch (error) {
+    if (error instanceof ReviewApiError) {
+      throw new ReviewSubmissionError(
+        error.message,
+        error.status,
+        error.code,
+        project.id,
+        mainAsset?.id,
+        error.resourceId,
+      );
+    }
+    throw error;
+  }
+}
+
+export function getProject(projectId: string): Promise<ProjectResponse> {
+  return requestJson(`/projects/${projectId}`, "GET");
+}
+
+export function getProjects(): Promise<ProjectListItem[]> {
+  return requestJson("/projects", "GET");
+}
+
+export function updateProjectContext(
+  projectId: string,
+  context: Partial<{
+    name: string;
+    objective: string;
+    audience: string;
+    platform_placement: string;
+    territory: string;
+    language: string;
+    production_stage: string;
+    creative_brief: string | null;
+  }>,
+): Promise<ProjectResponse> {
+  return requestJson(`/projects/${projectId}/context`, "PATCH", context);
+}
+
+export function getReviewJob(jobId: string): Promise<ReviewJobResponse> {
+  return requestJson(`/jobs/${jobId}`, "GET");
+}
+
+export function getSignedAssetUrl(assetId: string): Promise<SignedAssetUrlResponse> {
+  return requestJson<SignedAssetUrlResponse>(`/assets/${assetId}/signed-url`, "GET").then((response) => ({
+    ...response,
+    url: `/api/backend${response.url}`,
+  }));
+}
+
+export function cancelReviewJob(jobId: string): Promise<ReviewJobResponse> {
+  return requestJson(`/jobs/${jobId}/cancel`, "POST", {});
+}
+
+export function retryReviewJob(jobId: string): Promise<ReviewJobResponse> {
+  return requestJson(`/jobs/${jobId}/retry`, "POST", {});
+}
+
+export type FindingResponse = {
+  id: string;
+  job_id: string;
+  code: string;
+  severity: string;
+  title: string;
+  description: string;
+  recommendation: string | null;
+  confidence: number;
+  evidence: Array<{
+    id: string | null;
+    asset_id: string | null;
+    start_seconds: number;
+    end_seconds: number | null;
+    evidence_type: string;
+    quote_or_observation: string;
+  }>;
+};
+
+export function getFindings(jobId: string): Promise<{ job_id: string; findings: FindingResponse[] }> {
+  return requestJson(`/jobs/${jobId}/findings`, "GET");
+}
+
+export function updateFindingDecision(
+  findingId: string,
+  decision: "accepted" | "needs_revision" | "dismissed" | "needs_discussion",
+  comment?: string,
+): Promise<{ finding_id: string; decision: string; comment: string | null; created_at: string }> {
+  return requestJson(`/findings/${findingId}/decision`, "PATCH", { decision, comment });
+}
+
+export function compareReviewVersions(
+  projectId: string,
+  before: number,
+  after: number,
+): Promise<{
+  project_id: string;
+  before: { asset: AssetResponse; job: ReviewJobResponse | null; findings: FindingResponse[] };
+  after: { asset: AssetResponse; job: ReviewJobResponse | null; findings: FindingResponse[] };
+}> {
+  return requestJson(`/projects/${projectId}/versions/compare?before=${before}&after=${after}`, "GET");
+}
+
+export function uploadRevisedVersion(
+  projectId: string,
+  file: File,
+  idempotencyKey: string,
+  onProgress: (percent: number) => void,
+): Promise<AssetResponse> {
+  return uploadAsset(
+    projectId,
+    "Main video",
+    file,
+    idempotencyKey,
+    onProgress,
+    `/projects/${projectId}/versions`,
+  );
+}

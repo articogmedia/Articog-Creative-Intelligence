@@ -1,0 +1,224 @@
+from datetime import datetime, timedelta, timezone
+import hashlib
+import hmac
+from pathlib import Path
+from urllib.parse import urlencode
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, UploadFile, status
+from fastapi.responses import FileResponse
+from fastapi.security import HTTPAuthorizationCredentials
+from sqlalchemy import func, select
+
+from app.api.deps import SessionDep, WorkspaceDep
+from app.core.config import get_settings
+from app.core.security import bearer_scheme, workspace_for_token
+from app.db.models import Asset, ProjectReference
+from app.schemas.reviews import AssetCategory, AssetRead, SignedAssetUrl, VideoValidationRead
+from app.services.media.ffmpeg import probe_video
+from app.services.projects import get_project
+from app.services.uploads import delete_storage_file, store_upload
+
+router = APIRouter(tags=["assets"])
+SIGNED_URL_TTL_SECONDS = 300
+
+
+def _read_asset(asset_id: UUID, workspace_id: str, session: SessionDep) -> Asset:
+    asset = session.scalar(
+        select(Asset).where(
+            Asset.id == str(asset_id),
+            Asset.workspace_id == workspace_id,
+        )
+    )
+    if asset is None:
+        raise HTTPException(status_code=404, detail={"code": "ASSET_NOT_FOUND"})
+    return asset
+
+
+@router.post(
+    "/projects/{project_id}/assets",
+    response_model=AssetRead,
+    status_code=status.HTTP_201_CREATED,
+)
+async def upload_asset(
+    project_id: UUID,
+    workspace: WorkspaceDep,
+    session: SessionDep,
+    category: AssetCategory = Form(...),
+    upload: UploadFile = File(...),
+    idempotency_key: str = Header(alias="Idempotency-Key", min_length=16, max_length=128),
+) -> Asset:
+    project = get_project(session, workspace.workspace_id, project_id)
+    existing = session.scalar(
+        select(Asset).where(
+            Asset.workspace_id == workspace.workspace_id,
+            Asset.idempotency_key == idempotency_key,
+        )
+    )
+    if existing is not None:
+        await upload.close()
+        if existing.project_id != project.id or existing.category != category.value:
+            raise HTTPException(status_code=409, detail={"code": "IDEMPOTENCY_KEY_CONFLICT"})
+        return existing
+
+    storage_key, size_bytes, filename, media_type = await store_upload(
+        upload, category, workspace.workspace_id, project.id
+    )
+    version = 1
+    if category == AssetCategory.MAIN_VIDEO:
+        latest_version = session.scalar(
+            select(func.max(Asset.version)).where(
+                Asset.workspace_id == workspace.workspace_id,
+                Asset.project_id == project.id,
+                Asset.category == AssetCategory.MAIN_VIDEO.value,
+            )
+        )
+        version = (latest_version or 0) + 1
+    asset = Asset(
+        workspace_id=workspace.workspace_id,
+        project_id=project.id,
+        idempotency_key=idempotency_key,
+        category=category.value,
+        original_filename=filename,
+        storage_key=storage_key,
+        media_type=media_type,
+        size_bytes=size_bytes,
+        version=version,
+    )
+    session.add(asset)
+    session.flush()
+    if category != AssetCategory.MAIN_VIDEO:
+        session.add(
+            ProjectReference(
+                workspace_id=workspace.workspace_id,
+                project_id=project.id,
+                asset_id=asset.id,
+                reference_type=category.value,
+            )
+        )
+    try:
+        session.commit()
+    except Exception:
+        session.rollback()
+        delete_storage_file(storage_key)
+        raise
+    session.refresh(asset)
+    return asset
+
+
+@router.post("/assets/{asset_id}/validate-video", response_model=VideoValidationRead)
+def validate_video(asset_id: UUID, workspace: WorkspaceDep, session: SessionDep) -> dict:
+    asset = _read_asset(asset_id, workspace.workspace_id, session)
+    if asset.category != AssetCategory.MAIN_VIDEO.value:
+        raise HTTPException(status_code=422, detail={"code": "NOT_A_VIDEO_ASSET"})
+    metadata = probe_video(Path(asset.storage_key))
+    asset.validated = True
+    asset.metadata_json = metadata
+    session.commit()
+    return {"asset_id": asset.id, "valid": True, **metadata}
+
+
+@router.get("/assets/{asset_id}/signed-url", response_model=SignedAssetUrl)
+def create_signed_asset_url(asset_id: UUID, workspace: WorkspaceDep, session: SessionDep) -> SignedAssetUrl:
+    settings = get_settings()
+    if len(settings.asset_signing_secret) < 32:
+        raise HTTPException(
+            status_code=503,
+            detail={"code": "ASSET_SIGNER_NOT_CONFIGURED", "message": "Signed asset access is not configured."},
+        )
+    asset = _read_asset(asset_id, workspace.workspace_id, session)
+    expiry = int((datetime.now(timezone.utc) + timedelta(seconds=SIGNED_URL_TTL_SECONDS)).timestamp())
+    message = f"{asset.id}.{workspace.workspace_id}.{expiry}".encode()
+    signature = hmac.new(settings.asset_signing_secret.encode(), message, hashlib.sha256).hexdigest()
+    return SignedAssetUrl(
+        url=f"/api/v1/assets/{asset.id}/download?{urlencode({'workspace': workspace.workspace_id, 'expires': expiry, 'signature': signature})}",
+        expires_at=datetime.fromtimestamp(expiry, tz=timezone.utc),
+    )
+
+
+@router.get("/assets/{asset_id}/download")
+def download_asset(
+    asset_id: UUID,
+    session: SessionDep,
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+    workspace_id: str | None = Query(default=None, alias="workspace"),
+    expires: int | None = None,
+    signature: str | None = None,
+) -> FileResponse:
+    if credentials is not None:
+        workspace = workspace_for_token(credentials.credentials)
+        resolved_workspace_id = workspace.workspace_id
+    else:
+        settings = get_settings()
+        if (
+            workspace_id is None
+            or expires is None
+            or signature is None
+            or len(settings.asset_signing_secret) < 32
+            or expires < int(datetime.now(timezone.utc).timestamp())
+            or expires > int(datetime.now(timezone.utc).timestamp()) + SIGNED_URL_TTL_SECONDS
+        ):
+            raise HTTPException(status_code=403, detail={"code": "SIGNED_URL_INVALID"})
+        message = f"{asset_id}.{workspace_id}.{expires}".encode()
+        expected = hmac.new(settings.asset_signing_secret.encode(), message, hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(signature, expected):
+            raise HTTPException(status_code=403, detail={"code": "SIGNED_URL_INVALID"})
+        resolved_workspace_id = workspace_id
+
+    asset = _read_asset(asset_id, resolved_workspace_id, session)
+    root = Path(get_settings().private_storage_dir).resolve()
+    path = Path(asset.storage_key).resolve()
+    if root not in path.parents:
+        raise HTTPException(status_code=404, detail={"code": "ASSET_CONTENT_NOT_FOUND"})
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail={"code": "ASSET_CONTENT_NOT_FOUND"})
+    return FileResponse(
+        path,
+        media_type=asset.media_type,
+        filename=asset.original_filename,
+        content_disposition_type="attachment",
+    )
+
+
+@router.delete("/assets/{asset_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_asset(asset_id: UUID, workspace: WorkspaceDep, session: SessionDep) -> None:
+    asset = _read_asset(asset_id, workspace.workspace_id, session)
+    if asset.category == AssetCategory.MAIN_VIDEO.value and asset.version > 1:
+        raise HTTPException(status_code=409, detail={"code": "VERSION_IN_USE"})
+    if asset.category == AssetCategory.MAIN_VIDEO.value and asset.validated:
+        from app.db.models import ReviewJob
+
+        used_by_job = session.scalar(
+            select(ReviewJob.id).where(
+                ReviewJob.workspace_id == workspace.workspace_id,
+                ReviewJob.main_asset_id == asset.id,
+            )
+        )
+        if used_by_job is not None:
+            raise HTTPException(status_code=409, detail={"code": "ASSET_IN_USE"})
+    storage_key = asset.storage_key
+    session.delete(asset)
+    session.commit()
+    delete_storage_file(storage_key)
+
+
+@router.post(
+    "/projects/{project_id}/versions",
+    response_model=AssetRead,
+    status_code=status.HTTP_201_CREATED,
+)
+async def upload_revised_version(
+    project_id: UUID,
+    workspace: WorkspaceDep,
+    session: SessionDep,
+    upload: UploadFile = File(...),
+    idempotency_key: str = Header(alias="Idempotency-Key", min_length=16, max_length=128),
+) -> Asset:
+    return await upload_asset(
+        project_id=project_id,
+        workspace=workspace,
+        session=session,
+        category=AssetCategory.MAIN_VIDEO,
+        upload=upload,
+        idempotency_key=idempotency_key,
+    )

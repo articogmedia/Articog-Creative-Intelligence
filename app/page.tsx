@@ -1,17 +1,14 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import Image from "next/image";
 import {
   Activity,
   ArrowRight,
   BarChart3,
-  Check,
   ChevronRight,
-  Clapperboard,
   Clock3,
   FileVideo,
-  Film,
   FolderOpen,
   Layers,
   Menu,
@@ -19,11 +16,13 @@ import {
   ScanEye,
   Settings,
   ShieldCheck,
-  Upload,
   Workflow,
   X,
   type LucideIcon,
 } from "lucide-react";
+import ReviewWizard from "./components/ReviewWizard";
+import { getProjects, type ProjectListItem } from "./lib/api";
+import { createInitialReviewFormData, type ReviewFormData } from "./reviews/types";
 
 type ReviewStatus = "Fix First" | "Ready for Review" | "In Progress" | "On Hold";
 type Page = "Dashboard" | "New Review" | "Projects" | "Reports" | "Settings" | "Review Details";
@@ -76,6 +75,12 @@ function StatusBadge({ status }: { status: ReviewStatus }) {
           : "on-hold";
 
   return <span className={`status ${statusClass}`}>{status}</span>;
+}
+
+function mapProjectStatus(status: ProjectListItem["latest_job_status"]): ReviewStatus {
+  if (status === "queued" || status === "running") return "In Progress";
+  if (status === "completed") return "Ready for Review";
+  return "On Hold";
 }
 
 function MetricCard({
@@ -135,7 +140,7 @@ function ReviewTable({
     return (
       <EmptyState
         title="No reviews yet"
-        description="Create a review to see its status and activity here."
+        description="Submitted reviews will appear here."
         action={
           <button className="btn ghost" onClick={onCreate}>
             <Plus size={14} /> New review
@@ -196,22 +201,39 @@ function ReviewTable({
 export default function Home() {
   const [page, setPage] = useState<Page>("Dashboard");
   const [step, setStep] = useState(1);
-  const [kind, setKind] = useState("Meta Ad");
-  const [objective, setObjective] = useState("Leads");
-  const [audience, setAudience] = useState("");
-  const [country, setCountry] = useState("India");
-  const [language, setLanguage] = useState("English");
-  const [platform, setPlatform] = useState("Instagram Reels");
-  const [file, setFile] = useState<File | null>(null);
-  const [refs, setRefs] = useState<File[]>([]);
+  const [reviewForm, setReviewForm] = useState<ReviewFormData>(createInitialReviewFormData);
   const [reviews, setReviews] = useState<Review[]>([]);
+  const [backendError, setBackendError] = useState("");
   const [selectedReviewId, setSelectedReviewId] = useState<string | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
-  const readyCount = useMemo(
-    () => reviews.filter((review) => review.status === "Ready for Review").length,
-    [reviews],
-  );
+  useEffect(() => {
+    if (!["Dashboard", "Projects", "Reports"].includes(page)) return;
+    let active = true;
+    getProjects()
+      .then((projects) => {
+        if (!active) return;
+        setReviews(
+          projects.map((project) => ({
+            id: project.id,
+            name: project.name,
+            type: project.video_type === "meta_ad" ? "Meta Ad" : "Brand Film",
+            createdAt: project.created_at,
+            status: mapProjectStatus(project.latest_job_status),
+            references: project.reference_count,
+          })),
+        );
+        setBackendError("");
+      })
+      .catch((error: unknown) => {
+        if (active) setBackendError(error instanceof Error ? error.message : "Could not load workspace projects.");
+      });
+    return () => {
+      active = false;
+    };
+  }, [page]);
+
+  const readyCount = reviews.filter((review) => review.status === "Ready for Review").length;
   const selectedReview = reviews.find((review) => review.id === selectedReviewId);
   const pageTitle: Record<Page, string> = {
     Dashboard: "Your creative quality, at a glance",
@@ -221,9 +243,6 @@ export default function Home() {
     Settings: "Workspace settings",
     "Review Details": "Review details",
   };
-  const canContinue =
-    step === 1 ? Boolean(kind) : step === 2 ? Boolean(objective && country && language && platform) : Boolean(file);
-
   function navigateTo(nextPage: Page) {
     setPage(nextPage);
     setMobileMenuOpen(false);
@@ -235,21 +254,17 @@ export default function Home() {
     navigateTo("Review Details");
   }
 
-  function createReview() {
-    if (!file) return;
+  function cancelReviewSetup() {
+    setReviewForm(createInitialReviewFormData());
+    setStep(1);
+    setPage("Dashboard");
+    setMobileMenuOpen(false);
+  }
 
-    const review: Review = {
-      id: crypto.randomUUID(),
-      name: file.name,
-      type: kind,
-      createdAt: new Date().toISOString(),
-      status: "On Hold",
-      references: refs.length,
-    };
-
-    setReviews((currentReviews) => [review, ...currentReviews]);
-    setSelectedReviewId(review.id);
-    navigateTo("Review Details");
+  function completeReviewSetup() {
+    setReviewForm(createInitialReviewFormData());
+    setStep(1);
+    setPage("Dashboard");
   }
 
   const isReportsPage = page === "Reports" || page === "Review Details";
@@ -295,7 +310,7 @@ export default function Home() {
         <div className="sidebar-bottom">
           <div className="eyebrow">Workspace status</div>
           <div className="sidebar-status">Internal preview</div>
-          <div className="small muted">Reviews are stored in this session only.</div>
+          <div className="small muted">Projects are loaded from the configured private backend.</div>
         </div>
         <div className="small muted sidebar-footnote">
           ARTICOG CREATIVE INTELLIGENCE
@@ -346,7 +361,7 @@ export default function Home() {
               <MetricCard
                 label="Total reviews"
                 value={String(reviews.length)}
-                note="Created in this session"
+                note="Projects in this workspace"
                 icon={FileVideo}
               />
               <MetricCard
@@ -369,12 +384,13 @@ export default function Home() {
               />
             </div>
 
+            {backendError && <p className="local-processing-note" role="alert">{backendError}</p>}
             <section className="action-card">
               <div>
                 <div className="eyebrow">Start a new quality review</div>
                 <h2>Make every frame accountable.</h2>
                 <p className="small muted">
-                  Upload a video, add approved references and review evidence-led findings.
+                  Configure a review and upload approved assets privately. Analysis is not connected yet.
                 </p>
               </div>
               <button className="btn" onClick={() => navigateTo("New Review")}>
@@ -423,206 +439,24 @@ export default function Home() {
         )}
 
         {page === "New Review" && (
-          <>
-            <div className="stepper" aria-label={`Review setup step ${step} of 4`}>
-              {["Video type", "Objective & context", "Video & references", "Review setup"].map((label, index) => (
-                <span
-                  key={label}
-                  className={`step ${step === index + 1 ? "current" : step > index + 1 ? "done" : ""}`}
-                  aria-current={step === index + 1 ? "step" : undefined}
-                >
-                  {String(index + 1).padStart(2, "0")} · {label}
-                </span>
-              ))}
-            </div>
-            <section className="card wizard-card">
-              {step === 1 && (
-                <>
-                  <h2 className="section-title">What are you reviewing?</h2>
-                  <p className="small muted">
-                    Choose the creative format. The review criteria will adapt to this purpose.
-                  </p>
-                  <div className="grid type-grid wizard-options">
-                    {[
-                      {
-                        name: "Meta Ad",
-                        description: "Performance-led creative for leads, sales, bookings or installs.",
-                        icon: Clapperboard,
-                      },
-                      {
-                        name: "Brand Film",
-                        description: "Emotion, storytelling, brand fit and long-term memorability.",
-                        icon: Film,
-                      },
-                    ].map(({ name, description, icon: Icon }) => (
-                      <button
-                        key={name}
-                        className={`type-card ${kind === name ? "selected" : ""}`}
-                        aria-pressed={kind === name}
-                        onClick={() => setKind(name)}
-                      >
-                        <Icon size={22} aria-hidden="true" />
-                        <h3>{name}</h3>
-                        <p>{description}</p>
-                        {kind === name && (
-                          <div className="small selected-label">
-                            <Check size={13} aria-hidden="true" /> Selected
-                          </div>
-                        )}
-                      </button>
-                    ))}
-                  </div>
-                </>
-              )}
-
-              {step === 2 && (
-                <>
-                  <h2 className="section-title">Define the review context</h2>
-                  <p className="small muted">These details determine which rubric and delivery checks apply.</p>
-                  <div className="form-grid wizard-options">
-                    <div className="field">
-                      <label htmlFor="objective">Campaign objective</label>
-                      <select id="objective" className="select" value={objective} onChange={(event) => setObjective(event.target.value)}>
-                        {["Leads", "Sales", "Awareness", "Retargeting", "App install", "Brand building"].map((value) => (
-                          <option key={value}>{value}</option>
-                        ))}
-                      </select>
-                    </div>
-                    <div className="field">
-                      <label htmlFor="audience">Target audience</label>
-                      <input
-                        id="audience"
-                        className="input"
-                        placeholder="e.g. First-time home buyers"
-                        value={audience}
-                        onChange={(event) => setAudience(event.target.value)}
-                      />
-                    </div>
-                    <div className="field">
-                      <label htmlFor="country">Country / territory</label>
-                      <select id="country" className="select" value={country} onChange={(event) => setCountry(event.target.value)}>
-                        {["India", "United States", "United Kingdom", "Other"].map((value) => (
-                          <option key={value}>{value}</option>
-                        ))}
-                      </select>
-                    </div>
-                    <div className="field">
-                      <label htmlFor="language">Language</label>
-                      <select id="language" className="select" value={language} onChange={(event) => setLanguage(event.target.value)}>
-                        {["English", "Hindi", "Telugu", "Hinglish", "Other"].map((value) => (
-                          <option key={value}>{value}</option>
-                        ))}
-                      </select>
-                    </div>
-                    <div className="field">
-                      <label htmlFor="platform">Platform / placement</label>
-                      <select id="platform" className="select" value={platform} onChange={(event) => setPlatform(event.target.value)}>
-                        {["Instagram Reels", "Instagram Feed", "Facebook Feed", "YouTube", "Website", "Other"].map((value) => (
-                          <option key={value}>{value}</option>
-                        ))}
-                      </select>
-                    </div>
-                    <div className="field">
-                      <label htmlFor="production-stage">Production stage</label>
-                      <select id="production-stage" className="select" defaultValue="Final cut">
-                        <option>Final cut</option>
-                        <option>Rough cut</option>
-                        <option>In production</option>
-                      </select>
-                    </div>
-                  </div>
-                </>
-              )}
-
-              {step === 3 && (
-                <>
-                  <h2 className="section-title">Upload your video and approved references</h2>
-                  <p className="small muted">
-                    Use assets you have permission to process. References help reviewers verify what was approved.
-                  </p>
-                  <div className="dropzone wizard-options">
-                    <Upload size={25} aria-hidden="true" />
-                    <div className="dropzone-title">Choose your primary video</div>
-                    <p className="small muted">MP4, MOV or WebM · local preview only in this starter</p>
-                    <label className="file-picker">
-                      <span className="sr-only">Choose a video file</span>
-                      <input
-                        type="file"
-                        accept="video/mp4,video/quicktime,video/webm"
-                        onChange={(event) => setFile(event.target.files?.[0] ?? null)}
-                      />
-                    </label>
-                    {file && <div className="small selected-file">{file.name} · {(file.size / 1024 / 1024).toFixed(1)} MB</div>}
-                  </div>
-                  <div className="field reference-field">
-                    <label htmlFor="references">Approved script, character, product and location references (optional)</label>
-                    <input
-                      id="references"
-                      className="input"
-                      type="file"
-                      multiple
-                      accept="image/*,.pdf,.doc,.docx,.txt"
-                      onChange={(event) => setRefs(Array.from(event.target.files ?? []))}
-                    />
-                    <div className="small muted">
-                      {refs.length ? `${refs.length} reference file(s) selected` : "No reference files selected"}
-                    </div>
-                  </div>
-                </>
-              )}
-
-              {step === 4 && (
-                <>
-                  <h2 className="section-title">Review setup</h2>
-                  <p className="small muted">Confirm the review brief before creating a local review entry.</p>
-                  <dl className="review-summary wizard-options">
-                    {[
-                      ["Video type", kind],
-                      ["Objective", objective],
-                      ["Audience", audience || "Not specified"],
-                      ["Territory / language", `${country} · ${language}`],
-                      ["Platform", platform],
-                      ["Primary video", file?.name || "No video selected"],
-                      ["References", `${refs.length} file(s)`],
-                    ].map(([label, value]) => (
-                      <div className="summary-row" key={label}>
-                        <dt className="small muted">{label}</dt>
-                        <dd className="small">{value}</dd>
-                      </div>
-                    ))}
-                  </dl>
-                  <p className="local-processing-note">
-                    Video processing and persistence are not connected. Creating this entry stores review metadata in
-                    this browser session only; the video is not uploaded or analyzed.
-                  </p>
-                </>
-              )}
-
-              <div className="wizard-actions">
-                <button className="btn ghost" disabled={step === 1} onClick={() => setStep((current) => current - 1)}>
-                  Back
-                </button>
-                {step < 4 ? (
-                  <button className="btn" disabled={!canContinue} onClick={() => setStep((current) => current + 1)}>
-                    Continue <ArrowRight size={14} aria-hidden="true" />
-                  </button>
-                ) : (
-                  <button className="btn" disabled={!file} onClick={createReview}>
-                    Create local review <ArrowRight size={14} aria-hidden="true" />
-                  </button>
-                )}
-              </div>
-            </section>
-          </>
+          <ReviewWizard
+            step={step}
+            data={reviewForm}
+            onStepChange={setStep}
+            onDataChange={setReviewForm}
+            onCancel={cancelReviewSetup}
+            onComplete={completeReviewSetup}
+          />
         )}
 
         {page === "Reports" && (
           <section className="card reports-card">
+            {backendError && <p className="local-processing-note" role="alert">{backendError}</p>}
             <div className="section-heading">
               <div>
                 <h2 className="section-title">All reviews</h2>
                 <p className="small muted section-caption">
-                  Reviews created in this browser session. Scores are only available after processing is connected.
+                  Workspace reviews. Scores are only available after processing is connected.
                 </p>
               </div>
             </div>
@@ -636,7 +470,7 @@ export default function Home() {
               <>
                 <div className="detail-heading">
                   <div>
-                    <div className="eyebrow">Session-only review</div>
+                    <div className="eyebrow">Workspace project</div>
                     <h2 className="section-title detail-title">{selectedReview.name}</h2>
                     <p className="small muted">
                       {selectedReview.type} · Created{" "}
@@ -650,7 +484,7 @@ export default function Home() {
                 </div>
                 <div className="detail-grid">
                   <div className="detail-item">
-                    <span className="eyebrow">Video file</span>
+                    <span className="eyebrow">Project</span>
                     <span className="small">{selectedReview.name}</span>
                   </div>
                   <div className="detail-item">
@@ -663,14 +497,17 @@ export default function Home() {
                   </div>
                 </div>
                 <div className="detail-notice">
-                  This review is on hold. The video was not uploaded or processed, and no findings have been generated.
-                  Connect the processing service to continue.
+                  {selectedReview.status === "In Progress"
+                    ? "The review job is queued or running. Findings are not available until processing completes."
+                    : selectedReview.status === "Ready for Review"
+                      ? "The job is complete. Human reviewers remain responsible for every decision."
+                      : "No active review job is available. Check the API job status before expecting findings."}
                 </div>
               </>
             ) : (
               <EmptyState
                 title="This review is no longer available"
-                description="Review entries are kept only for the current browser session."
+                description="This project is not available in the loaded workspace list."
                 action={
                   <button className="btn ghost" onClick={() => navigateTo("Reports")}>
                     View all reviews <ArrowRight size={14} aria-hidden="true" />
@@ -691,15 +528,10 @@ export default function Home() {
 
         {page === "Projects" && (
           <section className="card projects-card">
-            <EmptyState
-              title="Your project workspace is ready"
-              description="Project organization will be available when persistent storage is connected."
-              action={
-                <button className="btn ghost" onClick={() => navigateTo("New Review")}>
-                  Create a review <ArrowRight size={14} aria-hidden="true" />
-                </button>
-              }
-            />
+            {backendError && <p className="local-processing-note" role="alert">{backendError}</p>}
+            <h2 className="section-title">Workspace projects</h2>
+            <p className="small muted section-caption">Projects and submission status from the connected API.</p>
+            <ReviewTable reviews={reviews} onOpen={openReview} onCreate={() => navigateTo("New Review")} />
           </section>
         )}
 

@@ -1,20 +1,53 @@
-from fastapi import FastAPI
-from pydantic import BaseModel
+import logging
 
-app = FastAPI(title="Articog Creative Intelligence API", version="0.1.0")
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
-class ReviewRequest(BaseModel):
-    use_case: str
-    objective: str
-    territory: str
-    language: str
-    platform: str
+from app.api.routes.assets import router as assets_router
+from app.api.routes.findings import router as findings_router
+from app.api.routes.health import router as health_router
+from app.api.routes.jobs import router as jobs_router
+from app.api.routes.projects import router as projects_router
+from app.api.routes.versions import router as versions_router
+from app.core.config import get_settings
 
-@app.get("/health")
-def health():
-    return {"status": "ok", "service": "articog-review-api", "processing": "not_implemented"}
+settings = get_settings()
+logger = logging.getLogger("articog.api")
 
-@app.post("/api/reviews")
-def create_review(payload: ReviewRequest):
-    # TODO: validate authorized upload, persist project/review, enqueue processing job.
-    return {"status": "not_implemented", "message": "Connect private upload storage and the asynchronous processing queue before enabling reviews.", "received": payload.model_dump()}
+app = FastAPI(
+    title=settings.app_name,
+    version="1.0.0",
+    description="Authenticated project, asset, review-job and evidence API.",
+)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.allowed_origins,
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "Idempotency-Key"],
+)
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error_handler(request: Request, error: RequestValidationError) -> JSONResponse:
+    del request, error
+    return JSONResponse(
+        status_code=422,
+        content={"detail": {"code": "VALIDATION_ERROR", "message": "The request does not match the API schema."}},
+    )
+
+
+@app.exception_handler(Exception)
+async def internal_error_handler(request: Request, error: Exception) -> JSONResponse:
+    logger.exception("Unhandled API error for %s", request.url.path, exc_info=error)
+    return JSONResponse(
+        status_code=500,
+        content={"detail": {"code": "INTERNAL_ERROR", "message": "The request could not be completed."}},
+    )
+
+
+app.include_router(health_router)
+for router in (projects_router, assets_router, jobs_router, findings_router, versions_router):
+    app.include_router(router, prefix="/api/v1")
