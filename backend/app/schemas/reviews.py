@@ -1,9 +1,9 @@
 from datetime import datetime
 from enum import StrEnum
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class VideoType(StrEnum):
@@ -27,6 +27,21 @@ class JobStatus(StrEnum):
     COMPLETED = "completed"
     FAILED = "failed"
     CANCELLED = "cancelled"
+
+
+class FindingSeverity(StrEnum):
+    MUST_FIX = "must_fix"
+    SHOULD_FIX = "should_fix"
+    CAN_ACCEPT = "can_accept"
+
+
+class EvidenceClass(StrEnum):
+    MEASURED = "A"
+
+
+class TechnicalCheckStatus(StrEnum):
+    COMPLETE = "complete"
+    INCOMPLETE = "incomplete"
 
 
 class ReviewerDecisionValue(StrEnum):
@@ -82,7 +97,9 @@ class ProjectListItem(ApiSchema):
     name: str
     video_type: VideoType
     created_at: datetime
+    latest_job_id: UUID | None
     latest_job_status: JobStatus | None
+    latest_job_has_must_fix: bool
     reference_count: int = Field(ge=0)
 
 
@@ -109,8 +126,19 @@ class VideoValidationRead(ApiSchema):
     duration_seconds: float
     width: int
     height: int
+    aspect_ratio: float
+    frame_rate: float | None
     video_codec: str
     audio_codec: str | None
+    has_audio: bool
+
+
+class TechnicalCheckRead(ApiSchema):
+    check_id: str
+    status: TechnicalCheckStatus
+    message: str
+    measured_values: dict[str, Any]
+    error_code: str | None
 
 
 class ReviewJobCreate(ApiSchema):
@@ -125,6 +153,7 @@ class ReviewJobRead(ApiSchema):
     stage: str
     progress: int = Field(ge=0, le=100)
     retry_count: int
+    check_results_json: list[TechnicalCheckRead] = Field(default_factory=list)
     error_code: str | None
     cost_micros: int | None
     cost_currency: str | None
@@ -136,19 +165,27 @@ class Evidence(ApiSchema):
     id: UUID | None = None
     asset_id: UUID | None = None
     start_seconds: float = Field(ge=0)
-    end_seconds: float | None = Field(default=None, ge=0)
+    end_seconds: float = Field(ge=0)
     evidence_type: str = Field(min_length=1, max_length=48)
+    evidence_class: EvidenceClass = EvidenceClass.MEASURED
     quote_or_observation: str = Field(min_length=1, max_length=2000)
+
+    @model_validator(mode="after")
+    def validate_time_range(self) -> "Evidence":
+        if self.end_seconds < self.start_seconds:
+            raise ValueError("Evidence end_seconds must be greater than or equal to start_seconds.")
+        return self
 
 
 class FindingRead(ApiSchema):
     id: UUID
     job_id: UUID
     code: str
-    severity: str
+    category: Literal["technical"]
+    severity: FindingSeverity
     title: str
     description: str
-    recommendation: str | None
+    suggested_fix: str = Field(min_length=1)
     confidence: float = Field(ge=0, le=1)
     evidence: list[Evidence]
 

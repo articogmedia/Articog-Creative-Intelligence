@@ -1,151 +1,102 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Image from "next/image";
-import {
-  Activity,
-  ArrowRight,
-  BarChart3,
-  ChevronRight,
-  Clock3,
-  FileVideo,
-  FolderOpen,
-  Layers,
-  Menu,
-  Plus,
-  ScanEye,
-  Settings,
-  ShieldCheck,
-  Workflow,
-  X,
-  type LucideIcon,
-} from "lucide-react";
+import { Menu, X } from "lucide-react";
 import ReviewWizard from "./components/ReviewWizard";
-import { getProjects, type ProjectListItem } from "./lib/api";
+import {
+  getFindings,
+  getProjects,
+  getReviewJob,
+  getSignedAssetUrl,
+  type FindingResponse,
+  type ProjectListItem,
+  type ReviewJobResponse,
+} from "./lib/api";
 import { createInitialReviewFormData, type ReviewFormData } from "./reviews/types";
 
-type ReviewStatus = "Fix First" | "Ready for Review" | "In Progress" | "On Hold";
-type Page = "Dashboard" | "New Review" | "Projects" | "Reports" | "Settings" | "Review Details";
+type ReviewStatus =
+  | "Fix First"
+  | "Technical checks only"
+  | "In Progress"
+  | "Checks failed"
+  | "Cancelled"
+  | "Not started"
+  | "Loading";
+type Page = "Dashboard" | "New Review" | "Projects" | "Review Details";
 
 type Review = {
   id: string;
   name: string;
   type: string;
   createdAt: string;
+  latestJobId: string | null;
   status: ReviewStatus;
   references: number;
 };
 
-const navigation: { name: Exclude<Page, "Review Details">; icon: LucideIcon }[] = [
-  { name: "Dashboard", icon: BarChart3 },
-  { name: "New Review", icon: Plus },
-  { name: "Projects", icon: FolderOpen },
-  { name: "Reports", icon: Layers },
-];
+const navigation: Exclude<Page, "New Review" | "Review Details">[] = ["Dashboard", "Projects"];
+const SELECTED_PROJECT_STORAGE_KEY = "articog.selectedProject";
 
-const pipeline = [
-  {
-    number: "01",
-    title: "Technical quality",
-    description: "File, picture and audio checks.",
-    icon: Activity,
-  },
-  {
-    number: "02",
-    title: "Visual consistency",
-    description: "Characters, products, objects and references.",
-    icon: ScanEye,
-  },
-  {
-    number: "03",
-    title: "Creative effectiveness",
-    description: "Purpose-specific story and performance rubric.",
-    icon: Workflow,
-  },
-];
+const severityOrder: Record<FindingResponse["severity"], number> = {
+  must_fix: 0,
+  should_fix: 1,
+  can_accept: 2,
+};
 
 function StatusBadge({ status }: { status: ReviewStatus }) {
-  const statusClass =
-    status === "Ready for Review"
-      ? "ready"
-      : status === "Fix First"
-        ? "fix"
-        : status === "In Progress"
-          ? "in-progress"
-          : "on-hold";
+  const statusClass = {
+    "Fix First": "fix",
+    "Technical checks only": "technical",
+    "In Progress": "in-progress",
+    "Checks failed": "failed",
+    Cancelled: "cancelled",
+    "Not started": "not-started",
+    Loading: "loading",
+  }[status];
 
   return <span className={`status ${statusClass}`}>{status}</span>;
 }
 
-function mapProjectStatus(status: ProjectListItem["latest_job_status"]): ReviewStatus {
-  if (status === "queued" || status === "running") return "In Progress";
-  if (status === "completed") return "Ready for Review";
-  return "On Hold";
+function mapProjectStatus(project: ProjectListItem): ReviewStatus {
+  if (project.latest_job_status === "queued" || project.latest_job_status === "running") return "In Progress";
+  if (project.latest_job_status === "failed") return "Checks failed";
+  if (project.latest_job_status === "cancelled") return "Cancelled";
+  if (project.latest_job_status === "completed") {
+    return project.latest_job_has_must_fix ? "Fix First" : "Technical checks only";
+  }
+  return "Not started";
 }
 
-function MetricCard({
-  label,
-  value,
-  note,
-  icon: Icon,
-}: {
-  label: string;
-  value: string;
-  note: string;
-  icon: LucideIcon;
-}) {
-  return (
-    <article className="card metric-card">
-      <div className="metric-heading">
-        <span className="small">{label}</span>
-        <span className="metric-icon" aria-hidden="true">
-          <Icon size={16} />
-        </span>
-      </div>
-      <div className="stat-value">{value}</div>
-      <div className="small muted">{note}</div>
-    </article>
-  );
-}
-
-function EmptyState({
-  title,
-  description,
-  action,
-}: {
-  title: string;
-  description: string;
-  action?: React.ReactNode;
-}) {
+function EmptyState({ title, description }: { title: string; description: string }) {
   return (
     <div className="empty-state">
-      <FolderOpen size={22} aria-hidden="true" />
       <h3>{title}</h3>
       <p className="small muted">{description}</p>
-      {action}
     </div>
   );
+}
+
+function formatMeasuredValue(value: unknown): string {
+  if (typeof value === "number") return value.toLocaleString(undefined, { maximumFractionDigits: 3 });
+  if (typeof value === "boolean") return value ? "Yes" : "No";
+  if (value === null || value === undefined) return "Not available";
+  if (typeof value === "string") return value;
+  return JSON.stringify(value) ?? String(value);
 }
 
 function ReviewTable({
   reviews,
   onOpen,
-  onCreate,
 }: {
   reviews: Review[];
   onOpen: (reviewId: string) => void;
-  onCreate: () => void;
 }) {
   if (reviews.length === 0) {
     return (
       <EmptyState
         title="No reviews yet"
-        description="Submitted reviews will appear here."
-        action={
-          <button className="btn ghost" onClick={onCreate}>
-            <Plus size={14} /> New review
-          </button>
-        }
+        description="New reviews will appear here."
       />
     );
   }
@@ -157,9 +108,8 @@ function ReviewTable({
           <tr>
             <th>Project</th>
             <th>Type</th>
-            <th>Last activity</th>
+            <th>Created</th>
             <th>Status</th>
-            <th>Score</th>
           </tr>
         </thead>
         <tbody>
@@ -189,7 +139,6 @@ function ReviewTable({
               <td>
                 <StatusBadge status={review.status} />
               </td>
-              <td className="muted">—</td>
             </tr>
           ))}
         </tbody>
@@ -203,13 +152,32 @@ export default function Home() {
   const [step, setStep] = useState(1);
   const [reviewForm, setReviewForm] = useState<ReviewFormData>(createInitialReviewFormData);
   const [reviews, setReviews] = useState<Review[]>([]);
-  const [backendError, setBackendError] = useState("");
+  const [projectsLoaded, setProjectsLoaded] = useState(false);
+  const [projectsError, setProjectsError] = useState("");
   const [selectedReviewId, setSelectedReviewId] = useState<string | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [detailJob, setDetailJob] = useState<ReviewJobResponse | null>(null);
+  const [detailFindings, setDetailFindings] = useState<FindingResponse[]>([]);
+  const [findingsLoaded, setFindingsLoaded] = useState(false);
+  const [detailError, setDetailError] = useState("");
+  const [videoUrl, setVideoUrl] = useState<string | null>(null);
+  const [videoError, setVideoError] = useState("");
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const pendingSeekRef = useRef<number | null>(null);
 
   useEffect(() => {
-    if (!["Dashboard", "Projects", "Reports"].includes(page)) return;
+    const projectId = window.sessionStorage.getItem(SELECTED_PROJECT_STORAGE_KEY);
+    if (projectId) {
+      setSelectedReviewId(projectId);
+      setPage("Review Details");
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!["Dashboard", "Projects", "Review Details"].includes(page)) return;
     let active = true;
+    setProjectsLoaded(false);
+    setProjectsError("");
     getProjects()
       .then((projects) => {
         if (!active) return;
@@ -219,37 +187,126 @@ export default function Home() {
             name: project.name,
             type: project.video_type === "meta_ad" ? "Meta Ad" : "Brand Film",
             createdAt: project.created_at,
-            status: mapProjectStatus(project.latest_job_status),
+            latestJobId: project.latest_job_id,
+            status: mapProjectStatus(project),
             references: project.reference_count,
           })),
         );
-        setBackendError("");
+        setProjectsError("");
       })
-      .catch((error: unknown) => {
-        if (active) setBackendError(error instanceof Error ? error.message : "Could not load workspace projects.");
+      .catch(() => {
+        if (active) setProjectsError("Could not load projects. Check your connection and try again.");
+      })
+      .finally(() => {
+        if (active) setProjectsLoaded(true);
       });
     return () => {
       active = false;
     };
   }, [page]);
 
-  const readyCount = reviews.filter((review) => review.status === "Ready for Review").length;
   const selectedReview = reviews.find((review) => review.id === selectedReviewId);
+  const selectedJobId = selectedReview?.latestJobId ?? null;
+  useEffect(() => {
+    if (page !== "Review Details" || !selectedJobId) {
+      setDetailJob(null);
+      setDetailFindings([]);
+      setFindingsLoaded(false);
+      setDetailError("");
+      return;
+    }
+
+    const jobId = selectedJobId;
+    let active = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    setDetailJob(null);
+    setDetailFindings([]);
+    setFindingsLoaded(false);
+    setDetailError("");
+
+    async function pollJob() {
+      try {
+        const job = await getReviewJob(jobId);
+        if (!active) return;
+        setDetailJob(job);
+        if (job.status === "completed") {
+          const result = await getFindings(jobId);
+          if (!active) return;
+          setDetailFindings(result.findings);
+          setFindingsLoaded(true);
+          return;
+        }
+        setDetailFindings([]);
+        setFindingsLoaded(false);
+        if (job.status === "failed" || job.status === "cancelled") return;
+        timer = setTimeout(() => void pollJob(), 1500);
+      } catch {
+        if (active) {
+          setDetailError("Could not load this review. Return to Projects and try again.");
+        }
+      }
+    }
+
+    void pollJob();
+    return () => {
+      active = false;
+      if (timer !== undefined) clearTimeout(timer);
+    };
+  }, [page, selectedJobId]);
+
+  useEffect(() => {
+    const assetId = page === "Review Details" ? detailJob?.main_asset_id : undefined;
+    if (!assetId) {
+      setVideoUrl(null);
+      setVideoError("");
+      pendingSeekRef.current = null;
+      return;
+    }
+
+    let active = true;
+    setVideoUrl(null);
+    setVideoError("");
+    pendingSeekRef.current = null;
+    getSignedAssetUrl(assetId)
+      .then(({ url }) => {
+        if (active) setVideoUrl(url);
+      })
+      .catch(() => {
+        if (active) setVideoError("Could not load the video. Return to Projects and try again.");
+      });
+    return () => {
+      active = false;
+    };
+  }, [page, detailJob?.main_asset_id]);
+
+  const detailStatus: ReviewStatus =
+    detailJob?.status === "completed"
+      ? findingsLoaded
+        ? detailFindings.some((finding) => finding.severity === "must_fix")
+          ? "Fix First"
+          : "Technical checks only"
+        : "Loading"
+      : detailJob?.status === "queued" || detailJob?.status === "running"
+        ? "In Progress"
+        : selectedReview?.status ?? "Not started";
+
   const pageTitle: Record<Page, string> = {
-    Dashboard: "Your creative quality, at a glance",
-    "New Review": "Create a video review",
-    Projects: "Your projects",
-    Reports: "Review reports",
-    Settings: "Workspace settings",
+    Dashboard: "Dashboard",
+    "New Review": "New review",
+    Projects: "Projects",
     "Review Details": "Review details",
   };
   function navigateTo(nextPage: Page) {
+    if (nextPage !== "Review Details") {
+      window.sessionStorage.removeItem(SELECTED_PROJECT_STORAGE_KEY);
+    }
     setPage(nextPage);
     setMobileMenuOpen(false);
     if (nextPage === "New Review") setStep(1);
   }
 
   function openReview(reviewId: string) {
+    window.sessionStorage.setItem(SELECTED_PROJECT_STORAGE_KEY, reviewId);
     setSelectedReviewId(reviewId);
     navigateTo("Review Details");
   }
@@ -257,17 +314,49 @@ export default function Home() {
   function cancelReviewSetup() {
     setReviewForm(createInitialReviewFormData());
     setStep(1);
-    setPage("Dashboard");
-    setMobileMenuOpen(false);
+    navigateTo("Dashboard");
   }
 
   function completeReviewSetup() {
     setReviewForm(createInitialReviewFormData());
     setStep(1);
-    setPage("Dashboard");
+    navigateTo("Dashboard");
   }
 
-  const isReportsPage = page === "Reports" || page === "Review Details";
+  const orderedFindings = [...detailFindings].sort(
+    (left, right) => severityOrder[left.severity] - severityOrder[right.severity],
+  );
+  const incompleteChecks =
+    detailJob?.check_results_json.filter((check) => check.status === "incomplete") ?? [];
+  const checkStateMessage = !selectedReview?.latestJobId
+    ? "No technical checks have run. Submit this review to start them."
+    : detailJob?.status === "queued" || detailJob?.status === "running"
+      ? `Technical checks are still running (${detailJob.progress}% complete).`
+      : detailJob?.status === "failed"
+        ? "Technical checks could not finish. Check that the video is playable, then start a new review."
+        : detailJob?.status === "cancelled"
+          ? "Technical checks were cancelled. Start a new review to run them again."
+          : detailJob?.status === "completed" && incompleteChecks.length > 0
+            ? `Some checks could not run: ${incompleteChecks.map((check) => check.check_id.replaceAll("_", " ")).join(", ")}. Check the video or audio track and try again.`
+            : detailJob?.status === "completed"
+              ? "Technical checks are complete."
+              : "Loading technical checks…";
+
+  function seekToFinding(seconds: number) {
+    const video = videoRef.current;
+    if (!video || video.readyState < 1) {
+      pendingSeekRef.current = seconds;
+      return;
+    }
+    video.currentTime = seconds;
+  }
+
+  function applyPendingSeek() {
+    const seconds = pendingSeekRef.current;
+    if (seconds === null || !videoRef.current) return;
+    videoRef.current.currentTime = seconds;
+    pendingSeekRef.current = null;
+  }
 
   return (
     <div className="app-shell">
@@ -282,41 +371,18 @@ export default function Home() {
         <div className="brand">
           <Image src="/articog-logo-white.png" alt="Articog" width={142} height={32} priority />
         </div>
-        <div className="nav-group">
-          <div className="nav-label">Workspace</div>
-          {navigation.map(({ name, icon: Icon }) => (
+        <nav className="nav-group" aria-label="Primary">
+          {navigation.map((name) => (
             <button
               key={name}
-              className={`nav-item ${page === name || (name === "Reports" && isReportsPage) ? "active" : ""}`}
+              className={`nav-item ${page === name || (name === "Projects" && page === "Review Details") ? "active" : ""}`}
               aria-current={page === name ? "page" : undefined}
               onClick={() => navigateTo(name)}
             >
-              <Icon size={16} aria-hidden="true" />
               {name}
             </button>
           ))}
-        </div>
-        <div className="nav-group">
-          <div className="nav-label">Manage</div>
-          <button
-            className={`nav-item ${page === "Settings" ? "active" : ""}`}
-            aria-current={page === "Settings" ? "page" : undefined}
-            onClick={() => navigateTo("Settings")}
-          >
-            <Settings size={16} aria-hidden="true" />
-            Settings
-          </button>
-        </div>
-        <div className="sidebar-bottom">
-          <div className="eyebrow">Workspace status</div>
-          <div className="sidebar-status">Internal preview</div>
-          <div className="small muted">Projects are loaded from the configured private backend.</div>
-        </div>
-        <div className="small muted sidebar-footnote">
-          ARTICOG CREATIVE INTELLIGENCE
-          <br />
-          Purpose-aware video review
-        </div>
+        </nav>
       </aside>
 
       <main className="main">
@@ -327,115 +393,35 @@ export default function Home() {
             aria-expanded={mobileMenuOpen}
             onClick={() => setMobileMenuOpen((isOpen) => !isOpen)}
           >
-            {mobileMenuOpen ? <X size={18} /> : <Menu size={18} />}
+            <span className="sr-only">{mobileMenuOpen ? "Close navigation" : "Open navigation"}</span>
+            {mobileMenuOpen ? <X size={18} aria-hidden="true" /> : <Menu size={18} aria-hidden="true" />}
           </button>
-          <div className="crumb">
-            ARTICOG <span className="crumb-divider">/</span> {page}
-          </div>
-          <div className="topbar-profile">
-            <span className="status preview-status">Internal preview</span>
-            <div className="avatar" aria-label="Articog workspace profile">
-              AC
-            </div>
-          </div>
         </div>
 
         <div className="heading-row">
-          <div className="heading-copy">
-            <div className="eyebrow">Creative intelligence workspace</div>
-            <h1 className="h1">{pageTitle[page]}</h1>
-            <p className="sub">
-              Purpose-aware video evaluation, creative feedback and production quality assurance.
-            </p>
-          </div>
+          <h1 className="h1">{pageTitle[page]}</h1>
           {page !== "New Review" && (
             <button className="btn heading-action" onClick={() => navigateTo("New Review")}>
-              <Plus size={15} aria-hidden="true" /> New video review
+              New review
             </button>
           )}
         </div>
 
         {page === "Dashboard" && (
-          <>
-            <div className="grid stats">
-              <MetricCard
-                label="Total reviews"
-                value={String(reviews.length)}
-                note="Projects in this workspace"
-                icon={FileVideo}
-              />
-              <MetricCard
-                label="Ready for review"
-                value={String(readyCount)}
-                note="Awaiting human sign-off"
-                icon={ShieldCheck}
-              />
-              <MetricCard
-                label="Issues identified"
-                value="—"
-                note="Available after processing is connected"
-                icon={ScanEye}
-              />
-              <MetricCard
-                label="Average review time"
-                value="—"
-                note="Available after processing is connected"
-                icon={Clock3}
-              />
-            </div>
-
-            {backendError && <p className="local-processing-note" role="alert">{backendError}</p>}
-            <section className="action-card">
-              <div>
-                <div className="eyebrow">Start a new quality review</div>
-                <h2>Make every frame accountable.</h2>
-                <p className="small muted">
-                  Configure a review and upload approved assets privately. Analysis is not connected yet.
-                </p>
-              </div>
-              <button className="btn" onClick={() => navigateTo("New Review")}>
-                Start a review <ArrowRight size={15} aria-hidden="true" />
+          <section className="reviews-section" aria-label="Recent reviews">
+            {projectsError && <p className="error-message" role="alert">{projectsError}</p>}
+            <div className="section-heading">
+              <h2 className="section-title">Recent reviews</h2>
+              <button className="btn ghost view-all-button" onClick={() => navigateTo("Projects")}>
+                View all
               </button>
-            </section>
-
-            <div className="grid split">
-              <section className="card">
-                <div className="section-heading">
-                  <div>
-                    <h2 className="section-title">Recent reviews</h2>
-                    <p className="small muted section-caption">Latest activity in your workspace</p>
-                  </div>
-                  <button className="btn ghost view-all-button" onClick={() => navigateTo("Reports")}>
-                    View all <ChevronRight size={14} aria-hidden="true" />
-                  </button>
-                </div>
-                <ReviewTable
-                  reviews={reviews.slice(0, 5)}
-                  onOpen={openReview}
-                  onCreate={() => navigateTo("New Review")}
-                />
-              </section>
-
-              <section className="card pipeline-card">
-                <h2 className="section-title">Review pipeline</h2>
-                <p className="small muted pipeline-intro">One workflow. Three coordinated review groups.</p>
-                <ol className="pipeline-list">
-                  {pipeline.map(({ number, title, description, icon: Icon }) => (
-                    <li className="pipeline-stage" key={number}>
-                      <span className="pipeline-number">{number}</span>
-                      <div className="pipeline-copy">
-                        <div className="pipeline-title">
-                          <Icon size={14} aria-hidden="true" />
-                          {title}
-                        </div>
-                        <p className="small muted">{description}</p>
-                      </div>
-                    </li>
-                  ))}
-                </ol>
-              </section>
             </div>
-          </>
+            {projectsLoaded ? (
+              <ReviewTable reviews={reviews.slice(0, 5)} onOpen={openReview} />
+            ) : (
+              <p className="small muted" role="status">Loading reviews…</p>
+            )}
+          </section>
         )}
 
         {page === "New Review" && (
@@ -449,115 +435,164 @@ export default function Home() {
           />
         )}
 
-        {page === "Reports" && (
-          <section className="card reports-card">
-            {backendError && <p className="local-processing-note" role="alert">{backendError}</p>}
-            <div className="section-heading">
-              <div>
-                <h2 className="section-title">All reviews</h2>
-                <p className="small muted section-caption">
-                  Workspace reviews. Scores are only available after processing is connected.
-                </p>
-              </div>
-            </div>
-            <ReviewTable reviews={reviews} onOpen={openReview} onCreate={() => navigateTo("New Review")} />
-          </section>
-        )}
-
         {page === "Review Details" && (
-          <section className="card detail-card">
-            {selectedReview ? (
+          <section className="detail-page">
+            {projectsError ? (
+              <p className="error-message" role="alert">{projectsError}</p>
+            ) : !projectsLoaded ? (
+              <p className="small muted" role="status">Loading review…</p>
+            ) : selectedReview ? (
               <>
                 <div className="detail-heading">
                   <div>
-                    <div className="eyebrow">Workspace project</div>
                     <h2 className="section-title detail-title">{selectedReview.name}</h2>
-                    <p className="small muted">
-                      {selectedReview.type} · Created{" "}
-                      {new Date(selectedReview.createdAt).toLocaleString(undefined, {
-                        dateStyle: "medium",
-                        timeStyle: "short",
-                      })}
+                    <p className="small muted">{selectedReview.type}</p>
+                  </div>
+                  <StatusBadge status={detailStatus} />
+                </div>
+                {detailError && <p className="error-message" role="alert">{detailError}</p>}
+
+                <section className="video-section" aria-label="Review video">
+                  <h3 className="section-title">Video</h3>
+                  {videoUrl ? (
+                    <video
+                      ref={videoRef}
+                      className="review-video"
+                      src={videoUrl}
+                      controls
+                      playsInline
+                      preload="metadata"
+                      onLoadedMetadata={applyPendingSeek}
+                      onError={() => setVideoError("Could not play the video. Refresh the review and try again.")}
+                    />
+                  ) : videoError ? (
+                    <p className="error-message" role="alert">{videoError}</p>
+                  ) : (
+                    <p className="small muted" role="status">
+                      {detailJob || selectedReview.latestJobId
+                        ? "Loading video…"
+                        : "No video is available because this review has not been submitted."}
                     </p>
-                  </div>
-                  <StatusBadge status={selectedReview.status} />
-                </div>
-                <div className="detail-grid">
-                  <div className="detail-item">
-                    <span className="eyebrow">Project</span>
-                    <span className="small">{selectedReview.name}</span>
-                  </div>
-                  <div className="detail-item">
-                    <span className="eyebrow">References</span>
-                    <span className="small">{selectedReview.references}</span>
-                  </div>
-                  <div className="detail-item">
-                    <span className="eyebrow">Score</span>
-                    <span className="small muted">Not available</span>
-                  </div>
-                </div>
-                <div className="detail-notice">
-                  {selectedReview.status === "In Progress"
-                    ? "The review job is queued or running. Findings are not available until processing completes."
-                    : selectedReview.status === "Ready for Review"
-                      ? "The job is complete. Human reviewers remain responsible for every decision."
-                      : "No active review job is available. Check the API job status before expecting findings."}
-                </div>
+                  )}
+                  {videoError && videoUrl && <p className="error-message" role="alert">{videoError}</p>}
+                </section>
+
+                <p className="result-message" role="status">{checkStateMessage}</p>
+
+                <section className="finding-results" aria-label="Findings">
+                  <h3 className="section-title">Findings</h3>
+                  {detailJob?.status === "completed" && findingsLoaded ? (
+                    orderedFindings.length === 0 ? (
+                      <p className="small muted">
+                        {incompleteChecks.length > 0
+                          ? "No findings were recorded by the checks that completed."
+                          : "No findings were recorded by the completed checks."}
+                      </p>
+                    ) : (
+                      <ul className="finding-list">
+                        {orderedFindings.map((finding) => {
+                          const startSeconds = finding.evidence[0]?.start_seconds ?? 0;
+                          return (
+                            <li className="finding-item" key={finding.id}>
+                              <button
+                                type="button"
+                                className="finding-jump"
+                                aria-label={`Jump to ${startSeconds.toFixed(2)} seconds: ${finding.title}`}
+                                onClick={() => seekToFinding(startSeconds)}
+                              >
+                                <span>{finding.title}</span>
+                                <span className={`finding-severity ${finding.severity}`}>
+                                  {finding.severity.replaceAll("_", " ")}
+                                </span>
+                              </button>
+                              <p>{finding.description}</p>
+                              <p className="suggested-fix">Suggested fix: {finding.suggested_fix}</p>
+                              <ul className="evidence-list">
+                                {finding.evidence.map((evidence) => (
+                                  <li key={evidence.id ?? `${finding.id}-${evidence.start_seconds}`}>
+                                    <span className="evidence-time">
+                                      {evidence.start_seconds.toFixed(2)}–{evidence.end_seconds.toFixed(2)}s
+                                    </span>
+                                    <span>{evidence.quote_or_observation}</span>
+                                  </li>
+                                ))}
+                              </ul>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    )
+                  ) : detailJob?.status === "failed" ? (
+                    <p className="small muted">No findings are available because the checks could not finish.</p>
+                  ) : detailJob?.status === "cancelled" ? (
+                    <p className="small muted">No findings are available because the checks were cancelled.</p>
+                  ) : detailError ? (
+                    <p className="small muted">Findings could not be loaded. Return to Projects and try again.</p>
+                  ) : detailJob?.status === "queued" || detailJob?.status === "running" ? (
+                    <p className="small muted">Findings will appear when the checks finish.</p>
+                  ) : !selectedReview.latestJobId ? (
+                    <p className="small muted">No findings are available because checks have not run.</p>
+                  ) : (
+                    <p className="small muted">Loading findings…</p>
+                  )}
+                </section>
+
+                {detailJob?.check_results_json.length ? (
+                  <section className="technical-checks" aria-label="Technical check details">
+                    <h3 className="section-title">Check details</h3>
+                    <ul>
+                      {detailJob.check_results_json.map((check) => (
+                        <li key={check.check_id} className="technical-check">
+                          <div className="check-heading">
+                            <strong>{check.check_id.replaceAll("_", " ")}</strong>
+                            <span className={`check-state ${check.status}`}>
+                              {check.status === "complete" ? "Complete" : "Could not run"}
+                            </span>
+                          </div>
+                          <p>{check.message}</p>
+                          {Object.keys(check.measured_values).length > 0 && (
+                            <dl className="measured-values">
+                              {Object.entries(check.measured_values).map(([name, value]) => (
+                                <div key={name}>
+                                  <dt>{name.replaceAll("_", " ")}</dt>
+                                  <dd>{formatMeasuredValue(value)}</dd>
+                                </div>
+                              ))}
+                            </dl>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  </section>
+                ) : null}
               </>
             ) : (
-              <EmptyState
-                title="This review is no longer available"
-                description="This project is not available in the loaded workspace list."
-                action={
-                  <button className="btn ghost" onClick={() => navigateTo("Reports")}>
-                    View all reviews <ArrowRight size={14} aria-hidden="true" />
-                  </button>
-                }
-              />
+              <>
+                <EmptyState
+                  title="Review not found"
+                  description="This review is not available in Projects. Choose a review from the project list."
+                />
+                <button className="btn ghost" onClick={() => navigateTo("Projects")}>Back to Projects</button>
+              </>
             )}
-            <div className="detail-actions">
-              <button className="btn ghost" onClick={() => navigateTo("Reports")}>
-                Back to all reviews
-              </button>
-              <button className="btn" onClick={() => navigateTo("New Review")}>
-                New review <Plus size={14} aria-hidden="true" />
-              </button>
-            </div>
+            {selectedReview && (
+              <div className="detail-actions">
+                <button className="btn ghost" onClick={() => navigateTo("Projects")}>Back to Projects</button>
+              </div>
+            )}
           </section>
         )}
 
         {page === "Projects" && (
-          <section className="card projects-card">
-            {backendError && <p className="local-processing-note" role="alert">{backendError}</p>}
-            <h2 className="section-title">Workspace projects</h2>
-            <p className="small muted section-caption">Projects and submission status from the connected API.</p>
-            <ReviewTable reviews={reviews} onOpen={openReview} onCreate={() => navigateTo("New Review")} />
+          <section className="projects-section" aria-label="Projects">
+            {projectsError && <p className="error-message" role="alert">{projectsError}</p>}
+            {projectsLoaded ? (
+              <ReviewTable reviews={reviews} onOpen={openReview} />
+            ) : (
+              <p className="small muted" role="status">Loading projects…</p>
+            )}
           </section>
         )}
-
-        {page === "Settings" && (
-          <section className="card settings-card">
-            <h2 className="section-title">Workspace settings</h2>
-            <p className="small muted">Interface and workspace details for this preview.</p>
-            <div className="grid settings-grid">
-              {[
-                ["Typography", "Sora"],
-                ["Base palette", "Black / White / Neutral"],
-                ["Corner system", "8–28 px"],
-                ["Layout", "Responsive workspace"],
-              ].map(([label, value]) => (
-                <div className="setting-item" key={label}>
-                  <div className="eyebrow">{label}</div>
-                  <div className="setting-value">{value}</div>
-                </div>
-              ))}
-            </div>
-          </section>
-        )}
-
-        <footer className="footer-note">
-          ARTICOG CREATIVE INTELLIGENCE · INTERNAL PRODUCT STARTER · HUMAN REVIEW REMAINS THE FINAL AUTHORITY
-        </footer>
       </main>
     </div>
   );

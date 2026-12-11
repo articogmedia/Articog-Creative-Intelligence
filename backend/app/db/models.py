@@ -107,6 +107,7 @@ class ReviewJob(Base):
     stage: Mapped[str] = mapped_column(String(120), default="queued", nullable=False)
     progress: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     retry_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    check_results_json: Mapped[list[dict]] = mapped_column(JSON, default=list, nullable=False)
     error_code: Mapped[str | None] = mapped_column(String(80), nullable=True)
     cost_micros: Mapped[int | None] = mapped_column(Integer, nullable=True)
     cost_currency: Mapped[str | None] = mapped_column(String(3), nullable=True)
@@ -129,15 +130,26 @@ class Rubric(Base):
 
 class Finding(Base):
     __tablename__ = "findings"
+    __table_args__ = (
+        Index(
+            "uq_findings_job_dedupe",
+            "workspace_id",
+            "job_id",
+            "dedupe_key",
+            unique=True,
+        ),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     workspace_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
     job_id: Mapped[str] = mapped_column(ForeignKey("review_jobs.id", ondelete="CASCADE"), nullable=False, index=True)
+    dedupe_key: Mapped[str] = mapped_column(String(64), nullable=False)
     code: Mapped[str] = mapped_column(String(100), nullable=False)
+    category: Mapped[str] = mapped_column(String(32), default="technical", nullable=False)
     severity: Mapped[str] = mapped_column(String(24), nullable=False)
     title: Mapped[str] = mapped_column(String(240), nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False)
-    recommendation: Mapped[str | None] = mapped_column(Text, nullable=True)
+    suggested_fix: Mapped[str] = mapped_column("recommendation", Text, nullable=False)
     confidence: Mapped[float] = mapped_column(nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
     evidence: Mapped[list["EvidenceRecord"]] = relationship(
@@ -153,8 +165,9 @@ class EvidenceRecord(Base):
     finding_id: Mapped[str] = mapped_column(ForeignKey("findings.id", ondelete="CASCADE"), nullable=False, index=True)
     asset_id: Mapped[str | None] = mapped_column(ForeignKey("assets.id", ondelete="SET NULL"), nullable=True)
     start_seconds: Mapped[float] = mapped_column(nullable=False)
-    end_seconds: Mapped[float | None] = mapped_column(nullable=True)
+    end_seconds: Mapped[float] = mapped_column(nullable=False)
     evidence_type: Mapped[str] = mapped_column(String(48), nullable=False)
+    evidence_class: Mapped[str] = mapped_column(String(1), default="A", nullable=False)
     quote_or_observation: Mapped[str] = mapped_column(Text, nullable=False)
     finding: Mapped[Finding] = relationship(back_populates="evidence")
 

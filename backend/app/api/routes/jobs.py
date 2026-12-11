@@ -157,6 +157,7 @@ def retry_review_job(job_id: UUID, workspace: WorkspaceDep, session: SessionDep)
     job.status = JobStatus.QUEUED.value
     job.stage = "queued"
     job.progress = 0
+    job.check_results_json = []
     job.error_code = None
     job.retry_count += 1
     session.commit()

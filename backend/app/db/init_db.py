@@ -1,4 +1,5 @@
 from app.db import models
+from app.db.migrate_technical_checks import migrate_technical_checks
 from app.db.session import engine
 
 
@@ -6,6 +7,7 @@ def initialize_database() -> None:
     if not models.Base.metadata.tables:
         raise RuntimeError("No database models have been registered.")
     models.Base.metadata.create_all(bind=engine)
+    migrate_technical_checks(engine)
 
 
 if __name__ == "__main__":

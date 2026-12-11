@@ -2,21 +2,10 @@
 
 import { useRef, useState, type ChangeEvent } from "react";
 import {
-  ArrowRight,
-  Check,
-  Clapperboard,
-  FileText,
-  Film,
-  Image as ImageIcon,
-  Trash2,
-  Upload,
-  X,
-  type LucideIcon,
-} from "lucide-react";
-import {
   getProject,
   retryReviewJob,
   submitReview,
+  ReviewApiError,
   ReviewSubmissionError,
   type SubmissionProgress,
   type SubmissionResult,
@@ -45,14 +34,12 @@ const VIDEO_TYPE_OPTIONS: {
   name: VideoType;
   description: string;
   purpose: string;
-  icon: LucideIcon;
   criteria: string[];
 }[] = [
   {
     name: "Meta Ad",
     description: "Performance-led creative for paid social campaigns across Meta placements.",
     purpose: "Designed to earn attention and move a defined audience toward an action.",
-    icon: Clapperboard,
     criteria: [
       "Opening hook and attention retention",
       "Product or offer clarity",
@@ -64,7 +51,6 @@ const VIDEO_TYPE_OPTIONS: {
     name: "Brand Film",
     description: "Story-led films that build brand meaning, trust and long-term recall.",
     purpose: "Designed to express a brand point of view and create a memorable emotional connection.",
-    icon: Film,
     criteria: [
       "Narrative coherence and emotional progression",
       "Brand voice and identity alignment",
@@ -148,10 +134,24 @@ function getFileError(category: AssetCategory, file: File): string | null {
   return null;
 }
 
+function getSubmissionErrorMessage(error: unknown): string {
+  if (error instanceof ReviewApiError) {
+    if (error.code === "UPLOAD_FAILED") return "The upload did not finish. Check your connection and try again.";
+    if (error.code === "UPLOAD_CANCELLED") return "The upload was cancelled. Select the file again to retry.";
+    if (error.code === "QUEUE_NOT_CONFIGURED" || error.code === "QUEUE_SUBMISSION_FAILED") {
+      return "Your review and files were saved, but checks could not start. Try again later.";
+    }
+    if (error.code.includes("VIDEO") || error.code.includes("ASSET")) {
+      return "The video could not be validated. Choose a playable video and try again.";
+    }
+  }
+  return "Could not submit the review. Check the details and files, then try again.";
+}
+
 function missingRequiredFields(data: ReviewFormData): string[] {
   const missing: string[] = [];
   if (!data.videoType) missing.push("Video type");
-  if (!data.projectName.trim()) missing.push("Review/project name");
+  if (!data.projectName.trim()) missing.push("Review name");
   if (!data.objective.trim()) missing.push("Campaign or video objective");
   if (!data.audience.trim()) missing.push("Intended audience");
   if (!data.platform.trim()) missing.push("Platform and placement");
@@ -180,21 +180,16 @@ function UploadSection({
     category === "Main video"
       ? "MP4, MOV, WebM or M4V · up to 2 GB · one video"
       : `${ACCEPTED_TYPES[category].replaceAll(",", ", ")} · up to 25 MB per file`;
-  const Icon = required ? Film : category.includes("image") || category.includes("sheets") ? ImageIcon : FileText;
 
   return (
     <section className={`upload-section ${required ? "required-upload" : ""}`}>
       <div className="upload-section-heading">
-        <span className="upload-category-icon" aria-hidden="true">
-          <Icon size={16} />
-        </span>
         <div>
           <h3>{category}{required && <span className="required-mark"> *</span>}</h3>
           <p>{helper}</p>
         </div>
       </div>
       <label className="upload-select">
-        <Upload size={15} aria-hidden="true" />
         <span>{required && assets.length ? "Replace video" : "Choose file"}{!required && "s"}</span>
         <input
           aria-label={`Add ${category.toLowerCase()}`}
@@ -211,31 +206,13 @@ function UploadSection({
             <li className="asset-item" key={id}>
               <span className="asset-name">{file.name}</span>
               <span className="asset-size">{formatFileSize(file.size)}</span>
-              <div className="asset-upload-progress">
-                <div className="asset-progress-label">
-                  <span>Upload progress</span>
-                  <strong>Not started</strong>
-                </div>
-                <div
-                  className="asset-progress-track"
-                  role="progressbar"
-                  aria-label={`Upload progress for ${file.name}`}
-                  aria-valuemin={0}
-                  aria-valuemax={100}
-                  aria-valuenow={0}
-                  aria-valuetext="Not started; upload begins after setup confirmation"
-                >
-                  <span />
-                </div>
-                <span className="asset-local-status">Waiting for confirmation · not uploaded</span>
-              </div>
               <button
                 type="button"
                 className="asset-remove"
                 aria-label={`Remove ${file.name}`}
                 onClick={() => onRemove(id)}
               >
-                <Trash2 size={14} aria-hidden="true" />
+                Remove
               </button>
             </li>
           ))}
@@ -333,8 +310,8 @@ export default function ReviewWizard({
       (!hasReviewFormContent(data) && !submissionError) ||
       window.confirm(
         submissionError
-          ? "Cancel this setup? Form data will be cleared. Any project or files already accepted by the API will remain in the workspace."
-          : "Cancel this review setup? Your entered information and selected files will be cleared.",
+          ? "Cancel this setup? Your details will be cleared. Any saved review and uploaded files will remain in Projects."
+          : "Cancel this setup? Your details and selected files will be cleared.",
       )
     ) {
       onCancel();
@@ -366,7 +343,7 @@ export default function ReviewWizard({
       setPartialSubmission(null);
       setConfirmed(true);
     } catch (error) {
-      setSubmissionError(error instanceof Error ? error.message : "Review submission failed.");
+      setSubmissionError(getSubmissionErrorMessage(error));
       if (error instanceof ReviewSubmissionError) setPartialSubmission(error);
     } finally {
       setSubmitting(false);
@@ -386,7 +363,7 @@ export default function ReviewWizard({
       setPartialSubmission(null);
       setConfirmed(true);
     } catch (error) {
-      setSubmissionError(error instanceof Error ? error.message : "Review job retry failed.");
+      setSubmissionError(getSubmissionErrorMessage(error));
     } finally {
       setSubmitting(false);
     }
@@ -412,10 +389,10 @@ export default function ReviewWizard({
           <>
             <h2 className="section-title" id="wizard-title">Select a video type</h2>
             <p className="small muted">
-              Choose the creative format. Each format has its own purpose and review criteria.
+              Choose the format that best describes this video.
             </p>
             <div className="grid type-grid wizard-options">
-              {VIDEO_TYPE_OPTIONS.map(({ name, description, purpose, icon: Icon, criteria }) => (
+              {VIDEO_TYPE_OPTIONS.map(({ name, description, purpose, criteria }) => (
                 <button
                   type="button"
                   key={name}
@@ -430,7 +407,6 @@ export default function ReviewWizard({
                     setValidationMessage("");
                   }}
                 >
-                  <Icon size={22} aria-hidden="true" />
                   <h3>{name}</h3>
                   <p>{description}</p>
                   <p className="type-purpose">{purpose}</p>
@@ -438,9 +414,7 @@ export default function ReviewWizard({
                     {criteria.map((criterion) => <li key={criterion}>{criterion}</li>)}
                   </ul>
                   {data.videoType === name && (
-                    <div className="small selected-label">
-                      <Check size={13} aria-hidden="true" /> Selected
-                    </div>
+                    <div className="small selected-label">Selected</div>
                   )}
                 </button>
               ))}
@@ -454,7 +428,7 @@ export default function ReviewWizard({
             <p className="small muted">Required details shape the review brief. The creative brief is optional.</p>
             <div className="form-grid wizard-options">
               <div className="field">
-                <label htmlFor="project-name">Review/project name <span className="required-mark">*</span></label>
+                <label htmlFor="project-name">Review name <span className="required-mark">*</span></label>
                 <input id="project-name" className="input" value={data.projectName} maxLength={120}
                   placeholder="e.g. Summer launch — 15s cut"
                   onChange={(event) => updateField("projectName", event.target.value)} />
@@ -520,7 +494,7 @@ export default function ReviewWizard({
           <>
             <h2 className="section-title" id="wizard-title">Add video and references</h2>
             <p className="small muted">
-              Select the main video and any approved references. Files upload to private storage only after confirmation.
+              Choose the video and any materials reviewers should use.
             </p>
             <div className="upload-grid wizard-options">
               {ASSET_CATEGORIES.map((category) => (
@@ -535,7 +509,7 @@ export default function ReviewWizard({
               ))}
             </div>
             <p className="local-processing-note upload-disclaimer">
-              Files are validated locally and uploaded only after confirmation. Video analysis and findings are not available until a processing worker is connected.
+              Files upload when you submit the review. You can remove or replace them before then.
             </p>
           </>
         )}
@@ -553,7 +527,7 @@ export default function ReviewWizard({
             <dl className="review-summary wizard-options">
               {[
                 ["Video type", data.videoType || "Not selected"],
-                ["Review/project name", data.projectName || "Not provided"],
+                ["Review name", data.projectName || "Not provided"],
                 ["Objective", data.objective || "Not provided"],
                 ["Intended audience", data.audience || "Not provided"],
                 ["Platform and placement", data.platform || "Not provided"],
@@ -584,11 +558,11 @@ export default function ReviewWizard({
             </div>
             <div className="cost-estimate">
               <span>Processing-cost estimate</span>
-              <strong>Unavailable</strong>
-              <p>Cost estimates will be available when processing is connected.</p>
+              <strong>Not available yet</strong>
+              <p>A cost estimate is not available for this review.</p>
             </div>
             <p className="local-processing-note">
-              Confirmation creates the project, uploads its assets and requests a review job. Results are not available unless the processing queue and review worker are configured.
+              Submitting creates the review and uploads the selected files. Findings appear when checks finish.
             </p>
             {submitting && submissionProgress && (
               <div className="submission-progress" role="status" aria-live="polite">
@@ -610,16 +584,13 @@ export default function ReviewWizard({
             {submissionError && <p className="wizard-validation" role="alert">{submissionError}</p>}
             {partialSubmission && (
               <div className="detail-notice">
-                Project {partialSubmission.projectId} and uploaded assets may already be stored. No review result exists.
-                {partialSubmission.jobId && ` Job ${partialSubmission.jobId} can be retried after the queue is available.`}
+                Your review and uploaded files were saved, but checks could not start. You can try again later.
               </div>
             )}
             {confirmed && (
               <div className="confirmation-notice" role="status">
-                <Check size={16} aria-hidden="true" />
                 <span>
-                  Project {submissionResult?.project.id} created. Review job {submissionResult?.job.id} was accepted
-                  with status {submissionResult?.job.status}. No analysis result is implied.
+                  Review submitted. Status: {submissionResult?.job.status}. You can check its progress in Projects.
                 </span>
               </div>
             )}
@@ -635,23 +606,23 @@ export default function ReviewWizard({
           </button>
           <div className="wizard-action-right">
             <button type="button" className="btn ghost" disabled={confirmed || submitting} onClick={cancelFlow}>
-              <X size={14} aria-hidden="true" /> Cancel
+              Cancel
             </button>
             {step < 4 ? (
               <button type="button" className="btn" disabled={submitting} onClick={continueStep}>
-                Continue <ArrowRight size={14} aria-hidden="true" />
+                Continue
               </button>
             ) : confirmed ? (
               <button type="button" className="btn" onClick={onComplete}>
-                Return to dashboard <ArrowRight size={14} aria-hidden="true" />
+                Return to dashboard
               </button>
             ) : partialSubmission?.jobId ? (
               <button type="button" className="btn" disabled={submitting} onClick={retryJob}>
-                {submitting ? "Retrying…" : "Retry review job"} <ArrowRight size={14} aria-hidden="true" />
+                {submitting ? "Retrying…" : "Retry review"}
               </button>
             ) : (
               <button type="button" className="btn" disabled={missingFields.length > 0 || submitting} onClick={confirmSetup}>
-                {submitting ? "Submitting…" : submissionError ? "Retry submission" : "Submit & start review"} <Check size={14} aria-hidden="true" />
+                {submitting ? "Submitting…" : submissionError ? "Retry submission" : "Submit review"}
               </button>
             )}
           </div>

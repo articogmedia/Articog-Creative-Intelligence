@@ -7,7 +7,7 @@ A professional Next.js starter for the Articog purpose-aware video review produc
 - New review workflow: video type → objective/context → categorized asset upload → review summary
 - MVP modes: Meta Ad and Brand Film
 - Typed frontend API client and server-side proxy to FastAPI
-- Workspace-scoped FastAPI contracts, private upload storage, SQLAlchemy models and Celery queue boundary
+- Workspace-scoped FastAPI contracts, private upload storage, SQLAlchemy models and Celery-backed technical review jobs
 - Projects/settings placeholders
 - Design system tokens and implementation notes
 
@@ -36,10 +36,10 @@ npm run dev
 ```
 Open http://localhost:3000. FastAPI health and OpenAPI docs are at http://127.0.0.1:8000/health and http://127.0.0.1:8000/docs.
 
-For asynchronous job contract testing, configure `REDIS_URL` and run the Celery worker from `backend`. The current worker intentionally fails jobs because no analysis pipeline is configured.
+For asynchronous technical checks, configure `REDIS_URL` and run the Celery worker from `backend`. Jobs use FFmpeg/ffprobe to measure metadata, black/frozen frames, silence, loudness and true peak. The editable thresholds are pilot values; Gemini and creative evaluation remain disconnected.
 
 ## Important implementation status
-This is a backend architecture foundation, **not a completed AI video analysis product**. Project/context persistence, private local asset uploads, server-side file checks, authenticated API boundaries, idempotency and API contracts are implemented. The frontend shows actual transfer progress while submitting assets. Job scheduling requires Redis; the included Celery task reports `REVIEW_PROCESSOR_NOT_CONFIGURED` and never fabricates findings. FFmpeg/ffprobe operations require local binaries. Gemini has a server-side adapter but has not been tested with a real provider request and is not wired into the worker. Use PostgreSQL and reviewed migrations, production identity/OIDC, private object storage, retention policy and a real processing pipeline before production use.
+This is **not a completed AI video analysis product**. Deterministic technical checks now run as asynchronous jobs and persist measured findings with timestamped evidence. The UI shows job progress, incomplete checks, measured findings and suggested fixes; a completed job is not an approval. Checks that cannot run are marked incomplete, and no AI findings are generated. FFmpeg/ffprobe and Redis are required for worker processing. Gemini has a server-side adapter but is not called by this pipeline. Use production identity/OIDC, private object storage, retention policy, and reviewed deployment migrations before production use.
 
 Backend dependencies, API routes, environment variables, tests and integration limitations are documented in [backend/README.md](./backend/README.md).
 

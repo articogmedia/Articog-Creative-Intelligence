@@ -19,7 +19,7 @@ import httpx
 
 from app.db.base import Base
 from app.db import models  # noqa: F401
-from app.db.models import ReviewJob
+from app.db.models import Asset, EvidenceRecord, Finding, ReviewJob
 from app.db.session import SessionLocal, engine
 from app.main import app
 from app.services.ai.providers import (
@@ -118,6 +118,48 @@ class ReviewApiTests(unittest.TestCase):
         )
         self.assertEqual(other_workspace.status_code, 404)
 
+    def test_project_list_and_job_read_support_workspace_scoped_review_details(self) -> None:
+        project = self.create_project()
+        with SessionLocal() as session:
+            asset = Asset(
+                workspace_id="workspace-a",
+                project_id=project["id"],
+                idempotency_key="details-asset-key-0001",
+                category="main_video",
+                original_filename="details.mp4",
+                storage_key=str(Path(test_root.name) / "details.mp4"),
+                media_type="video/mp4",
+                size_bytes=1,
+                version=1,
+                validated=True,
+            )
+            session.add(asset)
+            session.flush()
+            job = ReviewJob(
+                workspace_id="workspace-a",
+                project_id=project["id"],
+                main_asset_id=asset.id,
+                idempotency_key="details-job-key-000001",
+                status="completed",
+                stage="completed",
+                progress=100,
+            )
+            session.add(job)
+            session.commit()
+            asset_id = asset.id
+            job_id = job.id
+
+        project_summary = self.client.get("/api/v1/projects", headers=self.auth).json()[0]
+        self.assertEqual(project_summary["latest_job_id"], str(job_id))
+        job_response = self.client.get(f"/api/v1/jobs/{job_id}", headers=self.auth)
+        self.assertEqual(job_response.status_code, 200, job_response.text)
+        self.assertEqual(job_response.json()["main_asset_id"], str(asset_id))
+        hidden_job = self.client.get(
+            f"/api/v1/jobs/{job_id}",
+            headers={"Authorization": "Bearer test-token-b"},
+        )
+        self.assertEqual(hidden_job.status_code, 404)
+
     def test_upload_validation_signed_access_and_deletion(self) -> None:
         project = self.create_project()
         invalid = self.client.post(
@@ -145,6 +187,15 @@ class ReviewApiTests(unittest.TestCase):
         private_file = self.client.get(signed_path.path + "?" + signed_path.query)
         self.assertEqual(private_file.status_code, 200)
         self.assertEqual(private_file.content, payload)
+        ranged_file = self.client.get(
+            signed_path.path + "?" + signed_path.query,
+            headers={"Range": "bytes=0-4"},
+        )
+        self.assertEqual(ranged_file.status_code, 206)
+        self.assertEqual(ranged_file.headers["content-range"], f"bytes 0-4/{len(payload)}")
+        self.assertEqual(ranged_file.headers["accept-ranges"], "bytes")
+        self.assertEqual(ranged_file.headers["content-length"], "5")
+        self.assertEqual(ranged_file.content, payload[:5])
 
         reference = self.client.post(
             f"/api/v1/projects/{project['id']}/assets",
@@ -176,8 +227,11 @@ class ReviewApiTests(unittest.TestCase):
                 "duration_seconds": 10.0,
                 "width": 1080,
                 "height": 1920,
+                "aspect_ratio": 9 / 16,
+                "frame_rate": 30.0,
                 "video_codec": "h264",
                 "audio_codec": "aac",
+                "has_audio": True,
             },
         ):
             validation = self.client.post(f"/api/v1/assets/{asset['id']}/validate-video", headers=self.auth)
@@ -216,6 +270,130 @@ class ReviewApiTests(unittest.TestCase):
             import asyncio
 
             asyncio.run(GeminiProvider().generate_findings("not sent"))
+
+    def test_findings_endpoint_returns_measured_technical_contract(self) -> None:
+        project = self.create_project()
+        with SessionLocal() as session:
+            asset = Asset(
+                workspace_id="workspace-a",
+                project_id=project["id"],
+                idempotency_key="finding-asset-key-0001",
+                category="main_video",
+                original_filename="measured.mp4",
+                storage_key=str(Path(test_root.name) / "measured.mp4"),
+                media_type="video/mp4",
+                size_bytes=1,
+                version=1,
+                validated=True,
+            )
+            session.add(asset)
+            session.flush()
+            job = ReviewJob(
+                workspace_id="workspace-a",
+                project_id=project["id"],
+                main_asset_id=asset.id,
+                idempotency_key="finding-job-key-00001",
+                status="completed",
+                stage="completed",
+                progress=100,
+            )
+            session.add(job)
+            session.flush()
+            finding = Finding(
+                workspace_id="workspace-a",
+                job_id=job.id,
+                dedupe_key="measured-check-key-00000000000000000000000000000000",
+                code="AUDIO_SILENCE_INTERVAL",
+                category="technical",
+                severity="must_fix",
+                title="Sustained silence detected",
+                description="FFmpeg measured a silent interval.",
+                suggested_fix="Review the interval.",
+                confidence=1.0,
+            )
+            session.add(finding)
+            session.flush()
+            session.add(
+                EvidenceRecord(
+                    workspace_id="workspace-a",
+                    finding_id=finding.id,
+                    asset_id=asset.id,
+                    start_seconds=1.25,
+                    end_seconds=2.5,
+                    evidence_type="ffmpeg_silencedetect",
+                    evidence_class="A",
+                    quote_or_observation="Measured silence interval: 1.250s from 1.250s to 2.500s.",
+                )
+            )
+            job_id = job.id
+            session.commit()
+
+        response = self.client.get(f"/api/v1/jobs/{job_id}/findings", headers=self.auth)
+        self.assertEqual(response.status_code, 200, response.text)
+        finding_read = response.json()["findings"][0]
+        self.assertEqual(finding_read["severity"], "must_fix")
+        self.assertEqual(finding_read["category"], "technical")
+        self.assertEqual(finding_read["suggested_fix"], "Review the interval.")
+        evidence = finding_read["evidence"][0]
+        self.assertEqual(evidence["evidence_class"], "A")
+        self.assertEqual(evidence["start_seconds"], 1.25)
+        self.assertEqual(evidence["end_seconds"], 2.5)
+        self.assertIn("Measured silence interval", evidence["quote_or_observation"])
+        project_summary = self.client.get("/api/v1/projects", headers=self.auth).json()[0]
+        self.assertEqual(project_summary["latest_job_id"], str(job_id))
+        self.assertTrue(project_summary["latest_job_has_must_fix"])
+
+    def test_retry_resets_incomplete_results_and_preserves_workspace_scope(self) -> None:
+        project = self.create_project()
+        with SessionLocal() as session:
+            asset = Asset(
+                workspace_id="workspace-a",
+                project_id=project["id"],
+                idempotency_key="retry-asset-key-00001",
+                category="main_video",
+                original_filename="retry.mp4",
+                storage_key=str(Path(test_root.name) / "retry.mp4"),
+                media_type="video/mp4",
+                size_bytes=1,
+                version=1,
+                validated=True,
+            )
+            session.add(asset)
+            session.flush()
+            job = ReviewJob(
+                workspace_id="workspace-a",
+                project_id=project["id"],
+                main_asset_id=asset.id,
+                idempotency_key="retry-job-key-000001",
+                status="failed",
+                stage="failed",
+                progress=20,
+                error_code="MEDIA_CHECK_TIMEOUT",
+                check_results_json=[
+                    {
+                        "check_id": "metadata",
+                        "status": "incomplete",
+                        "message": "Probe timed out.",
+                        "measured_values": {},
+                        "error_code": "MEDIA_CHECK_TIMEOUT",
+                    }
+                ],
+            )
+            session.add(job)
+            session.commit()
+            job_id = job.id
+
+        with patch("app.api.routes.jobs.enqueue_review", return_value="queued-test-task"):
+            response = self.client.post(f"/api/v1/jobs/{job_id}/retry", headers=self.auth)
+        self.assertEqual(response.status_code, 202, response.text)
+        self.assertEqual(response.json()["status"], "queued")
+        self.assertEqual(response.json()["retry_count"], 1)
+        self.assertEqual(response.json()["check_results_json"], [])
+        hidden = self.client.post(
+            f"/api/v1/jobs/{job_id}/retry",
+            headers={"Authorization": "Bearer test-token-b"},
+        )
+        self.assertEqual(hidden.status_code, 404)
 
 
 class GeminiAdapterTests(unittest.IsolatedAsyncioTestCase):

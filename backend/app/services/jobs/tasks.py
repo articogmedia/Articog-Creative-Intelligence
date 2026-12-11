@@ -1,24 +1,217 @@
+import hashlib
+import logging
+from pathlib import Path
+
 from celery import Celery
+from sqlalchemy import select, update
+from sqlalchemy.orm import Session
 
-from app.db.models import ReviewJob
+from app.core.config import get_settings
+from app.db.models import Asset, EvidenceRecord, Finding, Project, ReviewJob
 from app.db.session import SessionLocal
+from app.schemas.reviews import AssetCategory, JobStatus
 from app.services.jobs.queue import create_celery_app
+from app.services.media.checks import (
+    TechnicalChecksReport,
+    run_technical_checks,
+    serialize_check_results,
+)
 
+
+logger = logging.getLogger("articog.jobs")
 celery_app: Celery = create_celery_app()
+
+
+class ReviewCancelled(Exception):
+    pass
+
+
+class ReviewJobProcessingError(RuntimeError):
+    def __init__(self, error_code: str, message: str) -> None:
+        super().__init__(message)
+        self.error_code = error_code
 
 
 @celery_app.task(name="articog.process_review", max_retries=0)
 def process_review_job(job_id: str) -> None:
-    session = SessionLocal()
-    try:
-        job = session.get(ReviewJob, job_id)
-        if job is None or job.status == "cancelled":
-            return
-        job.status = "failed"
-        job.stage = "processor_unavailable"
-        job.error_code = "REVIEW_PROCESSOR_NOT_CONFIGURED"
-        job.progress = 0
+    with SessionLocal() as session:
+        claim = session.execute(
+            update(ReviewJob)
+            .where(
+                ReviewJob.id == job_id,
+                ReviewJob.status == JobStatus.QUEUED.value,
+            )
+            .values(
+                status=JobStatus.RUNNING.value,
+                stage="starting",
+                progress=1,
+                error_code=None,
+            )
+        )
         session.commit()
-        raise RuntimeError("Review pipeline is not configured; no findings were generated.")
-    finally:
-        session.close()
+        if claim.rowcount != 1:
+            return
+
+        job = session.get(ReviewJob, job_id)
+        if job is None:
+            return
+        try:
+            project = session.scalar(
+                select(Project).where(
+                    Project.id == job.project_id,
+                    Project.workspace_id == job.workspace_id,
+                )
+            )
+            asset = session.scalar(
+                select(Asset).where(
+                    Asset.id == job.main_asset_id,
+                    Asset.project_id == job.project_id,
+                    Asset.workspace_id == job.workspace_id,
+                    Asset.category == AssetCategory.MAIN_VIDEO.value,
+                )
+            )
+            if project is None:
+                raise ReviewJobProcessingError("PROJECT_NOT_FOUND", "The project is unavailable.")
+            if asset is None or not asset.validated:
+                raise ReviewJobProcessingError("VIDEO_ASSET_NOT_VALIDATED", "The main video is not validated.")
+
+            video_path = _private_asset_path(asset.storage_key)
+
+            def update_stage(stage: str, progress: int) -> None:
+                session.refresh(job)
+                if job.status == JobStatus.CANCELLED.value:
+                    raise ReviewCancelled()
+                if job.status != JobStatus.RUNNING.value:
+                    raise ReviewJobProcessingError("JOB_STATE_CHANGED", "The job state changed while processing.")
+                job.stage = stage
+                job.progress = progress
+                session.commit()
+
+            report = run_technical_checks(
+                video_path,
+                project.video_type,
+                on_stage=update_stage,
+            )
+            if not any(
+                check.check_id == "metadata" and check.status == "complete"
+                for check in report.checks
+            ):
+                failed_metadata = next(
+                    (check for check in report.checks if check.check_id == "metadata"),
+                    None,
+                )
+                session.refresh(job)
+                if job.status == JobStatus.CANCELLED.value:
+                    return
+                job.check_results_json = serialize_check_results(report.checks)
+                job.status = JobStatus.FAILED.value
+                job.stage = "metadata_incomplete"
+                job.error_code = (
+                    failed_metadata.error_code
+                    if failed_metadata and failed_metadata.error_code
+                    else "MEDIA_METADATA_INCOMPLETE"
+                )
+                session.commit()
+                return
+            _save_report(session, job, asset, report)
+        except ReviewCancelled:
+            session.refresh(job)
+            if job.status != JobStatus.CANCELLED.value:
+                job.status = JobStatus.CANCELLED.value
+                job.stage = "cancelled"
+                session.commit()
+        except ReviewJobProcessingError as error:
+            _fail_job(session, job, error.error_code)
+            logger.warning("Review job %s failed: %s", job.id, error.error_code)
+        except Exception:
+            logger.exception("Unexpected technical-check failure for review job %s", job.id)
+            session.rollback()
+            _fail_job(session, job, "TECHNICAL_CHECK_FAILED")
+            raise
+
+
+def _private_asset_path(storage_key: str) -> Path:
+    root = Path(get_settings().private_storage_dir).resolve()
+    video_path = Path(storage_key).resolve()
+    if root not in video_path.parents:
+        raise ReviewJobProcessingError("VIDEO_ASSET_PATH_INVALID", "The main video path is invalid.")
+    if not video_path.is_file():
+        raise ReviewJobProcessingError("VIDEO_ASSET_CONTENT_MISSING", "The main video file is missing.")
+    return video_path
+
+
+def _save_report(
+    session: Session,
+    job: ReviewJob,
+    asset: Asset,
+    report: TechnicalChecksReport,
+) -> None:
+    session.refresh(job)
+    if job.status == JobStatus.CANCELLED.value:
+        raise ReviewCancelled()
+    job.check_results_json = serialize_check_results(report.checks)
+    asset.metadata_json = report.metadata or None
+    job.stage = "saving_findings"
+    job.progress = 95
+    session.commit()
+
+    existing_keys = set(
+        session.scalars(
+            select(Finding.dedupe_key).where(
+                Finding.workspace_id == job.workspace_id,
+                Finding.job_id == job.id,
+            )
+        ).all()
+    )
+    for draft in report.findings:
+        dedupe_key = _finding_key(draft.code, draft.start_seconds, draft.end_seconds)
+        if dedupe_key in existing_keys:
+            continue
+        finding = Finding(
+            workspace_id=job.workspace_id,
+            job_id=job.id,
+            dedupe_key=dedupe_key,
+            code=draft.code,
+            category="technical",
+            severity=draft.severity.value,
+            title=draft.title,
+            description=draft.description,
+            suggested_fix=draft.suggested_fix,
+            confidence=1.0,
+        )
+        session.add(finding)
+        session.flush()
+        session.add(
+            EvidenceRecord(
+                workspace_id=job.workspace_id,
+                finding_id=finding.id,
+                asset_id=asset.id,
+                start_seconds=draft.start_seconds,
+                end_seconds=draft.end_seconds,
+                evidence_type=draft.evidence_type,
+                evidence_class="A",
+                quote_or_observation=draft.measured_evidence,
+            )
+        )
+        existing_keys.add(dedupe_key)
+
+    job.status = JobStatus.COMPLETED.value
+    job.stage = "completed"
+    job.progress = 100
+    job.error_code = None
+    session.commit()
+
+
+def _finding_key(code: str, start_seconds: float, end_seconds: float) -> str:
+    identity = f"{code}:{start_seconds:.3f}:{end_seconds:.3f}".encode("utf-8")
+    return hashlib.sha256(identity).hexdigest()
+
+
+def _fail_job(session: Session, job: ReviewJob, error_code: str) -> None:
+    session.refresh(job)
+    if job.status == JobStatus.CANCELLED.value:
+        return
+    job.status = JobStatus.FAILED.value
+    job.stage = "failed"
+    job.error_code = error_code
+    session.commit()

@@ -2,17 +2,17 @@ from typing import Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.schemas.reviews import Evidence
+from app.schemas.reviews import Evidence, FindingSeverity
 
 
 class FindingOutput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     code: str = Field(min_length=1, max_length=100)
-    severity: str = Field(pattern=r"^(critical|high|medium|low|info)$")
+    severity: FindingSeverity
     title: str = Field(min_length=1, max_length=240)
     description: str = Field(min_length=1, max_length=3000)
-    recommendation: str | None = Field(default=None, max_length=3000)
+    suggested_fix: str = Field(min_length=1, max_length=3000)
     confidence: float = Field(ge=0, le=1)
     evidence: list[Evidence] = Field(min_length=1)
 

@@ -12,7 +12,9 @@ export type ProjectListItem = {
   name: string;
   video_type: "meta_ad" | "brand_film";
   created_at: string;
+  latest_job_id: string | null;
   latest_job_status: ReviewJobResponse["status"] | null;
+  latest_job_has_must_fix: boolean;
   reference_count: number;
 };
 
@@ -38,6 +40,15 @@ export type ReviewJobResponse = {
   status: "queued" | "running" | "completed" | "failed" | "cancelled";
   progress: number;
   stage: string;
+  error_code: string | null;
+  check_results_json: TechnicalCheckResponse[];
+};
+
+export type TechnicalCheckResponse = {
+  check_id: string;
+  status: "complete" | "incomplete";
+  message: string;
+  measured_values: Record<string, unknown>;
   error_code: string | null;
 };
 
@@ -332,17 +343,19 @@ export type FindingResponse = {
   id: string;
   job_id: string;
   code: string;
-  severity: string;
+  category: "technical";
+  severity: "must_fix" | "should_fix" | "can_accept";
   title: string;
   description: string;
-  recommendation: string | null;
+  suggested_fix: string;
   confidence: number;
   evidence: Array<{
     id: string | null;
     asset_id: string | null;
     start_seconds: number;
-    end_seconds: number | null;
+    end_seconds: number;
     evidence_type: string;
+    evidence_class: "A";
     quote_or_observation: string;
   }>;
 };

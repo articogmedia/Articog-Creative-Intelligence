@@ -20,10 +20,11 @@ def _read_finding(finding: Finding) -> FindingRead:
         id=finding.id,
         job_id=finding.job_id,
         code=finding.code,
+        category=finding.category,
         severity=finding.severity,
         title=finding.title,
         description=finding.description,
-        recommendation=finding.recommendation,
+        suggested_fix=finding.suggested_fix,
         confidence=finding.confidence,
         evidence=[
             {
@@ -32,6 +33,7 @@ def _read_finding(finding: Finding) -> FindingRead:
                 "start_seconds": item.start_seconds,
                 "end_seconds": item.end_seconds,
                 "evidence_type": item.evidence_type,
+                "evidence_class": item.evidence_class,
                 "quote_or_observation": item.quote_or_observation,
             }
             for item in finding.evidence

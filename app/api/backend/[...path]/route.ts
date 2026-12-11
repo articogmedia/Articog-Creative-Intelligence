@@ -36,7 +36,7 @@ async function proxy(request: NextRequest, path: string[]) {
 
   const headers = new Headers();
   headers.set("Authorization", `Bearer ${apiToken}`);
-  for (const headerName of ["accept", "content-type", "idempotency-key"]) {
+  for (const headerName of ["accept", "content-type", "idempotency-key", "range"]) {
     const value = request.headers.get(headerName);
     if (value) headers.set(headerName, value);
   }
@@ -54,7 +54,14 @@ async function proxy(request: NextRequest, path: string[]) {
   try {
     const upstream = await fetch(target, init);
     const responseHeaders = new Headers();
-    for (const headerName of ["content-type", "cache-control", "retry-after"]) {
+    for (const headerName of [
+      "content-type",
+      "cache-control",
+      "retry-after",
+      "content-range",
+      "accept-ranges",
+      "content-length",
+    ]) {
       const value = upstream.headers.get(headerName);
       if (value) responseHeaders.set(headerName, value);
     }

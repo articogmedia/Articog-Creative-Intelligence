@@ -1,4 +1,5 @@
 import json
+import math
 from pathlib import Path
 import shutil
 import subprocess
@@ -21,7 +22,8 @@ def probe_video(path: Path) -> dict:
             [
                 binary,
                 "-v", "error",
-                "-show_entries", "format=duration:stream=codec_type,codec_name,width,height",
+                "-show_entries",
+                "format=duration:stream=codec_type,codec_name,width,height,display_aspect_ratio,avg_frame_rate,r_frame_rate",
                 "-of", "json",
                 str(path),
             ],
@@ -57,16 +59,55 @@ def probe_video(path: Path) -> dict:
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail={"code": "VIDEO_METADATA_INCOMPLETE", "message": "The video metadata is incomplete."},
         ) from error
+    if duration <= 0 or width <= 0 or height <= 0:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={"code": "VIDEO_METADATA_INCOMPLETE", "message": "The video metadata is incomplete."},
+        )
+    frame_rate = _parse_frame_rate(video_stream.get("avg_frame_rate"))
+    if frame_rate is None:
+        frame_rate = _parse_frame_rate(video_stream.get("r_frame_rate"))
+    audio_stream = next((stream for stream in streams if stream.get("codec_type") == "audio"), None)
     return {
         "duration_seconds": duration,
         "width": width,
         "height": height,
-        "video_codec": str(video_stream.get("codec_name", "unknown")),
-        "audio_codec": next(
-            (stream.get("codec_name") for stream in streams if stream.get("codec_type") == "audio"),
-            None,
-        ),
+        "aspect_ratio": _parse_aspect_ratio(video_stream.get("display_aspect_ratio"), width / height),
+        "frame_rate": frame_rate,
+        "video_codec": str(video_stream.get("codec_name") or "unknown"),
+        "audio_codec": audio_stream.get("codec_name") if audio_stream is not None else None,
+        "has_audio": audio_stream is not None,
     }
+
+
+def _parse_frame_rate(value: object) -> float | None:
+    if not isinstance(value, str) or "/" not in value:
+        return None
+    numerator, denominator = value.split("/", maxsplit=1)
+    try:
+        numerator_value = float(numerator)
+        denominator_value = float(denominator)
+    except ValueError:
+        return None
+    if denominator_value == 0:
+        return None
+    result = numerator_value / denominator_value
+    return result if math.isfinite(result) else None
+
+
+def _parse_aspect_ratio(value: object, fallback: float) -> float:
+    if not isinstance(value, str) or ":" not in value:
+        return fallback
+    numerator, denominator = value.split(":", maxsplit=1)
+    try:
+        numerator_value = float(numerator)
+        denominator_value = float(denominator)
+    except ValueError:
+        return fallback
+    if denominator_value == 0:
+        return fallback
+    result = numerator_value / denominator_value
+    return result if math.isfinite(result) else fallback
 
 
 def extract_keyframes(video_path: Path, output_directory: Path, interval_seconds: int = 5) -> list[Path]:

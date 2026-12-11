@@ -5,7 +5,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
 from app.api.deps import SessionDep, WorkspaceDep
-from app.db.models import Asset, Project, ReviewJob
+from app.db.models import Asset, Finding, Project, ReviewJob
 from app.schemas.reviews import ProjectContextUpdate, ProjectCreateRequest, ProjectListItem, ProjectRead
 from app.services.projects import get_project
 
@@ -41,13 +41,29 @@ def list_projects(
                 Asset.category != "main_video",
             )
         )
+        has_must_fix = (
+            session.scalar(
+                select(Finding.id)
+                .where(
+                    Finding.workspace_id == workspace.workspace_id,
+                    Finding.job_id == latest_job.id,
+                    Finding.severity == "must_fix",
+                )
+                .limit(1)
+            )
+            is not None
+            if latest_job is not None
+            else False
+        )
         result.append(
             ProjectListItem(
                 id=project.id,
                 name=project.name,
                 video_type=project.video_type,
                 created_at=project.created_at,
+                latest_job_id=latest_job.id if latest_job is not None else None,
                 latest_job_status=latest_job.status if latest_job is not None else None,
+                latest_job_has_must_fix=has_must_fix,
                 reference_count=reference_count or 0,
             )
         )

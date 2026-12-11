@@ -15,20 +15,22 @@ Copy-Item .env.example .env
 
 Set `ARTICOG_API_TOKENS_JSON` to a JSON object mapping a strong random token to a workspace ID, for example `{"replace-with-a-random-token":"local-workspace"}`. Use the same token as `ARTICOG_API_TOKEN` in the Next.js `.env.local`; the token is read by the server-side proxy only. Set a distinct random `ASSET_SIGNING_SECRET` (at least 32 characters). Do not use example values outside local development.
 
-Initialize the configured database and start FastAPI:
+Initialize the configured database and apply the non-destructive technical-findings migration, then start FastAPI:
 
 ```powershell
 python -m app.db.init_db
 uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
-To start the optional queue worker, configure `REDIS_URL` and run in a second backend terminal:
+To run asynchronous technical checks, configure `REDIS_URL` and run the worker in a second backend terminal:
 
 ```powershell
 celery -A app.services.jobs.tasks.celery_app worker --loglevel=INFO --pool=solo
 ```
 
-The current worker deliberately marks work failed with `REVIEW_PROCESSOR_NOT_CONFIGURED`. It does not create analysis results. `Base.metadata.create_all` is for local bootstrap only; add and apply reviewed database migrations before deployment.
+The worker performs deterministic FFmpeg/ffprobe checks and stores measured technical findings. Checks that cannot run are returned as `incomplete`; a required metadata failure marks the job failed with an explicit error code. This does not perform Gemini, creative evaluation, or automated approval.
+
+`python -m app.db.init_db` preserves existing local SQLite project/job data and adds the new finding, evidence, and check-result fields. It maps legacy severity values to the current severity set and fills missing legacy evidence end-times from their start-times. Do not delete the database to upgrade it. `Base.metadata.create_all` plus this local migration is not a substitute for reviewed deployment migrations.
 
 ## API surface
 
@@ -47,7 +49,7 @@ All paths below are prefixed with `/api/v1`. Requests and responses are describe
 | `GET` | `/assets/{asset_id}/download` | Download via bearer auth or an unexpired signed URL |
 | `DELETE` | `/assets/{asset_id}` | Delete an unused private asset |
 | `POST` | `/projects/{project_id}/jobs` | Validate video and request an idempotent queued review |
-| `GET` | `/jobs/{job_id}` | Read job status, stage, progress and cost fields |
+| `GET` | `/jobs/{job_id}` | Read job status, stage, progress, per-check completeness and cost fields |
 | `POST` | `/jobs/{job_id}/cancel` | Request cancellation |
 | `POST` | `/jobs/{job_id}/retry` | Retry a failed job |
 | `GET` | `/jobs/{job_id}/findings` | Retrieve actual findings and evidence; initially empty |
@@ -63,6 +65,8 @@ Mutating create/upload/job requests require an `Idempotency-Key`. Project and as
 - `app/schemas`: strict Pydantic contracts and validated finding/evidence structures.
 - `app/db`: SQLAlchemy models and sessions for projects, assets/versions, references, rubrics, jobs, findings/evidence, decisions, consent and outcomes.
 - `app/services/media`: ffprobe validation, FFmpeg keyframe/audio extraction, and explicit transcription/OCR provider boundaries.
+- `app/services/media/checks.py`: ffprobe metadata and FFmpeg blackdetect, freezedetect, silencedetect and ebur128 checks. Findings are measurement-backed with timestamped evidence.
+- `app/services/media/checks_config.py`: all profile thresholds and severities, explicitly marked as pilot values. Brand-film black/frozen-frame findings cannot be `must_fix`.
 - `app/services/ai`: provider protocol and configurable Gemini REST adapter. Provider timeouts, rate limits, HTTP errors, malformed JSON and schema violations fail explicitly.
 - `app/services/jobs`: Celery/Redis enqueue, status persistence, cancellation and retry contracts.
 
@@ -70,9 +74,10 @@ The API and Next.js client are connected through a same-origin server-side proxy
 
 ## Not complete or tested
 
-- The Gemini adapter has **not** been tested against a real Gemini account/API key and is not invoked by the worker.
-- Redis/Celery has not been tested against a live broker. The worker currently fails explicitly because the review pipeline is intentionally not implemented.
-- FFmpeg/ffprobe extraction requires those binaries on `PATH`; unit tests mock ffprobe and a separate local end-to-end check validated a generated MP4 with the installed binaries.
+- The Gemini adapter has **not** been tested against a real Gemini account/API key and is not invoked by this worker.
+- Redis/Celery has not been tested against a live broker. Configure Redis to run jobs asynchronously.
+- FFmpeg/ffprobe must be available on `PATH`. Tests generate black-section, silent-audio and clean videos with FFmpeg and run the real checks against them.
+- Technical-check thresholds are pilot values and require product/platform review before production use. They do not determine creative quality or approve a video.
 - Whisper and OCR are interfaces only; no transcript or OCR output is fabricated.
 - Local filesystem storage is implemented with signed URLs. S3-compatible private object storage, malware scanning, retention/deletion policy automation and production key rotation remain deployment work.
 - Authentication is a server-held static service-token map to workspaces, not end-user identity/OIDC. The Next proxy is a trusted service boundary and must not be exposed as a multi-user authorization system without adding user authentication and authorization.
