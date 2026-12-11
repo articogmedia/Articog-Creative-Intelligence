@@ -6,6 +6,7 @@ from sqlalchemy import select
 from app.api.deps import SessionDep, WorkspaceDep
 from app.db.models import Finding, ReviewerDecision, ReviewJob
 from app.schemas.reviews import (
+    FindingReviewStatus,
     FindingRead,
     FindingsResponse,
     ReviewerDecisionRead,
@@ -15,10 +16,22 @@ from app.schemas.reviews import (
 router = APIRouter(tags=["findings and evidence"])
 
 
-def _read_finding(finding: Finding) -> FindingRead:
+def _read_finding(
+    finding: Finding,
+    decision: ReviewerDecision | None = None,
+) -> FindingRead:
+    decision_value = decision.decision if decision is not None else "open"
+    review_status = {
+        "accepted": FindingReviewStatus.ACCEPTED,
+        "rejected": FindingReviewStatus.REJECTED,
+        "intentional": FindingReviewStatus.INTENTIONAL,
+        "dismissed": FindingReviewStatus.REJECTED,
+    }.get(decision_value, FindingReviewStatus.OPEN)
     return FindingRead(
         id=finding.id,
         job_id=finding.job_id,
+        comparison_key=finding.dedupe_key,
+        review_status=review_status,
         code=finding.code,
         category=finding.category,
         severity=finding.severity,
@@ -41,6 +54,31 @@ def _read_finding(finding: Finding) -> FindingRead:
     )
 
 
+def _read_job_findings(
+    session: SessionDep,
+    workspace_id: str,
+    job_id: str,
+) -> list[FindingRead]:
+    records = session.scalars(
+        select(Finding)
+        .where(Finding.job_id == job_id, Finding.workspace_id == workspace_id)
+        .order_by(Finding.created_at)
+    ).all()
+    if not records:
+        return []
+    decisions = session.scalars(
+        select(ReviewerDecision).where(
+            ReviewerDecision.workspace_id == workspace_id,
+            ReviewerDecision.finding_id.in_([finding.id for finding in records]),
+        )
+    ).all()
+    decisions_by_finding = {decision.finding_id: decision for decision in decisions}
+    return [
+        _read_finding(finding, decisions_by_finding.get(finding.id))
+        for finding in records
+    ]
+
+
 @router.get("/jobs/{job_id}/findings", response_model=FindingsResponse)
 def get_findings(job_id: UUID, workspace: WorkspaceDep, session: SessionDep) -> FindingsResponse:
     job = session.scalar(
@@ -51,12 +89,10 @@ def get_findings(job_id: UUID, workspace: WorkspaceDep, session: SessionDep) -> 
     )
     if job is None:
         raise HTTPException(status_code=404, detail={"code": "JOB_NOT_FOUND"})
-    findings = session.scalars(
-        select(Finding)
-        .where(Finding.job_id == job.id, Finding.workspace_id == workspace.workspace_id)
-        .order_by(Finding.created_at)
-    ).all()
-    return FindingsResponse(job_id=job.id, findings=[_read_finding(finding) for finding in findings])
+    return FindingsResponse(
+        job_id=job.id,
+        findings=_read_job_findings(session, workspace.workspace_id, job.id),
+    )
 
 
 @router.patch("/findings/{finding_id}/decision", response_model=ReviewerDecisionRead)

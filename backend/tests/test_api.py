@@ -16,10 +16,11 @@ os.environ["ARTICOG_API_TOKENS_JSON"] = '{"test-token-a":"workspace-a","test-tok
 
 from fastapi.testclient import TestClient
 import httpx
+from sqlalchemy import select
 
 from app.db.base import Base
 from app.db import models  # noqa: F401
-from app.db.models import Asset, EvidenceRecord, Finding, ReviewJob
+from app.db.models import Asset, ConsentRecord, EvidenceRecord, Finding, ReviewerDecision, ReviewJob
 from app.db.session import SessionLocal, engine
 from app.main import app
 from app.services.ai.providers import (
@@ -48,10 +49,14 @@ class ReviewApiTests(unittest.TestCase):
         engine.dispose()
         test_root.cleanup()
 
-    def create_project(self, idempotency_key: str = "project-key-00000001") -> dict:
+    def create_project(
+        self,
+        idempotency_key: str = "project-key-00000001",
+        auth: dict[str, str] | None = None,
+    ) -> dict:
         response = self.client.post(
             "/api/v1/projects",
-            headers={**self.auth, "Idempotency-Key": idempotency_key},
+            headers={**(auth or self.auth), "Idempotency-Key": idempotency_key},
             json={
                 "name": "Test review",
                 "video_type": "meta_ad",
@@ -117,6 +122,92 @@ class ReviewApiTests(unittest.TestCase):
             headers={"Authorization": "Bearer test-token-b"},
         )
         self.assertEqual(other_workspace.status_code, 404)
+
+    def test_project_summary_and_must_fix_counts_are_workspace_scoped(self) -> None:
+        completed_project = self.create_project("summary-project-completed-0001")
+        queued_project = self.create_project("summary-project-queued-00001")
+        failed_project = self.create_project("summary-project-failed-00001")
+        no_job_project = self.create_project("summary-project-no-job-0001")
+        other_workspace_project = self.create_project(
+            "summary-project-other-workspace",
+            auth={"Authorization": "Bearer test-token-b"},
+        )
+
+        with SessionLocal() as session:
+            for index, (project, status_value, finding_count) in enumerate(
+                [
+                    (completed_project, "completed", 2),
+                    (queued_project, "queued", 0),
+                    (failed_project, "failed", 0),
+                ]
+            ):
+                asset = Asset(
+                    workspace_id="workspace-a",
+                    project_id=project["id"],
+                    idempotency_key=f"summary-asset-key-{index:04}",
+                    category="main_video",
+                    original_filename="summary.mp4",
+                    storage_key=str(Path(test_root.name) / f"summary-{index}.mp4"),
+                    media_type="video/mp4",
+                    size_bytes=1,
+                    version=1,
+                    validated=True,
+                )
+                session.add(asset)
+                session.flush()
+                job = ReviewJob(
+                    workspace_id="workspace-a",
+                    project_id=project["id"],
+                    main_asset_id=asset.id,
+                    idempotency_key=f"summary-job-key-{index:04}",
+                    status=status_value,
+                    stage=status_value,
+                    progress=100 if status_value == "completed" else 0,
+                )
+                session.add(job)
+                session.flush()
+                for finding_index in range(finding_count):
+                    session.add(
+                        Finding(
+                            workspace_id="workspace-a",
+                            job_id=job.id,
+                            dedupe_key=f"summary-finding-{finding_index:04}",
+                            code=f"SUMMARY_CHECK_{finding_index}",
+                            category="technical",
+                            severity="must_fix",
+                            title="Measured technical issue",
+                            description="A measured technical issue was found.",
+                            suggested_fix="Review the measured interval.",
+                            confidence=1.0,
+                        )
+                    )
+            session.commit()
+
+        summary_response = self.client.get("/api/v1/projects/summary", headers=self.auth)
+        self.assertEqual(summary_response.status_code, 200, summary_response.text)
+        self.assertEqual(
+            summary_response.json(),
+            {"total_reviews": 4, "fix_first": 1, "in_progress": 1, "failed": 1},
+        )
+        other_summary = self.client.get(
+            "/api/v1/projects/summary",
+            headers={"Authorization": "Bearer test-token-b"},
+        )
+        self.assertEqual(other_summary.status_code, 200, other_summary.text)
+        self.assertEqual(
+            other_summary.json(),
+            {"total_reviews": 1, "fix_first": 0, "in_progress": 0, "failed": 0},
+        )
+
+        project_rows = {
+            row["id"]: row
+            for row in self.client.get("/api/v1/projects", headers=self.auth).json()
+        }
+        self.assertEqual(project_rows[completed_project["id"]]["latest_job_must_fix_count"], 2)
+        self.assertTrue(project_rows[completed_project["id"]]["latest_job_has_must_fix"])
+        self.assertEqual(project_rows[queued_project["id"]]["latest_job_must_fix_count"], 0)
+        self.assertIsNone(project_rows[no_job_project["id"]]["latest_job_must_fix_count"])
+        self.assertNotIn(other_workspace_project["id"], project_rows)
 
     def test_project_list_and_job_read_support_workspace_scoped_review_details(self) -> None:
         project = self.create_project()
@@ -332,6 +423,11 @@ class ReviewApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         finding_read = response.json()["findings"][0]
         self.assertEqual(finding_read["severity"], "must_fix")
+        self.assertEqual(finding_read["review_status"], "open")
+        self.assertEqual(
+            finding_read["comparison_key"],
+            "measured-check-key-00000000000000000000000000000000",
+        )
         self.assertEqual(finding_read["category"], "technical")
         self.assertEqual(finding_read["suggested_fix"], "Review the interval.")
         evidence = finding_read["evidence"][0]
@@ -342,6 +438,181 @@ class ReviewApiTests(unittest.TestCase):
         project_summary = self.client.get("/api/v1/projects", headers=self.auth).json()[0]
         self.assertEqual(project_summary["latest_job_id"], str(job_id))
         self.assertTrue(project_summary["latest_job_has_must_fix"])
+
+        for decision in ("accepted", "rejected", "intentional", "open"):
+            update = self.client.patch(
+                f"/api/v1/findings/{finding_read['id']}/decision",
+                headers=self.auth,
+                json={"decision": decision},
+            )
+            self.assertEqual(update.status_code, 200, update.text)
+            current = self.client.get(
+                f"/api/v1/jobs/{job_id}/findings",
+                headers=self.auth,
+            ).json()["findings"][0]
+            self.assertEqual(current["review_status"], decision)
+
+    def test_label_rights_checklist_is_saved_and_workspace_scoped(self) -> None:
+        project = self.create_project("rights-checklist-project-0001")
+        default = self.client.get(
+            f"/api/v1/projects/{project['id']}/label-rights-checklist",
+            headers=self.auth,
+        )
+        self.assertEqual(default.status_code, 200, default.text)
+        self.assertFalse(default.json()["complete"])
+        self.assertEqual(default.json()["checklist"]["ai_generated_content"], "not_checked")
+        self.assertEqual(default.json()["checklist"]["india_asci_label"], "not_checked")
+
+        check_fields = (
+            "india_asci_label",
+            "india_it_rules_declaration",
+            "new_york_ai_people_disclosure",
+            "california_ai_performer_disclosure",
+            "us_ftc_ai_testimonial",
+            "music_license",
+            "footage_license",
+            "trademark_permission",
+            "voice_consent",
+            "likeness_consent",
+            "stock_license",
+            "model_generated_asset_rights",
+            "approved_claim_evidence",
+            "platform_territory_limits",
+            "client_sign_off",
+        )
+        checklist = {
+            "ai_generated_content": "present",
+            "ai_generated_components": ["person", "voice"],
+            **{field: "confirmed" for field in check_fields},
+        }
+        saved = self.client.patch(
+            f"/api/v1/projects/{project['id']}/label-rights-checklist",
+            headers=self.auth,
+            json=checklist,
+        )
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertTrue(saved.json()["complete"])
+        self.assertEqual(saved.json()["checklist"]["ai_generated_components"], ["person", "voice"])
+
+        with SessionLocal() as session:
+            record = session.scalar(
+                select(ConsentRecord).where(
+                    ConsentRecord.workspace_id == "workspace-a",
+                    ConsentRecord.project_id == project["id"],
+                    ConsentRecord.consent_type == "label_rights_checklist",
+                )
+            )
+            self.assertIsNotNone(record)
+            self.assertTrue(record.granted)
+            self.assertEqual(record.details_json["client_sign_off"], "confirmed")
+
+        hidden = self.client.get(
+            f"/api/v1/projects/{project['id']}/label-rights-checklist",
+            headers={"Authorization": "Bearer test-token-b"},
+        )
+        self.assertEqual(hidden.status_code, 404)
+        invalid = self.client.patch(
+            f"/api/v1/projects/{project['id']}/label-rights-checklist",
+            headers=self.auth,
+            json={"ai_generated_content": "present"},
+        )
+        self.assertEqual(invalid.status_code, 422)
+
+    def test_version_history_returns_scoped_versions_and_stable_finding_keys(self) -> None:
+        project = self.create_project("version-history-project-0001")
+        persistent_key = "a" * 64
+        fixed_key = "b" * 64
+        new_key = "c" * 64
+
+        with SessionLocal() as session:
+            for version, findings in (
+                (1, ((persistent_key, "AUDIO_SILENCE_INTERVAL"), (fixed_key, "VIDEO_BLACK_INTERVAL"))),
+                (2, ((persistent_key, "AUDIO_SILENCE_INTERVAL"), (new_key, "VIDEO_FROZEN_INTERVAL"))),
+            ):
+                asset = Asset(
+                    workspace_id="workspace-a",
+                    project_id=project["id"],
+                    idempotency_key=f"version-history-asset-{version:04}",
+                    category="main_video",
+                    original_filename=f"version-{version}.mp4",
+                    storage_key=str(Path(test_root.name) / f"version-{version}.mp4"),
+                    media_type="video/mp4",
+                    size_bytes=1,
+                    version=version,
+                    validated=True,
+                )
+                session.add(asset)
+                session.flush()
+                job = ReviewJob(
+                    workspace_id="workspace-a",
+                    project_id=project["id"],
+                    main_asset_id=asset.id,
+                    idempotency_key=f"version-history-job-{version:04}",
+                    status="completed",
+                    stage="completed",
+                    progress=100,
+                )
+                session.add(job)
+                session.flush()
+                for finding_index, (comparison_key, code) in enumerate(findings):
+                    finding = Finding(
+                        workspace_id="workspace-a",
+                        job_id=job.id,
+                        dedupe_key=comparison_key,
+                        code=code,
+                        category="technical",
+                        severity="should_fix",
+                        title=f"Measured issue {finding_index}",
+                        description="A measured technical issue.",
+                        suggested_fix="Review the measured interval.",
+                        confidence=1.0,
+                    )
+                    session.add(finding)
+                    session.flush()
+                    session.add(
+                        EvidenceRecord(
+                            workspace_id="workspace-a",
+                            finding_id=finding.id,
+                            asset_id=asset.id,
+                            start_seconds=1.0,
+                            end_seconds=2.0,
+                            evidence_type="ffmpeg_silencedetect",
+                            evidence_class="A",
+                            quote_or_observation="Measured interval from 1.0 to 2.0 seconds.",
+                        )
+                    )
+                    if version == 2 and comparison_key == persistent_key:
+                        session.add(
+                            ReviewerDecision(
+                                workspace_id="workspace-a",
+                                finding_id=finding.id,
+                                reviewer_id="reviewer-a",
+                                decision="intentional",
+                            )
+                        )
+            session.commit()
+
+        response = self.client.get(
+            f"/api/v1/projects/{project['id']}/versions",
+            headers=self.auth,
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        versions = response.json()["versions"]
+        self.assertEqual([version["asset"]["version"] for version in versions], [1, 2])
+        first_keys = {finding["comparison_key"] for finding in versions[0]["findings"]}
+        second_findings = {
+            finding["comparison_key"]: finding
+            for finding in versions[1]["findings"]
+        }
+        self.assertEqual(first_keys, {persistent_key, fixed_key})
+        self.assertEqual(set(second_findings), {persistent_key, new_key})
+        self.assertEqual(second_findings[persistent_key]["review_status"], "intentional")
+
+        hidden = self.client.get(
+            f"/api/v1/projects/{project['id']}/versions",
+            headers={"Authorization": "Bearer test-token-b"},
+        )
+        self.assertEqual(hidden.status_code, 404)
 
     def test_retry_resets_incomplete_results_and_preserves_workspace_scope(self) -> None:
         project = self.create_project()

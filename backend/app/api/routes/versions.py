@@ -4,18 +4,58 @@ from fastapi import APIRouter, HTTPException
 from sqlalchemy import select
 
 from app.api.deps import SessionDep, WorkspaceDep
-from app.db.models import Asset, Finding, ReviewJob
+from app.db.models import Asset, ReviewJob
 from app.schemas.reviews import (
     AssetCategory,
-    FindingRead,
     ReviewJobRead,
     VersionComparison,
+    VersionHistoryRead,
     VersionSummary,
 )
 from app.services.projects import get_project
-from app.api.routes.findings import _read_finding
+from app.api.routes.findings import _read_job_findings
 
 router = APIRouter(prefix="/projects", tags=["versions"])
+
+
+@router.get("/{project_id}/versions", response_model=VersionHistoryRead)
+def list_versions(
+    project_id: UUID,
+    workspace: WorkspaceDep,
+    session: SessionDep,
+) -> VersionHistoryRead:
+    project = get_project(session, workspace.workspace_id, project_id)
+    assets = session.scalars(
+        select(Asset)
+        .where(
+            Asset.workspace_id == workspace.workspace_id,
+            Asset.project_id == project.id,
+            Asset.category == AssetCategory.MAIN_VIDEO.value,
+        )
+        .order_by(Asset.version, Asset.created_at)
+    ).all()
+    versions: list[VersionSummary] = []
+    for asset in assets:
+        job = session.scalar(
+            select(ReviewJob)
+            .where(
+                ReviewJob.workspace_id == workspace.workspace_id,
+                ReviewJob.main_asset_id == asset.id,
+            )
+            .order_by(ReviewJob.created_at.desc(), ReviewJob.id.desc())
+        )
+        versions.append(
+            VersionSummary(
+                asset=asset,
+                job=ReviewJobRead.model_validate(job) if job is not None else None,
+                findings=(
+                    _read_job_findings(session, workspace.workspace_id, job.id)
+                    if job is not None
+                    else []
+                ),
+            )
+        )
+    return VersionHistoryRead(project_id=project.id, versions=versions)
 
 
 @router.get("/{project_id}/versions/compare", response_model=VersionComparison)
@@ -48,15 +88,11 @@ def compare_versions(
                 ReviewJob.main_asset_id == asset.id,
             ).order_by(ReviewJob.created_at.desc())
         )
-        findings: list[FindingRead] = []
-        if job is not None:
-            records = session.scalars(
-                select(Finding).where(
-                    Finding.workspace_id == workspace.workspace_id,
-                    Finding.job_id == job.id,
-                ).order_by(Finding.created_at)
-            ).all()
-            findings = [_read_finding(record) for record in records]
+        findings = (
+            _read_job_findings(session, workspace.workspace_id, job.id)
+            if job is not None
+            else []
+        )
         summaries.append(
             VersionSummary(
                 asset=asset,

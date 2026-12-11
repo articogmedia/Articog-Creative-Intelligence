@@ -45,14 +45,78 @@ class TechnicalCheckStatus(StrEnum):
 
 
 class ReviewerDecisionValue(StrEnum):
+    OPEN = "open"
     ACCEPTED = "accepted"
+    REJECTED = "rejected"
+    INTENTIONAL = "intentional"
     NEEDS_REVISION = "needs_revision"
     DISMISSED = "dismissed"
     NEEDS_DISCUSSION = "needs_discussion"
 
 
+class FindingReviewStatus(StrEnum):
+    OPEN = "open"
+    ACCEPTED = "accepted"
+    REJECTED = "rejected"
+    INTENTIONAL = "intentional"
+
+
+class RightsCheckStatus(StrEnum):
+    NOT_CHECKED = "not_checked"
+    CONFIRMED = "confirmed"
+    NOT_APPLICABLE = "not_applicable"
+
+
+class AIGeneratedContentStatus(StrEnum):
+    NOT_CHECKED = "not_checked"
+    NONE = "none"
+    PRESENT = "present"
+
+
+class AIGeneratedComponent(StrEnum):
+    PERSON = "person"
+    VOICE = "voice"
+    PLACE = "place"
+    PRODUCT = "product"
+    EVENT = "event"
+
+
 class ApiSchema(BaseModel):
     model_config = ConfigDict(extra="forbid", from_attributes=True)
+
+
+class LabelRightsChecklistData(ApiSchema):
+    ai_generated_content: AIGeneratedContentStatus = AIGeneratedContentStatus.NOT_CHECKED
+    ai_generated_components: list[AIGeneratedComponent] = Field(default_factory=list)
+    india_asci_label: RightsCheckStatus = RightsCheckStatus.NOT_CHECKED
+    india_it_rules_declaration: RightsCheckStatus = RightsCheckStatus.NOT_CHECKED
+    new_york_ai_people_disclosure: RightsCheckStatus = RightsCheckStatus.NOT_CHECKED
+    california_ai_performer_disclosure: RightsCheckStatus = RightsCheckStatus.NOT_CHECKED
+    us_ftc_ai_testimonial: RightsCheckStatus = RightsCheckStatus.NOT_CHECKED
+    music_license: RightsCheckStatus = RightsCheckStatus.NOT_CHECKED
+    footage_license: RightsCheckStatus = RightsCheckStatus.NOT_CHECKED
+    trademark_permission: RightsCheckStatus = RightsCheckStatus.NOT_CHECKED
+    voice_consent: RightsCheckStatus = RightsCheckStatus.NOT_CHECKED
+    likeness_consent: RightsCheckStatus = RightsCheckStatus.NOT_CHECKED
+    stock_license: RightsCheckStatus = RightsCheckStatus.NOT_CHECKED
+    model_generated_asset_rights: RightsCheckStatus = RightsCheckStatus.NOT_CHECKED
+    approved_claim_evidence: RightsCheckStatus = RightsCheckStatus.NOT_CHECKED
+    platform_territory_limits: RightsCheckStatus = RightsCheckStatus.NOT_CHECKED
+    client_sign_off: RightsCheckStatus = RightsCheckStatus.NOT_CHECKED
+
+    @model_validator(mode="after")
+    def validate_ai_components(self) -> "LabelRightsChecklistData":
+        if self.ai_generated_content == AIGeneratedContentStatus.PRESENT and not self.ai_generated_components:
+            raise ValueError("Select the AI-generated component types.")
+        if self.ai_generated_content != AIGeneratedContentStatus.PRESENT and self.ai_generated_components:
+            raise ValueError("AI-generated component types require a present AI-generated content selection.")
+        return self
+
+
+class LabelRightsChecklistRead(ApiSchema):
+    project_id: UUID
+    checklist: LabelRightsChecklistData
+    complete: bool
 
 
 class ProjectCreateRequest(ApiSchema):
@@ -100,7 +164,15 @@ class ProjectListItem(ApiSchema):
     latest_job_id: UUID | None
     latest_job_status: JobStatus | None
     latest_job_has_must_fix: bool
+    latest_job_must_fix_count: int | None = Field(ge=0)
     reference_count: int = Field(ge=0)
+
+
+class ProjectSummaryRead(ApiSchema):
+    total_reviews: int = Field(ge=0)
+    fix_first: int = Field(ge=0)
+    in_progress: int = Field(ge=0)
+    failed: int = Field(ge=0)
 
 
 class AssetRead(ApiSchema):
@@ -180,6 +252,8 @@ class Evidence(ApiSchema):
 class FindingRead(ApiSchema):
     id: UUID
     job_id: UUID
+    comparison_key: str = Field(min_length=1, max_length=64)
+    review_status: FindingReviewStatus = FindingReviewStatus.OPEN
     code: str
     category: Literal["technical"]
     severity: FindingSeverity
@@ -217,6 +291,11 @@ class VersionComparison(ApiSchema):
     project_id: UUID
     before: VersionSummary
     after: VersionSummary
+
+
+class VersionHistoryRead(ApiSchema):
+    project_id: UUID
+    versions: list[VersionSummary]
 
 
 class ErrorResponse(ApiSchema):

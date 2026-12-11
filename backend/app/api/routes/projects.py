@@ -1,12 +1,18 @@
 from uuid import UUID
 
 from fastapi import APIRouter, Header, HTTPException, Query, Response, status
-from sqlalchemy import func, select
+from sqlalchemy import and_, case, func, select
 from sqlalchemy.exc import IntegrityError
 
 from app.api.deps import SessionDep, WorkspaceDep
 from app.db.models import Asset, Finding, Project, ReviewJob
-from app.schemas.reviews import ProjectContextUpdate, ProjectCreateRequest, ProjectListItem, ProjectRead
+from app.schemas.reviews import (
+    ProjectContextUpdate,
+    ProjectCreateRequest,
+    ProjectListItem,
+    ProjectRead,
+    ProjectSummaryRead,
+)
 from app.services.projects import get_project
 
 router = APIRouter(prefix="/projects", tags=["projects"])
@@ -32,7 +38,7 @@ def list_projects(
                 ReviewJob.workspace_id == workspace.workspace_id,
                 ReviewJob.project_id == project.id,
             )
-            .order_by(ReviewJob.created_at.desc())
+            .order_by(ReviewJob.created_at.desc(), ReviewJob.id.desc())
         )
         reference_count = session.scalar(
             select(func.count(Asset.id)).where(
@@ -41,20 +47,15 @@ def list_projects(
                 Asset.category != "main_video",
             )
         )
-        has_must_fix = (
-            session.scalar(
-                select(Finding.id)
-                .where(
+        must_fix_count = None
+        if latest_job is not None:
+            must_fix_count = session.scalar(
+                select(func.count(Finding.id)).where(
                     Finding.workspace_id == workspace.workspace_id,
                     Finding.job_id == latest_job.id,
                     Finding.severity == "must_fix",
                 )
-                .limit(1)
-            )
-            is not None
-            if latest_job is not None
-            else False
-        )
+            ) or 0
         result.append(
             ProjectListItem(
                 id=project.id,
@@ -63,11 +64,84 @@ def list_projects(
                 created_at=project.created_at,
                 latest_job_id=latest_job.id if latest_job is not None else None,
                 latest_job_status=latest_job.status if latest_job is not None else None,
-                latest_job_has_must_fix=has_must_fix,
+                latest_job_has_must_fix=must_fix_count is not None and must_fix_count > 0,
+                latest_job_must_fix_count=must_fix_count,
                 reference_count=reference_count or 0,
             )
         )
     return result
+
+
+@router.get("/summary", response_model=ProjectSummaryRead)
+def get_project_summary(workspace: WorkspaceDep, session: SessionDep) -> ProjectSummaryRead:
+    ranked_jobs = (
+        select(
+            ReviewJob.project_id.label("project_id"),
+            ReviewJob.id.label("id"),
+            ReviewJob.status.label("status"),
+            func.row_number()
+            .over(
+                partition_by=ReviewJob.project_id,
+                order_by=(ReviewJob.created_at.desc(), ReviewJob.id.desc()),
+            )
+            .label("rank"),
+        )
+        .where(ReviewJob.workspace_id == workspace.workspace_id)
+        .subquery()
+    )
+    latest_jobs = (
+        select(ranked_jobs.c.project_id, ranked_jobs.c.id, ranked_jobs.c.status)
+        .where(ranked_jobs.c.rank == 1)
+        .subquery()
+    )
+    latest_job_has_must_fix = (
+        select(Finding.id)
+        .where(
+            Finding.workspace_id == workspace.workspace_id,
+            Finding.job_id == latest_jobs.c.id,
+            Finding.severity == "must_fix",
+        )
+        .exists()
+    )
+    row = session.execute(
+        select(
+            func.count(Project.id).label("total_reviews"),
+            func.coalesce(
+                func.sum(
+                    case(
+                        (
+                            and_(
+                                latest_jobs.c.status == "completed",
+                                latest_job_has_must_fix,
+                            ),
+                            1,
+                        ),
+                        else_=0,
+                    )
+                ),
+                0,
+            ).label("fix_first"),
+            func.coalesce(
+                func.sum(
+                    case((latest_jobs.c.status.in_(("queued", "running")), 1), else_=0)
+                ),
+                0,
+            ).label("in_progress"),
+            func.coalesce(
+                func.sum(case((latest_jobs.c.status == "failed", 1), else_=0)),
+                0,
+            ).label("failed"),
+        )
+        .select_from(Project)
+        .outerjoin(latest_jobs, latest_jobs.c.project_id == Project.id)
+        .where(Project.workspace_id == workspace.workspace_id)
+    ).one()
+    return ProjectSummaryRead(
+        total_reviews=row.total_reviews,
+        fix_first=row.fix_first,
+        in_progress=row.in_progress,
+        failed=row.failed,
+    )
 
 
 @router.post("", response_model=ProjectRead, status_code=status.HTTP_201_CREATED)

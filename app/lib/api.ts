@@ -15,7 +15,45 @@ export type ProjectListItem = {
   latest_job_id: string | null;
   latest_job_status: ReviewJobResponse["status"] | null;
   latest_job_has_must_fix: boolean;
+  latest_job_must_fix_count: number | null;
   reference_count: number;
+};
+
+export type ProjectSummaryResponse = {
+  total_reviews: number;
+  fix_first: number;
+  in_progress: number;
+  failed: number;
+};
+
+export type RightsCheckStatus = "not_checked" | "confirmed" | "not_applicable";
+export type AIGeneratedContentStatus = "not_checked" | "none" | "present";
+export type AIGeneratedComponent = "person" | "voice" | "place" | "product" | "event";
+
+export type LabelRightsChecklistData = {
+  ai_generated_content: AIGeneratedContentStatus;
+  ai_generated_components: AIGeneratedComponent[];
+  india_asci_label: RightsCheckStatus;
+  india_it_rules_declaration: RightsCheckStatus;
+  new_york_ai_people_disclosure: RightsCheckStatus;
+  california_ai_performer_disclosure: RightsCheckStatus;
+  us_ftc_ai_testimonial: RightsCheckStatus;
+  music_license: RightsCheckStatus;
+  footage_license: RightsCheckStatus;
+  trademark_permission: RightsCheckStatus;
+  voice_consent: RightsCheckStatus;
+  likeness_consent: RightsCheckStatus;
+  stock_license: RightsCheckStatus;
+  model_generated_asset_rights: RightsCheckStatus;
+  approved_claim_evidence: RightsCheckStatus;
+  platform_territory_limits: RightsCheckStatus;
+  client_sign_off: RightsCheckStatus;
+};
+
+export type LabelRightsChecklistResponse = {
+  project_id: string;
+  checklist: LabelRightsChecklistData;
+  complete: boolean;
 };
 
 export type AssetResponse = {
@@ -301,7 +339,11 @@ export function getProject(projectId: string): Promise<ProjectResponse> {
 }
 
 export function getProjects(): Promise<ProjectListItem[]> {
-  return requestJson("/projects", "GET");
+  return requestJson("/projects?limit=100", "GET");
+}
+
+export function getProjectSummary(): Promise<ProjectSummaryResponse> {
+  return requestJson("/projects/summary", "GET");
 }
 
 export function updateProjectContext(
@@ -342,6 +384,8 @@ export function retryReviewJob(jobId: string): Promise<ReviewJobResponse> {
 export type FindingResponse = {
   id: string;
   job_id: string;
+  comparison_key: string;
+  review_status: "open" | "accepted" | "rejected" | "intentional";
   code: string;
   category: "technical";
   severity: "must_fix" | "should_fix" | "can_accept";
@@ -366,10 +410,48 @@ export function getFindings(jobId: string): Promise<{ job_id: string; findings: 
 
 export function updateFindingDecision(
   findingId: string,
-  decision: "accepted" | "needs_revision" | "dismissed" | "needs_discussion",
+  decision:
+    | "open"
+    | "accepted"
+    | "rejected"
+    | "intentional"
+    | "needs_revision"
+    | "dismissed"
+    | "needs_discussion",
   comment?: string,
-): Promise<{ finding_id: string; decision: string; comment: string | null; created_at: string }> {
+): Promise<{
+  finding_id: string;
+  decision: string;
+  comment: string | null;
+  created_at: string;
+}> {
   return requestJson(`/findings/${findingId}/decision`, "PATCH", { decision, comment });
+}
+
+export function getLabelRightsChecklist(projectId: string): Promise<LabelRightsChecklistResponse> {
+  return requestJson(`/projects/${projectId}/label-rights-checklist`, "GET");
+}
+
+export function saveLabelRightsChecklist(
+  projectId: string,
+  checklist: LabelRightsChecklistData,
+): Promise<LabelRightsChecklistResponse> {
+  return requestJson(`/projects/${projectId}/label-rights-checklist`, "PATCH", checklist);
+}
+
+export type VersionSummaryResponse = {
+  asset: AssetResponse;
+  job: ReviewJobResponse | null;
+  findings: FindingResponse[];
+};
+
+export type VersionHistoryResponse = {
+  project_id: string;
+  versions: VersionSummaryResponse[];
+};
+
+export function getProjectVersionHistory(projectId: string): Promise<VersionHistoryResponse> {
+  return requestJson(`/projects/${projectId}/versions`, "GET");
 }
 
 export function compareReviewVersions(
@@ -378,8 +460,8 @@ export function compareReviewVersions(
   after: number,
 ): Promise<{
   project_id: string;
-  before: { asset: AssetResponse; job: ReviewJobResponse | null; findings: FindingResponse[] };
-  after: { asset: AssetResponse; job: ReviewJobResponse | null; findings: FindingResponse[] };
+  before: VersionSummaryResponse;
+  after: VersionSummaryResponse;
 }> {
   return requestJson(`/projects/${projectId}/versions/compare?before=${before}&after=${after}`, "GET");
 }

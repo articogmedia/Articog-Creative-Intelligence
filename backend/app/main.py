@@ -9,6 +9,7 @@ from app.api.routes.assets import router as assets_router
 from app.api.routes.findings import router as findings_router
 from app.api.routes.health import router as health_router
 from app.api.routes.jobs import router as jobs_router
+from app.api.routes.label_rights import router as label_rights_router
 from app.api.routes.projects import router as projects_router
 from app.api.routes.versions import router as versions_router
 from app.core.config import get_settings
@@ -49,5 +50,12 @@ async def internal_error_handler(request: Request, error: Exception) -> JSONResp
 
 
 app.include_router(health_router)
-for router in (projects_router, assets_router, jobs_router, findings_router, versions_router):
+for router in (
+    projects_router,
+    assets_router,
+    jobs_router,
+    findings_router,
+    label_rights_router,
+    versions_router,
+):
     app.include_router(router, prefix="/api/v1")

@@ -38,7 +38,8 @@ All paths below are prefixed with `/api/v1`. Requests and responses are describe
 
 | Method | Path | Purpose |
 |---|---|---|
-| `GET` | `/projects` | List recent projects for the authenticated workspace |
+| `GET` | `/projects` | List recent projects, latest-job status, and must-fix count for the authenticated workspace |
+| `GET` | `/projects/summary` | Return workspace-wide total, fix-first, in-progress, and failed review counts |
 | `POST` | `/projects` | Create an idempotent project; accepts `meta_ad` or `brand_film` |
 | `GET` | `/projects/{project_id}` | Retrieve a workspace-scoped project |
 | `PATCH` | `/projects/{project_id}/context` | Save objective and delivery context |

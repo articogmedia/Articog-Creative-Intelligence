@@ -4,16 +4,23 @@ import { useEffect, useRef, useState } from "react";
 import Image from "next/image";
 import { Menu, X } from "lucide-react";
 import ReviewWizard from "./components/ReviewWizard";
+import ReviewReport from "./components/ReviewReport";
 import {
   getFindings,
   getProjects,
+  getProjectSummary,
   getReviewJob,
   getSignedAssetUrl,
   type FindingResponse,
   type ProjectListItem,
+  type ProjectSummaryResponse,
   type ReviewJobResponse,
 } from "./lib/api";
-import { createInitialReviewFormData, type ReviewFormData } from "./reviews/types";
+import {
+  createInitialReviewFormData,
+  type ReviewFormData,
+  type VideoType,
+} from "./reviews/types";
 
 type ReviewStatus =
   | "Fix First"
@@ -32,17 +39,15 @@ type Review = {
   createdAt: string;
   latestJobId: string | null;
   status: ReviewStatus;
+  mustFixCount: number | null;
   references: number;
 };
 
+type DashboardStatusFilter = "all" | "Fix First" | "In Progress" | "Checks failed";
+type ReviewTypeFilter = "all" | "Meta Ad" | "Brand Film";
+
 const navigation: Exclude<Page, "New Review" | "Review Details">[] = ["Dashboard", "Projects"];
 const SELECTED_PROJECT_STORAGE_KEY = "articog.selectedProject";
-
-const severityOrder: Record<FindingResponse["severity"], number> = {
-  must_fix: 0,
-  should_fix: 1,
-  can_accept: 2,
-};
 
 function StatusBadge({ status }: { status: ReviewStatus }) {
   const statusClass = {
@@ -77,14 +82,6 @@ function EmptyState({ title, description }: { title: string; description: string
   );
 }
 
-function formatMeasuredValue(value: unknown): string {
-  if (typeof value === "number") return value.toLocaleString(undefined, { maximumFractionDigits: 3 });
-  if (typeof value === "boolean") return value ? "Yes" : "No";
-  if (value === null || value === undefined) return "Not available";
-  if (typeof value === "string") return value;
-  return JSON.stringify(value) ?? String(value);
-}
-
 function ReviewTable({
   reviews,
   onOpen,
@@ -106,10 +103,11 @@ function ReviewTable({
       <table className="table">
         <thead>
           <tr>
-            <th>Project</th>
+            <th>Name</th>
             <th>Type</th>
-            <th>Created</th>
             <th>Status</th>
+            <th>Must-fix count</th>
+            <th>Date</th>
           </tr>
         </thead>
         <tbody>
@@ -131,13 +129,13 @@ function ReviewTable({
               <td className="project-name">{review.name}</td>
               <td>{review.type}</td>
               <td>
+                <StatusBadge status={review.status} />
+              </td>
+              <td>{review.mustFixCount ?? "—"}</td>
+              <td>
                 {new Date(review.createdAt).toLocaleString(undefined, {
                   dateStyle: "medium",
-                  timeStyle: "short",
                 })}
-              </td>
-              <td>
-                <StatusBadge status={review.status} />
               </td>
             </tr>
           ))}
@@ -154,6 +152,11 @@ export default function Home() {
   const [reviews, setReviews] = useState<Review[]>([]);
   const [projectsLoaded, setProjectsLoaded] = useState(false);
   const [projectsError, setProjectsError] = useState("");
+  const [projectSummary, setProjectSummary] = useState<ProjectSummaryResponse | null>(null);
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const [dashboardStatusFilter, setDashboardStatusFilter] = useState<DashboardStatusFilter>("all");
+  const [reviewTypeFilter, setReviewTypeFilter] = useState<ReviewTypeFilter>("all");
+  const [reviewSearch, setReviewSearch] = useState("");
   const [selectedReviewId, setSelectedReviewId] = useState<string | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [detailJob, setDetailJob] = useState<ReviewJobResponse | null>(null);
@@ -162,6 +165,7 @@ export default function Home() {
   const [detailError, setDetailError] = useState("");
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
   const [videoError, setVideoError] = useState("");
+  const [videoDuration, setVideoDuration] = useState<number | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const pendingSeekRef = useRef<number | null>(null);
 
@@ -178,8 +182,12 @@ export default function Home() {
     let active = true;
     setProjectsLoaded(false);
     setProjectsError("");
-    getProjects()
-      .then((projects) => {
+    setProjectSummary(null);
+    const projectsRequest = getProjects();
+    const summaryRequest =
+      page === "Dashboard" ? getProjectSummary() : Promise.resolve(null);
+    Promise.all([projectsRequest, summaryRequest])
+      .then(([projects, summary]) => {
         if (!active) return;
         setReviews(
           projects.map((project) => ({
@@ -189,13 +197,23 @@ export default function Home() {
             createdAt: project.created_at,
             latestJobId: project.latest_job_id,
             status: mapProjectStatus(project),
+            mustFixCount: project.latest_job_must_fix_count,
             references: project.reference_count,
           })),
         );
+        setProjectSummary(summary);
         setProjectsError("");
       })
-      .catch(() => {
-        if (active) setProjectsError("Could not load projects. Check your connection and try again.");
+      .catch((error: unknown) => {
+        if (!active) return;
+        const message = error instanceof Error ? error.message : "";
+        setProjectsError(
+          message &&
+            message !== "Failed to fetch" &&
+            message !== "The review request could not be completed."
+            ? message
+            : "Could not load reviews. Check your connection, then try again.",
+        );
       })
       .finally(() => {
         if (active) setProjectsLoaded(true);
@@ -203,7 +221,7 @@ export default function Home() {
     return () => {
       active = false;
     };
-  }, [page]);
+  }, [page, loadAttempt]);
 
   const selectedReview = reviews.find((review) => review.id === selectedReviewId);
   const selectedJobId = selectedReview?.latestJobId ?? null;
@@ -259,6 +277,7 @@ export default function Home() {
     if (!assetId) {
       setVideoUrl(null);
       setVideoError("");
+      setVideoDuration(null);
       pendingSeekRef.current = null;
       return;
     }
@@ -266,6 +285,7 @@ export default function Home() {
     let active = true;
     setVideoUrl(null);
     setVideoError("");
+    setVideoDuration(null);
     pendingSeekRef.current = null;
     getSignedAssetUrl(assetId)
       .then(({ url }) => {
@@ -311,6 +331,15 @@ export default function Home() {
     navigateTo("Review Details");
   }
 
+  function startNewReview(videoType?: VideoType) {
+    setReviewForm({
+      ...createInitialReviewFormData(),
+      videoType: videoType ?? null,
+    });
+    setStep(1);
+    navigateTo("New Review");
+  }
+
   function cancelReviewSetup() {
     setReviewForm(createInitialReviewFormData());
     setStep(1);
@@ -323,9 +352,23 @@ export default function Home() {
     navigateTo("Dashboard");
   }
 
-  const orderedFindings = [...detailFindings].sort(
-    (left, right) => severityOrder[left.severity] - severityOrder[right.severity],
-  );
+  const filteredDashboardReviews = reviews.filter((review) => {
+    const matchesStatus =
+      dashboardStatusFilter === "all" || review.status === dashboardStatusFilter;
+    const matchesType = reviewTypeFilter === "all" || review.type === reviewTypeFilter;
+    const matchesSearch = review.name.toLocaleLowerCase().includes(reviewSearch.trim().toLocaleLowerCase());
+    return matchesStatus && matchesType && matchesSearch;
+  });
+  const dashboardSummaryItems: {
+    label: string;
+    value: number | undefined;
+    filter: DashboardStatusFilter;
+  }[] = [
+    { label: "Total reviews", value: projectSummary?.total_reviews, filter: "all" },
+    { label: "Fix first", value: projectSummary?.fix_first, filter: "Fix First" },
+    { label: "In progress", value: projectSummary?.in_progress, filter: "In Progress" },
+    { label: "Failed", value: projectSummary?.failed, filter: "Checks failed" },
+  ];
   const incompleteChecks =
     detailJob?.check_results_json.filter((check) => check.status === "incomplete") ?? [];
   const checkStateMessage = !selectedReview?.latestJobId
@@ -352,10 +395,20 @@ export default function Home() {
   }
 
   function applyPendingSeek() {
+    const duration = videoRef.current?.duration;
+    if (duration && Number.isFinite(duration)) setVideoDuration(duration);
     const seconds = pendingSeekRef.current;
     if (seconds === null || !videoRef.current) return;
     videoRef.current.currentTime = seconds;
     pendingSeekRef.current = null;
+  }
+
+  function onFindingDecisionSaved(findingId: string, status: FindingResponse["review_status"]) {
+    setDetailFindings((current) =>
+      current.map((finding) =>
+        finding.id === findingId ? { ...finding, review_status: status } : finding,
+      ),
+    );
   }
 
   return (
@@ -400,28 +453,126 @@ export default function Home() {
 
         <div className="heading-row">
           <h1 className="h1">{pageTitle[page]}</h1>
-          {page !== "New Review" && (
-            <button className="btn heading-action" onClick={() => navigateTo("New Review")}>
+          {page !== "New Review" && page !== "Dashboard" && (
+            <button className="btn heading-action" onClick={() => startNewReview()}>
               New review
             </button>
           )}
         </div>
 
         {page === "Dashboard" && (
-          <section className="reviews-section" aria-label="Recent reviews">
-            {projectsError && <p className="error-message" role="alert">{projectsError}</p>}
-            <div className="section-heading">
-              <h2 className="section-title">Recent reviews</h2>
-              <button className="btn ghost view-all-button" onClick={() => navigateTo("Projects")}>
-                View all
-              </button>
-            </div>
-            {projectsLoaded ? (
-              <ReviewTable reviews={reviews.slice(0, 5)} onOpen={openReview} />
-            ) : (
-              <p className="small muted" role="status">Loading reviews…</p>
-            )}
-          </section>
+          <div className="dashboard-page">
+            <section className="dashboard-summary" aria-label="Review summary">
+              {dashboardSummaryItems.map((item) => (
+                <button
+                  type="button"
+                  key={item.label}
+                  className={`summary-item ${dashboardStatusFilter === item.filter ? "active" : ""}`}
+                  aria-pressed={dashboardStatusFilter === item.filter}
+                  onClick={() => setDashboardStatusFilter(item.filter)}
+                >
+                  <span>{item.label}</span>
+                  <strong>{projectsLoaded && !projectsError ? item.value ?? "—" : "—"}</strong>
+                </button>
+              ))}
+            </section>
+
+            <section className="dashboard-start" aria-labelledby="start-review-heading">
+              <h2 className="section-title" id="start-review-heading">Start a review</h2>
+              <div className="review-start-options">
+                <button
+                  type="button"
+                  className="review-start-option"
+                  onClick={() => startNewReview("Meta Ad")}
+                >
+                  <span>Meta ad</span>
+                  <small>File format, picture and audio checks only.</small>
+                </button>
+                <button
+                  type="button"
+                  className="review-start-option"
+                  onClick={() => startNewReview("Brand Film")}
+                >
+                  <span>Brand film</span>
+                  <small>File format, picture and audio checks only.</small>
+                </button>
+              </div>
+            </section>
+
+            <section className="reviews-section" aria-label="Recent reviews">
+              <div className="section-heading">
+                <h2 className="section-title">Recent reviews</h2>
+                <button className="btn ghost view-all-button" onClick={() => navigateTo("Projects")}>
+                  View all
+                </button>
+              </div>
+              {projectsLoaded && !projectsError && reviews.length > 0 && (
+                <div className="dashboard-filters">
+                  <label className="dashboard-search">
+                    <span className="sr-only">Search by name</span>
+                    <input
+                      className="input"
+                      type="search"
+                      value={reviewSearch}
+                      placeholder="Search by name"
+                      onChange={(event) => setReviewSearch(event.target.value)}
+                    />
+                  </label>
+                  <label className="dashboard-type-filter">
+                    <span className="sr-only">Filter by type</span>
+                    <select
+                      className="select"
+                      value={reviewTypeFilter}
+                      onChange={(event) => {
+                        const value = event.target.value;
+                        setReviewTypeFilter(
+                          value === "Meta Ad" || value === "Brand Film" ? value : "all",
+                        );
+                      }}
+                    >
+                      <option value="all">All types</option>
+                      <option value="Meta Ad">Meta ad</option>
+                      <option value="Brand Film">Brand film</option>
+                    </select>
+                  </label>
+                </div>
+              )}
+              {projectsError ? (
+                <div className="dashboard-load-error" role="alert">
+                  <p>{projectsError}</p>
+                  <button
+                    className="btn ghost"
+                    type="button"
+                    onClick={() => setLoadAttempt((attempt) => attempt + 1)}
+                  >
+                    Try again
+                  </button>
+                </div>
+              ) : !projectsLoaded ? (
+                <p className="small muted" role="status">Loading reviews…</p>
+              ) : reviews.length === 0 ? (
+                <div className="empty-state review-empty-state">
+                  <h3>No reviews yet</h3>
+                  <p className="small muted">Start with these three steps:</p>
+                  <ol>
+                    <li>Upload a video.</li>
+                    <li>Run the technical checks.</li>
+                    <li>Fix any measured issues.</li>
+                  </ol>
+                  <button className="btn" type="button" onClick={() => startNewReview()}>
+                    Start a review
+                  </button>
+                </div>
+              ) : filteredDashboardReviews.length === 0 ? (
+                <EmptyState
+                  title="No reviews match these filters"
+                  description="Try a different name, type or status."
+                />
+              ) : (
+                <ReviewTable reviews={filteredDashboardReviews} onOpen={openReview} />
+              )}
+            </section>
+          </div>
         )}
 
         {page === "New Review" && (
@@ -463,6 +614,10 @@ export default function Home() {
                       playsInline
                       preload="metadata"
                       onLoadedMetadata={applyPendingSeek}
+                      onDurationChange={() => {
+                        const duration = videoRef.current?.duration;
+                        if (duration && Number.isFinite(duration)) setVideoDuration(duration);
+                      }}
                       onError={() => setVideoError("Could not play the video. Refresh the review and try again.")}
                     />
                   ) : videoError ? (
@@ -479,92 +634,18 @@ export default function Home() {
 
                 <p className="result-message" role="status">{checkStateMessage}</p>
 
-                <section className="finding-results" aria-label="Findings">
-                  <h3 className="section-title">Findings</h3>
-                  {detailJob?.status === "completed" && findingsLoaded ? (
-                    orderedFindings.length === 0 ? (
-                      <p className="small muted">
-                        {incompleteChecks.length > 0
-                          ? "No findings were recorded by the checks that completed."
-                          : "No findings were recorded by the completed checks."}
-                      </p>
-                    ) : (
-                      <ul className="finding-list">
-                        {orderedFindings.map((finding) => {
-                          const startSeconds = finding.evidence[0]?.start_seconds ?? 0;
-                          return (
-                            <li className="finding-item" key={finding.id}>
-                              <button
-                                type="button"
-                                className="finding-jump"
-                                aria-label={`Jump to ${startSeconds.toFixed(2)} seconds: ${finding.title}`}
-                                onClick={() => seekToFinding(startSeconds)}
-                              >
-                                <span>{finding.title}</span>
-                                <span className={`finding-severity ${finding.severity}`}>
-                                  {finding.severity.replaceAll("_", " ")}
-                                </span>
-                              </button>
-                              <p>{finding.description}</p>
-                              <p className="suggested-fix">Suggested fix: {finding.suggested_fix}</p>
-                              <ul className="evidence-list">
-                                {finding.evidence.map((evidence) => (
-                                  <li key={evidence.id ?? `${finding.id}-${evidence.start_seconds}`}>
-                                    <span className="evidence-time">
-                                      {evidence.start_seconds.toFixed(2)}–{evidence.end_seconds.toFixed(2)}s
-                                    </span>
-                                    <span>{evidence.quote_or_observation}</span>
-                                  </li>
-                                ))}
-                              </ul>
-                            </li>
-                          );
-                        })}
-                      </ul>
-                    )
-                  ) : detailJob?.status === "failed" ? (
-                    <p className="small muted">No findings are available because the checks could not finish.</p>
-                  ) : detailJob?.status === "cancelled" ? (
-                    <p className="small muted">No findings are available because the checks were cancelled.</p>
-                  ) : detailError ? (
-                    <p className="small muted">Findings could not be loaded. Return to Projects and try again.</p>
-                  ) : detailJob?.status === "queued" || detailJob?.status === "running" ? (
-                    <p className="small muted">Findings will appear when the checks finish.</p>
-                  ) : !selectedReview.latestJobId ? (
-                    <p className="small muted">No findings are available because checks have not run.</p>
-                  ) : (
-                    <p className="small muted">Loading findings…</p>
-                  )}
-                </section>
-
-                {detailJob?.check_results_json.length ? (
-                  <section className="technical-checks" aria-label="Technical check details">
-                    <h3 className="section-title">Check details</h3>
-                    <ul>
-                      {detailJob.check_results_json.map((check) => (
-                        <li key={check.check_id} className="technical-check">
-                          <div className="check-heading">
-                            <strong>{check.check_id.replaceAll("_", " ")}</strong>
-                            <span className={`check-state ${check.status}`}>
-                              {check.status === "complete" ? "Complete" : "Could not run"}
-                            </span>
-                          </div>
-                          <p>{check.message}</p>
-                          {Object.keys(check.measured_values).length > 0 && (
-                            <dl className="measured-values">
-                              {Object.entries(check.measured_values).map(([name, value]) => (
-                                <div key={name}>
-                                  <dt>{name.replaceAll("_", " ")}</dt>
-                                  <dd>{formatMeasuredValue(value)}</dd>
-                                </div>
-                              ))}
-                            </dl>
-                          )}
-                        </li>
-                      ))}
-                    </ul>
-                  </section>
-                ) : null}
+                <ReviewReport
+                  projectId={selectedReview.id}
+                  videoType={selectedReview.type === "Meta Ad" ? "meta_ad" : "brand_film"}
+                  job={detailJob}
+                  findings={detailFindings}
+                  findingsLoaded={findingsLoaded}
+                  findingsError={detailError}
+                  videoUrl={videoUrl}
+                  videoDuration={videoDuration}
+                  onSeek={seekToFinding}
+                  onFindingDecisionSaved={onFindingDecisionSaved}
+                />
               </>
             ) : (
               <>
