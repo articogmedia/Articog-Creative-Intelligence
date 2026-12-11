@@ -165,6 +165,7 @@ class ProjectListItem(ApiSchema):
     latest_job_status: JobStatus | None
     latest_job_has_must_fix: bool
     latest_job_must_fix_count: int | None = Field(ge=0)
+    latest_job_ready_for_review: bool
     reference_count: int = Field(ge=0)
 
 
@@ -173,6 +174,8 @@ class ProjectSummaryRead(ApiSchema):
     fix_first: int = Field(ge=0)
     in_progress: int = Field(ge=0)
     failed: int = Field(ge=0)
+    ready_for_review: int = Field(ge=0)
+    must_fix_findings: int = Field(ge=0)
 
 
 class AssetRead(ApiSchema):

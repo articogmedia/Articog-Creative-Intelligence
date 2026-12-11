@@ -128,6 +128,8 @@ class ReviewApiTests(unittest.TestCase):
         queued_project = self.create_project("summary-project-queued-00001")
         failed_project = self.create_project("summary-project-failed-00001")
         no_job_project = self.create_project("summary-project-no-job-0001")
+        ready_project = self.create_project("summary-project-ready-000001")
+        incomplete_project = self.create_project("summary-project-incomplete-01")
         other_workspace_project = self.create_project(
             "summary-project-other-workspace",
             auth={"Authorization": "Bearer test-token-b"},
@@ -181,13 +183,67 @@ class ReviewApiTests(unittest.TestCase):
                             confidence=1.0,
                         )
                     )
+            for index, (project, check_status) in enumerate(
+                [
+                    (ready_project, "complete"),
+                    (incomplete_project, "incomplete"),
+                ],
+                start=3,
+            ):
+                asset = Asset(
+                    workspace_id="workspace-a",
+                    project_id=project["id"],
+                    idempotency_key=f"summary-asset-key-{index:04}",
+                    category="main_video",
+                    original_filename="summary.mp4",
+                    storage_key=str(Path(test_root.name) / f"summary-{index}.mp4"),
+                    media_type="video/mp4",
+                    size_bytes=1,
+                    version=1,
+                    validated=True,
+                )
+                session.add(asset)
+                session.flush()
+                job = ReviewJob(
+                    workspace_id="workspace-a",
+                    project_id=project["id"],
+                    main_asset_id=asset.id,
+                    idempotency_key=f"summary-job-key-{index:04}",
+                    status="completed",
+                    stage="completed",
+                    progress=100,
+                    check_results_json=[
+                        {
+                            "check_id": check_id,
+                            "status": check_status if check_id == "loudness" else "complete",
+                            "message": "Test check result.",
+                            "measured_values": {},
+                            "error_code": None,
+                        }
+                        for check_id in (
+                            "metadata",
+                            "black_frames",
+                            "frozen_frames",
+                            "silence",
+                            "loudness",
+                        )
+                    ],
+                )
+                session.add(job)
             session.commit()
 
         summary_response = self.client.get("/api/v1/projects/summary", headers=self.auth)
         self.assertEqual(summary_response.status_code, 200, summary_response.text)
         self.assertEqual(
             summary_response.json(),
-            {"total_reviews": 4, "fix_first": 1, "in_progress": 1, "failed": 1},
+            {
+                "total_reviews": 6,
+                "fix_first": 1,
+                "in_progress": 1,
+                "failed": 1,
+                "ready_for_review": 1,
+                "must_fix_findings": 2,
+            },
         )
         other_summary = self.client.get(
             "/api/v1/projects/summary",
@@ -196,7 +252,14 @@ class ReviewApiTests(unittest.TestCase):
         self.assertEqual(other_summary.status_code, 200, other_summary.text)
         self.assertEqual(
             other_summary.json(),
-            {"total_reviews": 1, "fix_first": 0, "in_progress": 0, "failed": 0},
+            {
+                "total_reviews": 1,
+                "fix_first": 0,
+                "in_progress": 0,
+                "failed": 0,
+                "ready_for_review": 0,
+                "must_fix_findings": 0,
+            },
         )
 
         project_rows = {
@@ -207,6 +270,8 @@ class ReviewApiTests(unittest.TestCase):
         self.assertTrue(project_rows[completed_project["id"]]["latest_job_has_must_fix"])
         self.assertEqual(project_rows[queued_project["id"]]["latest_job_must_fix_count"], 0)
         self.assertIsNone(project_rows[no_job_project["id"]]["latest_job_must_fix_count"])
+        self.assertTrue(project_rows[ready_project["id"]]["latest_job_ready_for_review"])
+        self.assertFalse(project_rows[incomplete_project["id"]]["latest_job_ready_for_review"])
         self.assertNotIn(other_workspace_project["id"], project_rows)
 
     def test_project_list_and_job_read_support_workspace_scoped_review_details(self) -> None:

@@ -16,6 +16,7 @@ export type ProjectListItem = {
   latest_job_status: ReviewJobResponse["status"] | null;
   latest_job_has_must_fix: boolean;
   latest_job_must_fix_count: number | null;
+  latest_job_ready_for_review: boolean;
   reference_count: number;
 };
 
@@ -24,6 +25,8 @@ export type ProjectSummaryResponse = {
   fix_first: number;
   in_progress: number;
   failed: number;
+  ready_for_review: number;
+  must_fix_findings: number;
 };
 
 export type RightsCheckStatus = "not_checked" | "confirmed" | "not_applicable";

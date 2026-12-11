@@ -38,8 +38,8 @@ All paths below are prefixed with `/api/v1`. Requests and responses are describe
 
 | Method | Path | Purpose |
 |---|---|---|
-| `GET` | `/projects` | List recent projects, latest-job status, and must-fix count for the authenticated workspace |
-| `GET` | `/projects/summary` | Return workspace-wide total, fix-first, in-progress, and failed review counts |
+| `GET` | `/projects` | List recent projects, latest-job status, must-fix count, and technical-review readiness for the authenticated workspace |
+| `GET` | `/projects/summary` | Return workspace-wide review totals, ready-for-human-review count, latest-version must-fix finding count, in-progress and failed counts |
 | `POST` | `/projects` | Create an idempotent project; accepts `meta_ad` or `brand_film` |
 | `GET` | `/projects/{project_id}` | Retrieve a workspace-scoped project |
 | `PATCH` | `/projects/{project_id}/context` | Save objective and delivery context |
@@ -71,7 +71,7 @@ Mutating create/upload/job requests require an `Idempotency-Key`. Project and as
 - `app/services/ai`: provider protocol and configurable Gemini REST adapter. Provider timeouts, rate limits, HTTP errors, malformed JSON and schema violations fail explicitly.
 - `app/services/jobs`: Celery/Redis enqueue, status persistence, cancellation and retry contracts.
 
-The API and Next.js client are connected through a same-origin server-side proxy. `ARTICOG_API_TOKEN` is never prefixed with `NEXT_PUBLIC_` and is not sent to browser code. CORS is restricted to configured origins for direct service use.
+The API and Next.js client are connected through a same-origin server-side proxy. `ARTICOG_API_TOKEN` is never prefixed with `NEXT_PUBLIC_` and is not sent to browser code. CORS is restricted to configured origins for direct service use. The dashboard's "Ready for review" count means the latest job completed all five technical checks without a must-fix finding; it means ready for human review, not approved.
 
 ## Not complete or tested
 

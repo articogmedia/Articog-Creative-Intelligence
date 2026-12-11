@@ -16,6 +16,22 @@ from app.schemas.reviews import (
 from app.services.projects import get_project
 
 router = APIRouter(prefix="/projects", tags=["projects"])
+REQUIRED_TECHNICAL_CHECKS = {
+    "metadata",
+    "black_frames",
+    "frozen_frames",
+    "silence",
+    "loudness",
+}
+
+
+def _all_technical_checks_complete(check_results: list[dict] | None) -> bool:
+    statuses = {
+        result.get("check_id"): result.get("status")
+        for result in check_results or []
+        if isinstance(result, dict)
+    }
+    return all(statuses.get(check_id) == "complete" for check_id in REQUIRED_TECHNICAL_CHECKS)
 
 
 @router.get("", response_model=list[ProjectListItem])
@@ -66,6 +82,12 @@ def list_projects(
                 latest_job_status=latest_job.status if latest_job is not None else None,
                 latest_job_has_must_fix=must_fix_count is not None and must_fix_count > 0,
                 latest_job_must_fix_count=must_fix_count,
+                latest_job_ready_for_review=(
+                    latest_job is not None
+                    and latest_job.status == "completed"
+                    and must_fix_count == 0
+                    and _all_technical_checks_complete(latest_job.check_results_json)
+                ),
                 reference_count=reference_count or 0,
             )
         )
@@ -79,6 +101,7 @@ def get_project_summary(workspace: WorkspaceDep, session: SessionDep) -> Project
             ReviewJob.project_id.label("project_id"),
             ReviewJob.id.label("id"),
             ReviewJob.status.label("status"),
+            ReviewJob.check_results_json.label("check_results_json"),
             func.row_number()
             .over(
                 partition_by=ReviewJob.project_id,
@@ -90,7 +113,12 @@ def get_project_summary(workspace: WorkspaceDep, session: SessionDep) -> Project
         .subquery()
     )
     latest_jobs = (
-        select(ranked_jobs.c.project_id, ranked_jobs.c.id, ranked_jobs.c.status)
+        select(
+            ranked_jobs.c.project_id,
+            ranked_jobs.c.id,
+            ranked_jobs.c.status,
+            ranked_jobs.c.check_results_json,
+        )
         .where(ranked_jobs.c.rank == 1)
         .subquery()
     )
@@ -102,6 +130,16 @@ def get_project_summary(workspace: WorkspaceDep, session: SessionDep) -> Project
             Finding.severity == "must_fix",
         )
         .exists()
+    )
+    latest_job_must_fix_count = (
+        select(func.count(Finding.id))
+        .where(
+            Finding.workspace_id == workspace.workspace_id,
+            Finding.job_id == latest_jobs.c.id,
+            Finding.severity == "must_fix",
+        )
+        .correlate(latest_jobs)
+        .scalar_subquery()
     )
     row = session.execute(
         select(
@@ -131,16 +169,33 @@ def get_project_summary(workspace: WorkspaceDep, session: SessionDep) -> Project
                 func.sum(case((latest_jobs.c.status == "failed", 1), else_=0)),
                 0,
             ).label("failed"),
+            func.coalesce(func.sum(latest_job_must_fix_count), 0).label("must_fix_findings"),
         )
         .select_from(Project)
         .outerjoin(latest_jobs, latest_jobs.c.project_id == Project.id)
         .where(Project.workspace_id == workspace.workspace_id)
     ).one()
+    latest_job_rows = session.execute(
+        select(
+            latest_jobs.c.status,
+            latest_jobs.c.check_results_json,
+            latest_job_has_must_fix,
+        )
+    ).all()
+    ready_for_review = sum(
+        1
+        for job_status, check_results, has_must_fix in latest_job_rows
+        if job_status == "completed"
+        and not has_must_fix
+        and _all_technical_checks_complete(check_results)
+    )
     return ProjectSummaryRead(
         total_reviews=row.total_reviews,
         fix_first=row.fix_first,
         in_progress=row.in_progress,
         failed=row.failed,
+        ready_for_review=ready_for_review,
+        must_fix_findings=row.must_fix_findings,
     )
 
 

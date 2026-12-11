@@ -2,7 +2,22 @@
 
 import { useEffect, useRef, useState } from "react";
 import Image from "next/image";
-import { Menu, X } from "lucide-react";
+import {
+  Activity,
+  ArrowRight,
+  BarChart3,
+  ChevronRight,
+  CircleAlert,
+  FileVideo,
+  FolderOpen,
+  Menu,
+  Plus,
+  ScanEye,
+  ShieldCheck,
+  Workflow,
+  X,
+  type LucideIcon,
+} from "lucide-react";
 import ReviewWizard from "./components/ReviewWizard";
 import ReviewReport from "./components/ReviewReport";
 import {
@@ -40,14 +55,45 @@ type Review = {
   latestJobId: string | null;
   status: ReviewStatus;
   mustFixCount: number | null;
+  readyForReview: boolean;
   references: number;
 };
 
-type DashboardStatusFilter = "all" | "Fix First" | "In Progress" | "Checks failed";
+type DashboardStatusFilter = "all" | "ready" | "must-fix" | "failed";
 type ReviewTypeFilter = "all" | "Meta Ad" | "Brand Film";
 
-const navigation: Exclude<Page, "New Review" | "Review Details">[] = ["Dashboard", "Projects"];
+const navigation: {
+  name: "Dashboard" | "New Review" | "Projects";
+  icon: LucideIcon;
+}[] = [
+  { name: "Dashboard", icon: BarChart3 },
+  { name: "New Review", icon: Plus },
+  { name: "Projects", icon: FolderOpen },
+];
 const SELECTED_PROJECT_STORAGE_KEY = "articog.selectedProject";
+const pipeline = [
+  {
+    number: "01",
+    title: "Technical quality",
+    description: "File, picture and audio checks.",
+    icon: Activity,
+    status: "Available",
+  },
+  {
+    number: "02",
+    title: "Visual consistency",
+    description: "Characters, products, objects and references.",
+    icon: ScanEye,
+    status: "Not checked",
+  },
+  {
+    number: "03",
+    title: "Creative effectiveness",
+    description: "Purpose-specific story and performance rubric.",
+    icon: Workflow,
+    status: "Not checked",
+  },
+];
 
 function StatusBadge({ status }: { status: ReviewStatus }) {
   const statusClass = {
@@ -76,9 +122,44 @@ function mapProjectStatus(project: ProjectListItem): ReviewStatus {
 function EmptyState({ title, description }: { title: string; description: string }) {
   return (
     <div className="empty-state">
+      <FolderOpen size={18} aria-hidden="true" />
       <h3>{title}</h3>
       <p className="small muted">{description}</p>
     </div>
+  );
+}
+
+function MetricCard({
+  label,
+  value,
+  note,
+  icon: Icon,
+  active,
+  onClick,
+}: {
+  label: string;
+  value: string;
+  note: string;
+  icon: LucideIcon;
+  active: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      className={`card metric-card ${active ? "active" : ""}`}
+      aria-pressed={active}
+      onClick={onClick}
+    >
+      <span className="metric-heading">
+        <span className="small">{label}</span>
+        <span className="metric-icon" aria-hidden="true">
+          <Icon size={16} />
+        </span>
+      </span>
+      <span className="stat-value">{value}</span>
+      <span className="small muted">{note}</span>
+    </button>
   );
 }
 
@@ -198,6 +279,7 @@ export default function Home() {
             latestJobId: project.latest_job_id,
             status: mapProjectStatus(project),
             mustFixCount: project.latest_job_must_fix_count,
+            readyForReview: project.latest_job_ready_for_review,
             references: project.reference_count,
           })),
         );
@@ -311,7 +393,7 @@ export default function Home() {
         : selectedReview?.status ?? "Not started";
 
   const pageTitle: Record<Page, string> = {
-    Dashboard: "Dashboard",
+    Dashboard: "Your creative quality, at a glance",
     "New Review": "New review",
     Projects: "Projects",
     "Review Details": "Review details",
@@ -354,7 +436,10 @@ export default function Home() {
 
   const filteredDashboardReviews = reviews.filter((review) => {
     const matchesStatus =
-      dashboardStatusFilter === "all" || review.status === dashboardStatusFilter;
+      dashboardStatusFilter === "all" ||
+      (dashboardStatusFilter === "ready" && review.readyForReview) ||
+      (dashboardStatusFilter === "must-fix" && (review.mustFixCount ?? 0) > 0) ||
+      (dashboardStatusFilter === "failed" && review.status === "Checks failed");
     const matchesType = reviewTypeFilter === "all" || review.type === reviewTypeFilter;
     const matchesSearch = review.name.toLocaleLowerCase().includes(reviewSearch.trim().toLocaleLowerCase());
     return matchesStatus && matchesType && matchesSearch;
@@ -363,11 +448,37 @@ export default function Home() {
     label: string;
     value: number | undefined;
     filter: DashboardStatusFilter;
+    note: string;
+    icon: LucideIcon;
   }[] = [
-    { label: "Total reviews", value: projectSummary?.total_reviews, filter: "all" },
-    { label: "Fix first", value: projectSummary?.fix_first, filter: "Fix First" },
-    { label: "In progress", value: projectSummary?.in_progress, filter: "In Progress" },
-    { label: "Failed", value: projectSummary?.failed, filter: "Checks failed" },
+    {
+      label: "Total reviews",
+      value: projectSummary?.total_reviews,
+      filter: "all",
+      note: "Across your workspace",
+      icon: FileVideo,
+    },
+    {
+      label: "Ready for review",
+      value: projectSummary?.ready_for_review,
+      filter: "ready",
+      note: "Checks complete; human review required",
+      icon: ShieldCheck,
+    },
+    {
+      label: "Must-fix issues found",
+      value: projectSummary?.must_fix_findings,
+      filter: "must-fix",
+      note: "In the latest review versions",
+      icon: ScanEye,
+    },
+    {
+      label: "Failed reviews",
+      value: projectSummary?.failed,
+      filter: "failed",
+      note: "Latest technical checks did not complete",
+      icon: CircleAlert,
+    },
   ];
   const incompleteChecks =
     detailJob?.check_results_json.filter((check) => check.status === "incomplete") ?? [];
@@ -425,17 +536,29 @@ export default function Home() {
           <Image src="/articog-logo-white.png" alt="Articog" width={142} height={32} priority />
         </div>
         <nav className="nav-group" aria-label="Primary">
-          {navigation.map((name) => (
+          <div className="nav-label">Workspace</div>
+          {navigation.map(({ name, icon: Icon }) => (
             <button
               key={name}
               className={`nav-item ${page === name || (name === "Projects" && page === "Review Details") ? "active" : ""}`}
               aria-current={page === name ? "page" : undefined}
-              onClick={() => navigateTo(name)}
+              onClick={() => name === "New Review" ? startNewReview() : navigateTo(name)}
             >
+              <Icon size={16} aria-hidden="true" />
               {name}
             </button>
           ))}
         </nav>
+        <div className="sidebar-bottom">
+          <div className="eyebrow">Workspace status</div>
+          <div className="sidebar-status">Internal preview</div>
+          <div className="small muted">Reviews and uploaded videos are saved to your workspace.</div>
+        </div>
+        <div className="small muted sidebar-footnote">
+          ARTICOG CREATIVE INTELLIGENCE
+          <br />
+          Purpose-aware video review
+        </div>
       </aside>
 
       <main className="main">
@@ -449,129 +572,173 @@ export default function Home() {
             <span className="sr-only">{mobileMenuOpen ? "Close navigation" : "Open navigation"}</span>
             {mobileMenuOpen ? <X size={18} aria-hidden="true" /> : <Menu size={18} aria-hidden="true" />}
           </button>
+          <div className="crumb">
+            ARTICOG <span className="crumb-divider">/</span> {page}
+          </div>
+          <div className="topbar-profile">
+            <span className="status preview-status">Internal preview</span>
+            <div className="avatar" aria-label="Articog workspace profile">AC</div>
+          </div>
         </div>
 
-        <div className="heading-row">
-          <h1 className="h1">{pageTitle[page]}</h1>
-          {page !== "New Review" && page !== "Dashboard" && (
+        {page === "Dashboard" ? (
+          <div className="heading-row dashboard-heading-row">
+            <div className="heading-copy">
+              <div className="eyebrow">Creative intelligence workspace</div>
+              <h1 className="h1">{pageTitle[page]}</h1>
+              <p className="sub">
+                Purpose-aware video evaluation, creative feedback and production quality assurance.
+              </p>
+            </div>
             <button className="btn heading-action" onClick={() => startNewReview()}>
-              New review
+              <Plus size={15} aria-hidden="true" /> New video review
             </button>
-          )}
-        </div>
+          </div>
+        ) : (
+          <div className="heading-row">
+            <h1 className="h1">{pageTitle[page]}</h1>
+            {page !== "New Review" && (
+              <button className="btn heading-action" onClick={() => startNewReview()}>
+                New review
+              </button>
+            )}
+          </div>
+        )}
 
         {page === "Dashboard" && (
           <div className="dashboard-page">
-            <section className="dashboard-summary" aria-label="Review summary">
+            <section className="grid stats" aria-label="Review summary">
               {dashboardSummaryItems.map((item) => (
-                <button
-                  type="button"
+                <MetricCard
                   key={item.label}
-                  className={`summary-item ${dashboardStatusFilter === item.filter ? "active" : ""}`}
-                  aria-pressed={dashboardStatusFilter === item.filter}
+                  label={item.label}
+                  value={projectsLoaded && !projectsError ? String(item.value ?? "—") : "—"}
+                  note={item.note}
+                  icon={item.icon}
+                  active={dashboardStatusFilter === item.filter}
                   onClick={() => setDashboardStatusFilter(item.filter)}
-                >
-                  <span>{item.label}</span>
-                  <strong>{projectsLoaded && !projectsError ? item.value ?? "—" : "—"}</strong>
-                </button>
+                />
               ))}
             </section>
 
-            <section className="dashboard-start" aria-labelledby="start-review-heading">
-              <h2 className="section-title" id="start-review-heading">Start a review</h2>
-              <div className="review-start-options">
-                <button
-                  type="button"
-                  className="review-start-option"
-                  onClick={() => startNewReview("Meta Ad")}
-                >
-                  <span>Meta ad</span>
-                  <small>File format, picture and audio checks only.</small>
-                </button>
-                <button
-                  type="button"
-                  className="review-start-option"
-                  onClick={() => startNewReview("Brand Film")}
-                >
-                  <span>Brand film</span>
-                  <small>File format, picture and audio checks only.</small>
-                </button>
+            <section className="action-card" aria-label="Start a review">
+              <div>
+                <div className="eyebrow">Start a new quality review</div>
+                <h2>Make every frame accountable.</h2>
+                <p className="small muted">
+                  Upload a video, add approved references and review evidence-led findings.
+                </p>
               </div>
+              <button className="btn" onClick={() => startNewReview()}>
+                Start a review <ArrowRight size={15} aria-hidden="true" />
+              </button>
             </section>
 
-            <section className="reviews-section" aria-label="Recent reviews">
-              <div className="section-heading">
-                <h2 className="section-title">Recent reviews</h2>
-                <button className="btn ghost view-all-button" onClick={() => navigateTo("Projects")}>
-                  View all
-                </button>
-              </div>
-              {projectsLoaded && !projectsError && reviews.length > 0 && (
-                <div className="dashboard-filters">
-                  <label className="dashboard-search">
-                    <span className="sr-only">Search by name</span>
-                    <input
-                      className="input"
-                      type="search"
-                      value={reviewSearch}
-                      placeholder="Search by name"
-                      onChange={(event) => setReviewSearch(event.target.value)}
-                    />
-                  </label>
-                  <label className="dashboard-type-filter">
-                    <span className="sr-only">Filter by type</span>
-                    <select
-                      className="select"
-                      value={reviewTypeFilter}
-                      onChange={(event) => {
-                        const value = event.target.value;
-                        setReviewTypeFilter(
-                          value === "Meta Ad" || value === "Brand Film" ? value : "all",
-                        );
-                      }}
+            <div className="grid split">
+              <section className="card recent-reviews-card" aria-label="Recent reviews">
+                <div className="section-heading">
+                  <div>
+                    <h2 className="section-title">Recent reviews</h2>
+                    <p className="small muted section-caption">Latest activity in your workspace</p>
+                  </div>
+                  <button className="btn ghost view-all-button" onClick={() => navigateTo("Projects")}>
+                    View all <ChevronRight size={14} aria-hidden="true" />
+                  </button>
+                </div>
+                {projectsLoaded && !projectsError && reviews.length > 0 && (
+                  <div className="dashboard-filters">
+                    <label className="dashboard-search">
+                      <span className="sr-only">Search by name</span>
+                      <input
+                        className="input"
+                        type="search"
+                        value={reviewSearch}
+                        placeholder="Search by name"
+                        onChange={(event) => setReviewSearch(event.target.value)}
+                      />
+                    </label>
+                    <label className="dashboard-type-filter">
+                      <span className="sr-only">Filter by type</span>
+                      <select
+                        className="select"
+                        value={reviewTypeFilter}
+                        onChange={(event) => {
+                          const value = event.target.value;
+                          setReviewTypeFilter(
+                            value === "Meta Ad" || value === "Brand Film" ? value : "all",
+                          );
+                        }}
+                      >
+                        <option value="all">All types</option>
+                        <option value="Meta Ad">Meta ad</option>
+                        <option value="Brand Film">Brand film</option>
+                      </select>
+                    </label>
+                  </div>
+                )}
+                {projectsError ? (
+                  <div className="dashboard-load-error" role="alert">
+                    <p>{projectsError}</p>
+                    <button
+                      className="btn ghost"
+                      type="button"
+                      onClick={() => setLoadAttempt((attempt) => attempt + 1)}
                     >
-                      <option value="all">All types</option>
-                      <option value="Meta Ad">Meta ad</option>
-                      <option value="Brand Film">Brand film</option>
-                    </select>
-                  </label>
-                </div>
-              )}
-              {projectsError ? (
-                <div className="dashboard-load-error" role="alert">
-                  <p>{projectsError}</p>
-                  <button
-                    className="btn ghost"
-                    type="button"
-                    onClick={() => setLoadAttempt((attempt) => attempt + 1)}
-                  >
-                    Try again
-                  </button>
-                </div>
-              ) : !projectsLoaded ? (
-                <p className="small muted" role="status">Loading reviews…</p>
-              ) : reviews.length === 0 ? (
-                <div className="empty-state review-empty-state">
-                  <h3>No reviews yet</h3>
-                  <p className="small muted">Start with these three steps:</p>
-                  <ol>
-                    <li>Upload a video.</li>
-                    <li>Run the technical checks.</li>
-                    <li>Fix any measured issues.</li>
-                  </ol>
-                  <button className="btn" type="button" onClick={() => startNewReview()}>
-                    Start a review
-                  </button>
-                </div>
-              ) : filteredDashboardReviews.length === 0 ? (
-                <EmptyState
-                  title="No reviews match these filters"
-                  description="Try a different name, type or status."
-                />
-              ) : (
-                <ReviewTable reviews={filteredDashboardReviews} onOpen={openReview} />
-              )}
-            </section>
+                      Try again
+                    </button>
+                  </div>
+                ) : !projectsLoaded ? (
+                  <p className="small muted" role="status">Loading reviews…</p>
+                ) : reviews.length === 0 ? (
+                  <div className="empty-state review-empty-state">
+                    <FolderOpen size={18} aria-hidden="true" />
+                    <h3>No reviews yet</h3>
+                    <p className="small muted">Create a review to see its status and activity here.</p>
+                    <ol>
+                      <li>Upload a video.</li>
+                      <li>Run the technical checks.</li>
+                      <li>Fix any measured issues.</li>
+                    </ol>
+                    <button className="btn ghost" type="button" onClick={() => startNewReview()}>
+                      <Plus size={14} aria-hidden="true" /> New review
+                    </button>
+                  </div>
+                ) : filteredDashboardReviews.length === 0 ? (
+                  <EmptyState
+                    title="No reviews match these filters"
+                    description="Try a different name, type or status."
+                  />
+                ) : (
+                  <ReviewTable
+                    reviews={filteredDashboardReviews.slice(0, 5)}
+                    onOpen={openReview}
+                  />
+                )}
+              </section>
+
+              <section className="card pipeline-card" aria-label="Review pipeline">
+                <h2 className="section-title">Review pipeline</h2>
+                <p className="small muted pipeline-intro">One workflow. Three coordinated review groups.</p>
+                <ol className="pipeline-list">
+                  {pipeline.map(({ number, title, description, icon: Icon, status }) => (
+                    <li className="pipeline-stage" key={number}>
+                      <span className="pipeline-number">{number}</span>
+                      <div className="pipeline-copy">
+                        <div className="pipeline-title">
+                          <Icon size={14} aria-hidden="true" />
+                          {title}
+                          <span className="pipeline-status">{status}</span>
+                        </div>
+                        <p className="small muted">{description}</p>
+                      </div>
+                    </li>
+                  ))}
+                </ol>
+              </section>
+            </div>
+            <p className="footer-note">
+              ARTICOG CREATIVE INTELLIGENCE · INTERNAL PRODUCT PREVIEW · HUMAN REVIEW REMAINS THE FINAL AUTHORITY
+            </p>
           </div>
         )}
 
