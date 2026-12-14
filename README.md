@@ -8,6 +8,7 @@ Articog is a video-review workspace for Meta Ads and Brand Films. The Next.js ap
 - PySceneDetect chooses representative scene frames; local PaddleOCR reads on-screen text and coordinates, with Reels placement margins checked against OCR positions. Faster Whisper locally transcribes extracted audio with timestamps and compares it with the approved script. Local model steps that fail are marked incomplete, never passed; Telugu, Hindi, and Hinglish speech findings require human verification. Model versions, licenses, and setup notes are in [docs/DEPENDENCIES.md](./docs/DEPENDENCIES.md).
 - When `GEMINI_API_KEY` is configured, the worker runs separate checks for characters, product/brand, objects, hands/contact, place/light, visible text, country details, full-video order-of-events, speech/lip-sync, creative effectiveness, and attention risk. It uses relevant uploaded references, shares one temporary full-video upload for full-video reviewers, then deletes that upload. It extracts approved-script text from TXT, DOCX, and PDF files. Missing references are reported as not verified; files are treated as data, and size-limited. A failed focused check does not discard findings from successful checks.
 - Creative Effectiveness sends the complete video, including audio, to Gemini via the Files API. Meta Ads and Brand Films are assessed against the weighted criteria in sections 4.1 and 4.6, with 0-4 ratings, timestamp evidence, suggested fixes, score, and coverage. Brand Film emotion and craft receive AI questions and timestamped moments for creative-director marks. Missing criteria stay out of the score and lower coverage; a missing required check blocks ready status. Meta Ad stop/hold flags and must-fix findings take precedence over a score. A score is never approval.
+- Rubric criteria and weights are editable, validated JSON profiles in `backend/app/rubrics/`. New jobs pin the active rubric version, and reports use the saved assessment weights so later rubric edits do not rewrite old results. See [backend/README.md](./backend/README.md#editing-review-rubrics) for versioning and editing instructions.
 - AI-label guidance uses the project's territory, selected AI-generated components, and label/rights checklist to show "likely needed," "check needed," or "not indicated" with a reason for India ASCI, India IT Rules, New York, California, and US FTC considerations. California's reported 1 Jan 2027 item is explicitly unconfirmed. This is not legal advice; counsel must confirm applicability.
 - Attention risk is presented as qualitative, time-coded notes on hook timing, information density, repetitive beats, payoff, and share/rewatch chances. It does not produce a virality score, probability, or view prediction.
 - Findings include evidence and suggested fixes. Reviewers can accept, reject, or mark findings intentional; rejected and intentional findings require a reason and are excluded from must-fix totals.
@@ -19,7 +20,7 @@ The app does not provide legal advice or approve videos. A completed review is n
 
 Requires Node.js 20.9+, Python 3.11+, and FFmpeg/ffprobe. Redis is required for asynchronous Celery jobs.
 
-1. Copy the root `.env.example` to `.env.local`. The backend URL is server-side; the app uses the backend session cookie for authentication.
+1. Copy the root `.env.example` to `.env.local`. It sets the server-side `ARTICOG_API_URL` to `http://127.0.0.1:8000`; the app uses the backend session cookie for authentication. Restart `npm run dev` after creating or changing `.env.local` because Next.js reads environment files at startup.
 2. In a backend terminal:
 
 ```powershell
@@ -59,6 +60,15 @@ npm run dev
 ```
 
 Open http://localhost:3000 and sign in with the account created above. API routes, health, media downloads, and application pages require a session; interactive API documentation is disabled.
+
+## Troubleshooting sign-in
+
+- **`.env.local` is missing:** From the project root, run `Copy-Item .env.example .env.local`. Confirm `ARTICOG_API_URL=http://127.0.0.1:8000`, then restart `npm run dev`.
+- **The backend is not running:** Start it from `backend` with `uvicorn app.main:app --reload --host 127.0.0.1 --port 8000`.
+- **The database has not been initialized:** From `backend`, run `python -m app.db.init_db`.
+- **No user account has been created:** From `backend`, run `python -m app.cli create-user --workspace-id local-workspace --email admin@example.com --name "Workspace Admin" --role admin`. The command prompts for a password; there is no public signup.
+- **`ASSET_SIGNING_SECRET` is unset:** Set a unique secret of at least 32 characters in `backend/.env`, then restart the backend. Do not copy example secrets into shared or production environments.
+- **The login page says the service cannot be reached:** Confirm the backend is listening at the `ARTICOG_API_URL` in `.env.local`, and restart the frontend after changing that value. In development, the server logs a one-line warning when configuration is absent or the backend health endpoint cannot be reached.
 
 ## Configuration and implementation notes
 

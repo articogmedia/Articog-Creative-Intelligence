@@ -2524,6 +2524,138 @@ textarea:focus-visible,
   clip-path: inset(50%);
 }
 
+.login-page {
+  display: grid;
+  min-height: 100vh;
+  min-height: 100svh;
+  place-items: center;
+  padding: 24px;
+  background: var(--bg);
+}
+
+.login-card {
+  display: grid;
+  width: min(100%, 400px);
+  gap: 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 30px;
+  background: var(--panel);
+}
+
+.login-logo {
+  width: 58px;
+  height: 58px;
+  object-fit: contain;
+}
+
+.login-card .eyebrow,
+.login-card h1,
+.login-card p {
+  margin: 0;
+}
+
+.login-card h1 {
+  font-size: 24px;
+  font-weight: 500;
+}
+
+.login-form {
+  display: grid;
+  gap: 14px;
+  margin-top: 6px;
+}
+
+.login-form label {
+  display: grid;
+  gap: 7px;
+  color: var(--soft);
+  font-size: 12px;
+}
+
+.login-form .error-message {
+  margin: 0;
+}
+
+.login-submit {
+  width: 100%;
+  margin-top: 4px;
+}
+
+.retention-settings,
+.retention-confirmation {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.retention-settings label,
+.retention-confirmation label {
+  display: grid;
+  max-width: 320px;
+  gap: 7px;
+  color: var(--soft);
+  font-size: 11px;
+}
+
+.retention-settings .input {
+  max-width: 150px;
+}
+
+.retention-manual-delete,
+.retention-deletion-log {
+  display: grid;
+  gap: 10px;
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+}
+
+.retention-deletion-log .section-heading {
+  margin: 0;
+}
+
+.retention-deletion-log h4 {
+  margin: 0;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.retention-deletion-log ul {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.retention-deletion-log li {
+  display: grid;
+  gap: 4px;
+  border-top: 1px solid #292929;
+  padding-top: 8px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.retention-deletion-log li strong {
+  color: var(--soft);
+  font-weight: 500;
+  text-transform: capitalize;
+}
+
+.btn.danger {
+  border: 1px solid #8a3c35;
+  color: #ffb0a7;
+  background: #291412;
+}
+
+.btn.danger:hover:not(:disabled) {
+  border-color: #b64c42;
+  background: #3a1a17;
+}
+
 @media (max-width: 1150px) {
   .stats {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -2637,6 +2769,15 @@ textarea:focus-visible,
 }
 
 @media (max-width: 560px) {
+  .login-page {
+    padding: 16px;
+  }
+
+  .login-card {
+    gap: 12px;
+    padding: 22px;
+  }
+
   .main {
     padding: 14px 16px 28px;
   }
@@ -2908,133 +3049,6 @@ textarea:focus-visible,
   body {
     background: #fff;
     color: #111;
-  }
-
-  .login-page {
-    display: grid;
-    min-height: 100vh;
-    place-items: center;
-    padding: 24px;
-    background: var(--background);
-  }
-
-  .login-card {
-    display: grid;
-    width: min(100%, 400px);
-    gap: 14px;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-lg);
-    padding: 30px;
-    background: var(--panel);
-  }
-
-  .login-logo {
-    width: 58px;
-    height: 58px;
-    object-fit: contain;
-  }
-
-  .login-card .eyebrow,
-  .login-card h1,
-  .login-card p {
-    margin: 0;
-  }
-
-  .login-card h1 {
-    font-size: 24px;
-    font-weight: 500;
-  }
-
-  .login-form {
-    display: grid;
-    gap: 14px;
-    margin-top: 6px;
-  }
-
-  .login-form label {
-    display: grid;
-    gap: 7px;
-    color: var(--soft);
-    font-size: 12px;
-  }
-
-  .login-submit {
-    width: 100%;
-    margin-top: 4px;
-  }
-
-  .retention-settings,
-  .retention-confirmation {
-    display: flex;
-    align-items: end;
-    flex-wrap: wrap;
-    gap: 10px;
-  }
-
-  .retention-settings label,
-  .retention-confirmation label {
-    display: grid;
-    max-width: 320px;
-    gap: 7px;
-    color: var(--soft);
-    font-size: 11px;
-  }
-
-  .retention-settings .input {
-    max-width: 150px;
-  }
-
-  .retention-manual-delete,
-  .retention-deletion-log {
-    display: grid;
-    gap: 10px;
-    border-top: 1px solid var(--border);
-    padding-top: 14px;
-  }
-
-  .retention-deletion-log .section-heading {
-    margin: 0;
-  }
-
-  .retention-deletion-log h4 {
-    margin: 0;
-    color: var(--text);
-    font-size: 12px;
-    font-weight: 500;
-  }
-
-  .retention-deletion-log ul {
-    display: grid;
-    gap: 8px;
-    margin: 0;
-    padding: 0;
-    list-style: none;
-  }
-
-  .retention-deletion-log li {
-    display: grid;
-    gap: 4px;
-    border-top: 1px solid #292929;
-    padding-top: 8px;
-    color: var(--muted);
-    font-size: 11px;
-  }
-
-  .retention-deletion-log li strong {
-    color: var(--soft);
-    font-weight: 500;
-    text-transform: capitalize;
-  }
-
-  .btn.danger {
-    border: 1px solid #8a3c35;
-    color: #ffb0a7;
-    background: #291412;
-  }
-
-  .btn.danger:hover:not(:disabled) {
-    border-color: #b64c42;
-    background: #3a1a17;
   }
 
   .sidebar,
