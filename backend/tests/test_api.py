@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from urllib.parse import parse_qs, urlsplit
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 test_root = tempfile.TemporaryDirectory(prefix="articog-api-tests-")
 os.environ["DATABASE_URL"] = f"sqlite:///{(Path(test_root.name) / 'test.db').as_posix()}"
@@ -28,8 +28,10 @@ from app.services.ai.providers import (
     AIProviderRateLimited,
     AIProviderTimeout,
     AIProviderUnavailable,
+    CreativeAssessmentBatch,
     FindingBatch,
     ProviderImage,
+    ProviderReference,
 )
 from app.services.ai.gemini import GeminiProvider
 
@@ -131,6 +133,8 @@ class ReviewApiTests(unittest.TestCase):
         no_job_project = self.create_project("summary-project-no-job-0001")
         ready_project = self.create_project("summary-project-ready-000001")
         incomplete_project = self.create_project("summary-project-incomplete-01")
+        missing_creative_project = self.create_project("summary-project-no-creative-01")
+        blocker_project = self.create_project("summary-project-creative-hold-01")
         other_workspace_project = self.create_project(
             "summary-project-other-workspace",
             auth={"Authorization": "Bearer test-token-b"},
@@ -139,7 +143,7 @@ class ReviewApiTests(unittest.TestCase):
         with SessionLocal() as session:
             for index, (project, status_value, finding_count) in enumerate(
                 [
-                    (completed_project, "completed", 2),
+                    (completed_project, "completed", 4),
                     (queued_project, "queued", 0),
                     (failed_project, "failed", 0),
                 ]
@@ -166,28 +170,81 @@ class ReviewApiTests(unittest.TestCase):
                     status=status_value,
                     stage=status_value,
                     progress=100 if status_value == "completed" else 0,
+                    check_results_json=(
+                        [
+                            {
+                                "check_id": check_id,
+                                "status": "complete",
+                                "message": "Test check result.",
+                                "measured_values": {},
+                                "error_code": None,
+                            }
+                            for check_id in (
+                                "metadata",
+                                "black_frames",
+                                "frozen_frames",
+                                "silence",
+                                "loudness",
+                            )
+                        ]
+                        + [
+                            {
+                                "check_id": "visual_review",
+                                "status": "complete",
+                                "message": "Visual review complete.",
+                                "measured_values": {},
+                                "error_code": None,
+                            },
+                            {
+                                "check_id": "creative_effectiveness",
+                                "status": "complete",
+                                "message": "Creative score is 100.",
+                                "measured_values": {
+                                    "score": 100,
+                                    "coverage": {"percent": 100, "scored_weight": 100},
+                                    "stop_hold_flags": [],
+                                },
+                                "error_code": None,
+                            },
+                        ]
+                        if status_value == "completed"
+                        else []
+                    ),
                 )
                 session.add(job)
                 session.flush()
                 for finding_index in range(finding_count):
-                    session.add(
-                        Finding(
-                            workspace_id="workspace-a",
-                            job_id=job.id,
-                            dedupe_key=f"summary-finding-{finding_index:04}",
-                            code=f"SUMMARY_CHECK_{finding_index}",
-                            category="technical",
-                            severity="must_fix",
-                            title="Measured technical issue",
-                            description="A measured technical issue was found.",
-                            suggested_fix="Review the measured interval.",
-                            confidence=1.0,
-                        )
+                    finding = Finding(
+                        workspace_id="workspace-a",
+                        job_id=job.id,
+                        dedupe_key=f"summary-finding-{finding_index:04}",
+                        code=f"SUMMARY_CHECK_{finding_index}",
+                        category="technical",
+                        severity="must_fix",
+                        title="Measured technical issue",
+                        description="A measured technical issue was found.",
+                        suggested_fix="Review the measured interval.",
+                        confidence=1.0,
                     )
-            for index, (project, check_status) in enumerate(
+                    session.add(finding)
+                    session.flush()
+                    if finding_index < 3:
+                        decision = ("rejected", "intentional", "dismissed")[finding_index]
+                        session.add(
+                            ReviewerDecision(
+                                workspace_id="workspace-a",
+                                finding_id=finding.id,
+                                reviewer_id="reviewer-a",
+                                decision=decision,
+                                comment=f"Reviewed as {decision}.",
+                            )
+                        )
+            for index, (project, check_status, include_creative) in enumerate(
                 [
-                    (ready_project, "complete"),
-                    (incomplete_project, "incomplete"),
+                    (ready_project, "complete", True),
+                    (incomplete_project, "incomplete", True),
+                    (missing_creative_project, "complete", False),
+                    (blocker_project, "complete", True),
                 ],
                 start=3,
             ):
@@ -205,6 +262,49 @@ class ReviewApiTests(unittest.TestCase):
                 )
                 session.add(asset)
                 session.flush()
+                check_results = [
+                    {
+                        "check_id": check_id,
+                        "status": check_status if check_id == "loudness" else "complete",
+                        "message": "Test check result.",
+                        "measured_values": {},
+                        "error_code": None,
+                    }
+                    for check_id in (
+                        "metadata",
+                        "black_frames",
+                        "frozen_frames",
+                        "silence",
+                        "loudness",
+                    )
+                ]
+                check_results.append(
+                    {
+                        "check_id": "visual_review",
+                        "status": "complete",
+                        "message": "Visual review complete.",
+                        "measured_values": {},
+                        "error_code": None,
+                    }
+                )
+                if include_creative:
+                    check_results.append(
+                        {
+                            "check_id": "creative_effectiveness",
+                            "status": "complete",
+                            "message": "Test creative assessment.",
+                            "measured_values": {
+                                "coverage": {"percent": 100, "scored_weight": 100},
+                                "score": 85,
+                                "stop_hold_flags": (
+                                    [{"flag_id": "wrong_product"}]
+                                    if project["id"] == blocker_project["id"]
+                                    else []
+                                ),
+                            },
+                            "error_code": None,
+                        }
+                    )
                 job = ReviewJob(
                     workspace_id="workspace-a",
                     project_id=project["id"],
@@ -213,22 +313,7 @@ class ReviewApiTests(unittest.TestCase):
                     status="completed",
                     stage="completed",
                     progress=100,
-                    check_results_json=[
-                        {
-                            "check_id": check_id,
-                            "status": check_status if check_id == "loudness" else "complete",
-                            "message": "Test check result.",
-                            "measured_values": {},
-                            "error_code": None,
-                        }
-                        for check_id in (
-                            "metadata",
-                            "black_frames",
-                            "frozen_frames",
-                            "silence",
-                            "loudness",
-                        )
-                    ],
+                    check_results_json=check_results,
                 )
                 session.add(job)
             session.commit()
@@ -238,12 +323,12 @@ class ReviewApiTests(unittest.TestCase):
         self.assertEqual(
             summary_response.json(),
             {
-                "total_reviews": 6,
+                "total_reviews": 8,
                 "fix_first": 1,
                 "in_progress": 1,
                 "failed": 1,
                 "ready_for_review": 1,
-                "must_fix_findings": 2,
+                "must_fix_findings": 1,
             },
         )
         other_summary = self.client.get(
@@ -267,12 +352,15 @@ class ReviewApiTests(unittest.TestCase):
             row["id"]: row
             for row in self.client.get("/api/v1/projects", headers=self.auth).json()
         }
-        self.assertEqual(project_rows[completed_project["id"]]["latest_job_must_fix_count"], 2)
+        self.assertEqual(project_rows[completed_project["id"]]["latest_job_must_fix_count"], 1)
         self.assertTrue(project_rows[completed_project["id"]]["latest_job_has_must_fix"])
+        self.assertFalse(project_rows[completed_project["id"]]["latest_job_ready_for_review"])
         self.assertEqual(project_rows[queued_project["id"]]["latest_job_must_fix_count"], 0)
         self.assertIsNone(project_rows[no_job_project["id"]]["latest_job_must_fix_count"])
         self.assertTrue(project_rows[ready_project["id"]]["latest_job_ready_for_review"])
         self.assertFalse(project_rows[incomplete_project["id"]]["latest_job_ready_for_review"])
+        self.assertFalse(project_rows[missing_creative_project["id"]]["latest_job_ready_for_review"])
+        self.assertFalse(project_rows[blocker_project["id"]]["latest_job_ready_for_review"])
         self.assertNotIn(other_workspace_project["id"], project_rows)
 
     def test_project_list_and_job_read_support_workspace_scoped_review_details(self) -> None:
@@ -316,6 +404,162 @@ class ReviewApiTests(unittest.TestCase):
             headers={"Authorization": "Bearer test-token-b"},
         )
         self.assertEqual(hidden_job.status_code, 404)
+
+    def test_creative_director_marks_persist_and_complete_brand_film_coverage(self) -> None:
+        project = self.create_project("creative-director-project-01")
+        with SessionLocal() as session:
+            project_record = session.get(models.Project, project["id"])
+            self.assertIsNotNone(project_record)
+            project_record.video_type = "brand_film"
+            asset = Asset(
+                workspace_id="workspace-a",
+                project_id=project["id"],
+                idempotency_key="creative-director-asset-001",
+                category="main_video",
+                original_filename="brand-film.mp4",
+                storage_key=str(Path(test_root.name) / "brand-film.mp4"),
+                media_type="video/mp4",
+                size_bytes=1,
+                version=1,
+                validated=True,
+            )
+            session.add(asset)
+            session.flush()
+            criteria = []
+            for criterion_id, label, weight, rating, director_mark in (
+                ("emotion", "Emotion", 25, None, True),
+                ("story", "Story", 20, 3, False),
+                ("brand_fit", "Brand fit", 20, 3, False),
+                ("craft", "Craft", 20, None, True),
+                ("one_memorable_idea", "One memorable idea", 10, 3, False),
+                ("ending", "Ending", 5, 3, False),
+            ):
+                criteria.append(
+                    {
+                        "criterion_id": criterion_id,
+                        "label": label,
+                        "description": f"Description for {label}.",
+                        "weight": weight,
+                        "creative_director_marks": director_mark,
+                        "applicable": True,
+                        "not_applicable_reason": None,
+                        "rating": rating,
+                        "assessment_status": (
+                            "awaiting_creative_director" if director_mark else "scored"
+                        ),
+                        "assessed_by": None if director_mark else "ai",
+                        "evidence": [],
+                        "suggested_fix": None if director_mark else f"Improve {label}.",
+                        "question": "What should the viewer feel?" if criterion_id == "emotion" else None,
+                        "moments": (
+                            [{"start_seconds": 1.0, "end_seconds": 2.0, "observation": "Review this moment."}]
+                            if director_mark
+                            else []
+                        ),
+                        "assessment_error": None,
+                    }
+                )
+            job = ReviewJob(
+                workspace_id="workspace-a",
+                project_id=project["id"],
+                main_asset_id=asset.id,
+                idempotency_key="creative-director-job-001",
+                status="completed",
+                stage="completed",
+                progress=100,
+                check_results_json=[
+                    {
+                        "check_id": "creative_effectiveness",
+                        "status": "incomplete",
+                        "message": "Creative director marks are required.",
+                        "measured_values": {
+                            "video_type": "brand_film",
+                            "criteria": criteria,
+                            "stop_hold_flags": [],
+                            "assessment_issues": [],
+                            "coverage": {
+                                "scored_weight": 55,
+                                "applicable_weight": 100,
+                                "percent": 55,
+                            },
+                            "score": 75,
+                        },
+                        "error_code": "CREATIVE_ASSESSMENT_INCOMPLETE",
+                    }
+                ],
+            )
+            session.add(job)
+            session.commit()
+            job_id = job.id
+
+        response = self.client.patch(
+            f"/api/v1/jobs/{job_id}/creative-effectiveness",
+            headers=self.auth,
+            json={
+                "criteria": [
+                    {
+                        "criterion_id": "emotion",
+                        "rating": 4,
+                        "not_applicable": False,
+                        "suggested_fix": "Strengthen the build toward the emotional peak.",
+                    },
+                    {
+                        "criterion_id": "craft",
+                        "rating": None,
+                        "not_applicable": True,
+                        "reason": "Craft was outside the approved review scope.",
+                    },
+                ]
+            },
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["status"], "completed")
+        creative_check = next(
+            check
+            for check in response.json()["check_results_json"]
+            if check["check_id"] == "creative_effectiveness"
+        )
+        self.assertEqual(creative_check["status"], "complete")
+        self.assertEqual(creative_check["measured_values"]["coverage"]["percent"], 100)
+        self.assertEqual(creative_check["measured_values"]["coverage"]["applicable_weight"], 80)
+        self.assertEqual(creative_check["measured_values"]["score"], 82.8125)
+        craft = next(
+            item
+            for item in creative_check["measured_values"]["criteria"]
+            if item["criterion_id"] == "craft"
+        )
+        self.assertEqual(craft["assessment_status"], "not_applicable")
+        self.assertEqual(craft["not_applicable_reason"], "Craft was outside the approved review scope.")
+
+        invalid = self.client.patch(
+            f"/api/v1/jobs/{job_id}/creative-effectiveness",
+            headers=self.auth,
+            json={
+                "criteria": [
+                    {
+                        "criterion_id": "craft",
+                        "rating": None,
+                        "not_applicable": True,
+                        "reason": "   ",
+                    }
+                ]
+            },
+        )
+        self.assertEqual(invalid.status_code, 422)
+        hidden = self.client.patch(
+            f"/api/v1/jobs/{job_id}/creative-effectiveness",
+            headers={"Authorization": "Bearer test-token-b"},
+            json={
+                "criteria": [
+                    {
+                        "criterion_id": "emotion",
+                        "rating": 4,
+                        "suggested_fix": "Review the emotional sequence.",
+                    }
+                ]
+            },
+        )
+        self.assertEqual(hidden.status_code, 404)
 
     def test_upload_validation_signed_access_and_deletion(self) -> None:
         project = self.create_project()
@@ -409,6 +653,94 @@ class ReviewApiTests(unittest.TestCase):
 
         retained = self.client.delete(f"/api/v1/assets/{asset['id']}", headers=self.auth)
         self.assertEqual(retained.status_code, 409)
+
+    def test_visual_reference_and_approved_script_upload_limits(self) -> None:
+        project = self.create_project("visual-input-limits-project")
+        settings = SimpleNamespace(
+            max_video_bytes=10,
+            max_reference_bytes=10,
+            max_visual_reference_file_bytes=3,
+            max_approved_script_bytes=3,
+            private_storage_dir=str(Path(test_root.name) / "private"),
+        )
+        with patch("app.services.uploads.get_settings", return_value=settings):
+            reference = self.client.post(
+                f"/api/v1/projects/{project['id']}/assets",
+                headers={**self.auth, "Idempotency-Key": "oversized-reference-0001"},
+                data={"category": "character_reference_sheets"},
+                files={"upload": ("character.png", b"four", "image/png")},
+            )
+            script = self.client.post(
+                f"/api/v1/projects/{project['id']}/assets",
+                headers={**self.auth, "Idempotency-Key": "oversized-script-00001"},
+                data={"category": "approved_script"},
+                files={"upload": ("script.txt", b"four", "text/plain")},
+            )
+        self.assertEqual(reference.status_code, 413)
+        self.assertEqual(script.status_code, 413)
+
+    def test_revised_version_validation_and_review_job_stay_on_same_project(self) -> None:
+        project = self.create_project("revised-version-project-0001")
+        payload = b"\x00\x00\x00\x18ftypisom0000"
+        initial = self.client.post(
+            f"/api/v1/projects/{project['id']}/assets",
+            headers={**self.auth, "Idempotency-Key": "revised-initial-asset-0001"},
+            data={"category": "main_video"},
+            files={"upload": ("initial.mp4", payload, "video/mp4")},
+        )
+        self.assertEqual(initial.status_code, 201, initial.text)
+
+        revised = self.client.post(
+            f"/api/v1/projects/{project['id']}/versions",
+            headers={**self.auth, "Idempotency-Key": "revised-next-asset-00001"},
+            files={"upload": ("revised.mp4", payload, "video/mp4")},
+        )
+        self.assertEqual(revised.status_code, 201, revised.text)
+        revised_asset = revised.json()
+        self.assertEqual(revised_asset["project_id"], project["id"])
+        self.assertEqual(revised_asset["version"], 2)
+
+        with patch(
+            "app.api.routes.assets.probe_video",
+            return_value={
+                "duration_seconds": 10.0,
+                "width": 1080,
+                "height": 1920,
+                "aspect_ratio": 9 / 16,
+                "frame_rate": 30.0,
+                "video_codec": "h264",
+                "audio_codec": "aac",
+                "has_audio": True,
+            },
+        ):
+            validation = self.client.post(
+                f"/api/v1/assets/{revised_asset['id']}/validate-video",
+                headers=self.auth,
+            )
+        self.assertEqual(validation.status_code, 200, validation.text)
+        self.assertTrue(validation.json()["valid"])
+
+        with patch("app.api.routes.jobs.enqueue_review", return_value="revised-test-task"):
+            job = self.client.post(
+                f"/api/v1/projects/{project['id']}/jobs",
+                headers={**self.auth, "Idempotency-Key": "revised-version-job-0001"},
+                json={"main_asset_id": revised_asset["id"]},
+            )
+        self.assertEqual(job.status_code, 202, job.text)
+        self.assertEqual(job.json()["project_id"], project["id"])
+        self.assertEqual(job.json()["main_asset_id"], revised_asset["id"])
+        self.assertEqual(job.json()["status"], "queued")
+
+        history = self.client.get(
+            f"/api/v1/projects/{project['id']}/versions",
+            headers=self.auth,
+        )
+        self.assertEqual(history.status_code, 200, history.text)
+        self.assertEqual(
+            [version["asset"]["version"] for version in history.json()["versions"]],
+            [1, 2],
+        )
+        self.assertEqual(history.json()["versions"][1]["job"]["id"], job.json()["id"])
 
     def test_request_validation_does_not_echo_submitted_values(self) -> None:
         response = self.client.post(
@@ -539,18 +871,45 @@ class ReviewApiTests(unittest.TestCase):
         self.assertEqual(project_summary["latest_job_id"], str(job_id))
         self.assertTrue(project_summary["latest_job_has_must_fix"])
 
+        missing_reason = self.client.patch(
+            f"/api/v1/findings/{finding_read['id']}/decision",
+            headers=self.auth,
+            json={"decision": "rejected"},
+        )
+        self.assertEqual(missing_reason.status_code, 422)
+        blank_reason = self.client.patch(
+            f"/api/v1/findings/{finding_read['id']}/decision",
+            headers=self.auth,
+            json={"decision": "intentional", "comment": "   "},
+        )
+        self.assertEqual(blank_reason.status_code, 422)
+        dismissed_without_reason = self.client.patch(
+            f"/api/v1/findings/{finding_read['id']}/decision",
+            headers=self.auth,
+            json={"decision": "dismissed"},
+        )
+        self.assertEqual(dismissed_without_reason.status_code, 422)
+
         for decision in ("accepted", "rejected", "intentional", "open"):
+            payload = {"decision": decision}
+            if decision in {"rejected", "intentional"}:
+                payload["comment"] = f"Reason for {decision}."
             update = self.client.patch(
                 f"/api/v1/findings/{finding_read['id']}/decision",
                 headers=self.auth,
-                json={"decision": decision},
+                json=payload,
             )
             self.assertEqual(update.status_code, 200, update.text)
+            self.assertEqual(
+                update.json()["comment"],
+                payload.get("comment"),
+            )
             current = self.client.get(
                 f"/api/v1/jobs/{job_id}/findings",
                 headers=self.auth,
             ).json()["findings"][0]
             self.assertEqual(current["review_status"], decision)
+            self.assertEqual(current["review_comment"], payload.get("comment"))
 
     def test_label_rights_checklist_is_saved_and_workspace_scoped(self) -> None:
         project = self.create_project("rights-checklist-project-0001")
@@ -796,11 +1155,46 @@ class GeminiAdapterTests(unittest.IsolatedAsyncioTestCase):
                 raise self.response
             return self.response
 
+    class FilesClient:
+        def __init__(self, post_responses, get_responses=None, delete_response=None) -> None:
+            self.post_responses = list(post_responses)
+            self.get_responses = list(get_responses or [])
+            self.delete_response = delete_response or GeminiAdapterTests.Response(204)
+            self.calls = []
+            self.uploaded_bytes = bytearray()
+
+        async def __aenter__(self) -> "GeminiAdapterTests.FilesClient":
+            return self
+
+        async def __aexit__(self, exception_type, exception, traceback) -> None:
+            del exception_type, exception, traceback
+            return None
+
+        async def post(self, url, **kwargs):
+            self.calls.append(("POST", url, kwargs))
+            content = kwargs.get("content")
+            if content is not None:
+                async for chunk in content:
+                    self.uploaded_bytes.extend(chunk)
+            return self.post_responses.pop(0)
+
+        async def get(self, url, **kwargs):
+            self.calls.append(("GET", url, kwargs))
+            return self.get_responses.pop(0)
+
+        async def delete(self, url, **kwargs):
+            self.calls.append(("DELETE", url, kwargs))
+            return self.delete_response
+
     def settings(self) -> SimpleNamespace:
         return SimpleNamespace(
             gemini_api_key="test-key-never-sent",
             gemini_model="gemini-test",
             gemini_timeout_seconds=0.1,
+            gemini_file_upload_timeout_seconds=1,
+            gemini_file_processing_timeout_seconds=1,
+            gemini_creative_timeout_seconds=1,
+            max_video_bytes=1000,
         )
 
     @patch("app.services.ai.gemini.get_settings")
@@ -871,6 +1265,132 @@ class GeminiAdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(parts[2]["inline_data"]["data"], "ZnJhbWUtYnl0ZXM=")
         self.assertEqual(request["generationConfig"]["responseMimeType"], "application/json")
         self.assertIn("evidence", request["generationConfig"]["responseSchema"]["properties"]["findings"]["items"]["properties"])
+
+    @patch("app.services.ai.gemini.get_settings")
+    @patch("app.services.ai.gemini.httpx.AsyncClient")
+    async def test_labelled_reference_files_are_sent_with_video_frames(self, client_factory, settings_factory) -> None:
+        settings_factory.return_value = self.settings()
+        client = self.Client(
+            self.Response(
+                200,
+                {"candidates": [{"content": {"parts": [{"text": '{"findings":[]}'}]}}]},
+            )
+        )
+        client_factory.return_value = client
+        image = ProviderImage(2.5, "image/jpeg", b"frame-bytes")
+        image_reference = ProviderReference(
+            "Product reference: pack.png (asset 12345678)",
+            "image/png",
+            data=b"reference-bytes",
+        )
+        script_reference = ProviderReference(
+            "Approved script: approved.txt (asset abcdef12)",
+            "text/plain",
+            text="Show the product clearly.",
+        )
+
+        batch = await GeminiProvider().generate_findings(
+            "focused review prompt",
+            [image],
+            [image_reference, script_reference],
+        )
+
+        parts = client.calls[0][1]["json"]["contents"][0]["parts"]
+        self.assertEqual(batch.findings, [])
+        self.assertIn(image_reference.label, parts[1]["text"])
+        self.assertEqual(parts[2]["inline_data"]["mime_type"], "image/png")
+        self.assertEqual(parts[2]["inline_data"]["data"], "cmVmZXJlbmNlLWJ5dGVz")
+        self.assertIn(script_reference.label, parts[3]["text"])
+        self.assertIn("Show the product clearly.", parts[4]["text"])
+        self.assertEqual(parts[6]["inline_data"]["mime_type"], "image/jpeg")
+
+    @patch("app.services.ai.gemini.get_settings")
+    @patch("app.services.ai.gemini.httpx.AsyncClient")
+    @patch("app.services.ai.gemini.asyncio.sleep", new_callable=AsyncMock)
+    async def test_creative_assessment_uploads_full_video_and_uses_files_api(
+        self,
+        sleep,
+        client_factory,
+        settings_factory,
+    ) -> None:
+        settings_factory.return_value = self.settings()
+        client = self.FilesClient(
+            [
+                self.Response(200, headers={"x-goog-upload-url": "https://generativelanguage.googleapis.com/upload/test"}),
+                self.Response(
+                    200,
+                    {
+                        "file": {
+                            "name": "files/test-video",
+                            "uri": "https://generativelanguage.googleapis.com/v1beta/files/test-video",
+                            "state": "PROCESSING",
+                        }
+                    },
+                ),
+                self.Response(
+                    200,
+                    {
+                        "candidates": [
+                            {
+                                "content": {
+                                    "parts": [
+                                        {
+                                            "text": (
+                                                '{"criteria":[{"criterion_id":"hook","rating":3,'
+                                                '"applicable":true,"evidence":[],"moments":[]}],'
+                                                '"stop_hold_flags":[]}'
+                                            )
+                                        }
+                                    ]
+                                }
+                            }
+                        ]
+                    },
+                ),
+            ],
+            get_responses=[
+                self.Response(
+                    200,
+                    {
+                        "name": "files/test-video",
+                        "uri": "https://generativelanguage.googleapis.com/v1beta/files/test-video",
+                        "state": "ACTIVE",
+                    },
+                )
+            ],
+        )
+        client_factory.return_value = client
+        with tempfile.TemporaryDirectory(prefix="articog-gemini-video-") as directory:
+            video_path = Path(directory) / "creative.mp4"
+            video_path.write_bytes(b"whole-video-with-audio")
+            batch = await GeminiProvider().generate_creative_assessment(
+                "full video prompt",
+                video_path,
+            )
+
+        self.assertIsInstance(batch, CreativeAssessmentBatch)
+        self.assertEqual(batch.criteria[0]["criterion_id"], "hook")
+        self.assertEqual(bytes(client.uploaded_bytes), b"whole-video-with-audio")
+        self.assertEqual([call[0] for call in client.calls], ["POST", "POST", "GET", "POST", "DELETE"])
+        generation_request = client.calls[3][2]["json"]
+        parts = generation_request["contents"][0]["parts"]
+        self.assertEqual(parts[0]["text"], "full video prompt")
+        self.assertEqual(
+            parts[1]["file_data"],
+            {
+                "mime_type": "video/mp4",
+                "file_uri": "https://generativelanguage.googleapis.com/v1beta/files/test-video",
+            },
+        )
+        self.assertNotIn("inline_data", parts[1])
+        self.assertEqual(
+            generation_request["generationConfig"]["responseMimeType"],
+            "application/json",
+        )
+        self.assertEqual(client.calls[0][2]["headers"]["X-Goog-Upload-Command"], "start")
+        self.assertEqual(client.calls[1][2]["headers"]["X-Goog-Upload-Command"], "upload, finalize")
+        self.assertEqual(client.calls[-1][1], "https://generativelanguage.googleapis.com/v1beta/files/test-video")
+        sleep.assert_awaited_once()
 
 
 if __name__ == "__main__":

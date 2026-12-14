@@ -4,8 +4,14 @@ from fastapi import APIRouter, Header, HTTPException, Response, status
 from sqlalchemy import select
 
 from app.api.deps import SessionDep, WorkspaceDep
-from app.db.models import Asset, ReviewJob
-from app.schemas.reviews import JobStatus, ReviewJobCreate, ReviewJobRead
+from app.db.models import Asset, Project, ReviewJob
+from app.schemas.reviews import (
+    CreativeDirectorAssessmentUpdate,
+    JobStatus,
+    ReviewJobCreate,
+    ReviewJobRead,
+)
+from app.services.ai.creative_effectiveness import apply_creative_director_marks
 from app.services.jobs.queue import QueueUnavailable, cancel_review, enqueue_review
 from app.services.projects import get_project
 
@@ -114,6 +120,66 @@ def get_review_job(job_id: UUID, workspace: WorkspaceDep, session: SessionDep) -
     )
     if job is None:
         raise HTTPException(status_code=404, detail={"code": "JOB_NOT_FOUND"})
+    return job
+
+
+@router.patch("/jobs/{job_id}/creative-effectiveness", response_model=ReviewJobRead)
+def update_creative_effectiveness(
+    job_id: UUID,
+    payload: CreativeDirectorAssessmentUpdate,
+    workspace: WorkspaceDep,
+    session: SessionDep,
+) -> ReviewJob:
+    job = session.scalar(
+        select(ReviewJob).where(
+            ReviewJob.id == str(job_id),
+            ReviewJob.workspace_id == workspace.workspace_id,
+        )
+    )
+    if job is None:
+        raise HTTPException(status_code=404, detail={"code": "JOB_NOT_FOUND"})
+    project = session.scalar(
+        select(Project).where(
+            Project.id == job.project_id,
+            Project.workspace_id == workspace.workspace_id,
+        )
+    )
+    if project is None:
+        raise HTTPException(status_code=404, detail={"code": "PROJECT_NOT_FOUND"})
+    if project.video_type != "brand_film":
+        raise HTTPException(status_code=409, detail={"code": "CREATIVE_DIRECTOR_MARKS_NOT_APPLICABLE"})
+    if job.status != JobStatus.COMPLETED.value:
+        raise HTTPException(status_code=409, detail={"code": "CREATIVE_EFFECTIVENESS_NOT_READY"})
+
+    check_results = job.check_results_json
+    creative_check = next(
+        (
+            check
+            for check in check_results
+            if isinstance(check, dict) and check.get("check_id") == "creative_effectiveness"
+        ),
+        None,
+    )
+    if creative_check is None or not isinstance(creative_check.get("measured_values"), dict):
+        raise HTTPException(status_code=409, detail={"code": "CREATIVE_EFFECTIVENESS_UNAVAILABLE"})
+    try:
+        outcome = apply_creative_director_marks(
+            creative_check["measured_values"],
+            [criterion.model_dump() for criterion in payload.criteria],
+        )
+    except ValueError as error:
+        raise HTTPException(
+            status_code=409,
+            detail={"code": "CREATIVE_ASSESSMENT_INVALID", "message": str(error)},
+        ) from error
+
+    replacement = outcome.as_check_result()
+    job.check_results_json = [
+        replacement if check is creative_check else check
+        for check in check_results
+    ]
+    session.commit()
+    session.refresh(job)
     return job
 
 

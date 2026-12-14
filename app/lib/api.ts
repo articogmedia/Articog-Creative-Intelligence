@@ -100,6 +100,14 @@ export type TechnicalCheckResponse = {
   error_code: string | null;
 };
 
+export type CreativeDirectorCriterionMark = {
+  criterion_id: "emotion" | "craft";
+  rating: number | null;
+  not_applicable: boolean;
+  reason?: string | null;
+  suggested_fix?: string | null;
+};
+
 export type SubmissionProgress = {
   filename: string;
   percent: number;
@@ -242,12 +250,25 @@ function uploadAsset(
   });
 }
 
-async function validateVideo(assetId: string): Promise<void> {
+export async function validateVideoAsset(assetId: string): Promise<void> {
   const response = await fetch(`${API_PREFIX}/assets/${assetId}/validate-video`, {
     method: "POST",
     cache: "no-store",
   });
   await parseResponse<unknown>(response);
+}
+
+export function startReviewJob(
+  projectId: string,
+  assetId: string,
+  idempotencyKey: string,
+): Promise<ReviewJobResponse> {
+  return requestJson(
+    `/projects/${projectId}/jobs`,
+    "POST",
+    { main_asset_id: assetId },
+    idempotencyKey,
+  );
 }
 
 export async function submitReview(
@@ -314,17 +335,12 @@ export async function submitReview(
       });
       if (category === "Main video") {
         mainAsset = asset;
-        await validateVideo(asset.id);
+        await validateVideoAsset(asset.id);
       }
     }
     if (!mainAsset) throw new ReviewApiError("A main video is required.", 400, "MAIN_VIDEO_REQUIRED");
 
-    const job = await requestJson<ReviewJobResponse>(
-      `/projects/${project.id}/jobs`,
-      "POST",
-      { main_asset_id: mainAsset.id },
-      keys.job,
-    );
+    const job = await startReviewJob(project.id, mainAsset.id, keys.job);
     if (job.status === "failed") {
       throw new ReviewApiError("The review job was not queued.", 503, job.error_code ?? "JOB_FAILED", job.id);
     }
@@ -391,11 +407,19 @@ export function retryReviewJob(jobId: string): Promise<ReviewJobResponse> {
   return requestJson(`/jobs/${jobId}/retry`, "POST", {});
 }
 
+export function saveCreativeDirectorAssessment(
+  jobId: string,
+  criteria: CreativeDirectorCriterionMark[],
+): Promise<ReviewJobResponse> {
+  return requestJson(`/jobs/${jobId}/creative-effectiveness`, "PATCH", { criteria });
+}
+
 export type FindingResponse = {
   id: string;
   job_id: string;
   comparison_key: string;
   review_status: "open" | "accepted" | "rejected" | "intentional";
+  review_comment: string | null;
   code: string;
   category: "technical" | "visual";
   severity: "must_fix" | "should_fix" | "can_accept";

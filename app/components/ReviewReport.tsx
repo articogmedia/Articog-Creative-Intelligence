@@ -7,7 +7,12 @@ import {
   getLabelRightsChecklist,
   getProjectVersionHistory,
   getSignedAssetUrl,
+  saveCreativeDirectorAssessment,
+  startReviewJob,
+  type CreativeDirectorCriterionMark,
   updateFindingDecision,
+  uploadRevisedVersion,
+  validateVideoAsset,
   saveLabelRightsChecklist,
   type AIGeneratedComponent,
   type AIGeneratedContentStatus,
@@ -18,12 +23,205 @@ import {
   type RightsCheckStatus,
   type VersionSummaryResponse,
 } from "../lib/api";
-import { REVIEW_RUBRICS } from "../reviews/rubrics";
+import {
+  CREATIVE_DIRECTOR_RATING_OPTIONS,
+  REVIEW_RUBRICS,
+} from "../reviews/rubrics";
 
 type VideoType = "meta_ad" | "brand_film";
 type ReviewFindingStatus = FindingResponse["review_status"];
 type CheckDisplayState = "Checked" | "Failed" | "Incomplete" | "In progress" | "Not checked";
 type AnalysisGroup = "technical" | "visual" | "creative";
+type CreativeAssessmentStatus =
+  | "scored"
+  | "not_applicable"
+  | "awaiting_creative_director"
+  | "unassessed";
+type CreativeMoment = {
+  start_seconds: number;
+  end_seconds: number;
+  observation: string;
+};
+type CreativeCriterionAssessment = {
+  criterion_id: string;
+  label: string;
+  description: string;
+  weight: number;
+  creative_director_marks: boolean;
+  applicable: boolean;
+  not_applicable_reason: string | null;
+  rating: number | null;
+  assessment_status: CreativeAssessmentStatus;
+  assessed_by: string | null;
+  evidence: CreativeMoment[];
+  suggested_fix: string | null;
+  question: string | null;
+  moments: CreativeMoment[];
+  assessment_error: string | null;
+};
+type CreativeStopHoldFlag = {
+  flag_id: string;
+  label: string;
+  issue: string;
+  evidence: CreativeMoment[];
+};
+type CreativeEffectivenessAssessment = {
+  score: number | null;
+  coverage: {
+    scored_weight: number;
+    applicable_weight: number;
+    percent: number;
+  };
+  criteria: CreativeCriterionAssessment[];
+  stop_hold_flags: CreativeStopHoldFlag[];
+  assessment_issues: string[];
+};
+type CreativeDirectorDraft = {
+  rating: string;
+  notApplicable: boolean;
+  reason: string;
+  suggestedFix: string;
+};
+
+const CREATIVE_DIRECTOR_CRITERION_IDS = ["emotion", "craft"] as const;
+const EMPTY_CREATIVE_DIRECTOR_DRAFTS: Record<"emotion" | "craft", CreativeDirectorDraft> = {
+  emotion: { rating: "", notApplicable: false, reason: "", suggestedFix: "" },
+  craft: { rating: "", notApplicable: false, reason: "", suggestedFix: "" },
+};
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function parseCreativeMoments(value: unknown): CreativeMoment[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item) => {
+    if (
+      !isRecord(item) ||
+      typeof item.start_seconds !== "number" ||
+      typeof item.end_seconds !== "number" ||
+      typeof item.observation !== "string"
+    ) {
+      return [];
+    }
+    return [{
+      start_seconds: item.start_seconds,
+      end_seconds: item.end_seconds,
+      observation: item.observation,
+    }];
+  });
+}
+
+function parseCreativeAssessment(value: unknown): CreativeEffectivenessAssessment | null {
+  if (!isRecord(value) || !Array.isArray(value.criteria) || !isRecord(value.coverage)) return null;
+  const score = value.score;
+  const scoredWeight = value.coverage.scored_weight;
+  const applicableWeight = value.coverage.applicable_weight;
+  const coveragePercent = value.coverage.percent;
+  if (
+    (score !== null && typeof score !== "number") ||
+    typeof scoredWeight !== "number" ||
+    typeof applicableWeight !== "number" ||
+    typeof coveragePercent !== "number"
+  ) {
+    return null;
+  }
+
+  const criteria: CreativeCriterionAssessment[] = [];
+  for (const item of value.criteria) {
+    const assessmentStatus = isRecord(item) ? item.assessment_status : null;
+    if (
+      !isRecord(item) ||
+      typeof item.criterion_id !== "string" ||
+      typeof item.label !== "string" ||
+      typeof item.description !== "string" ||
+      typeof item.weight !== "number" ||
+      typeof item.creative_director_marks !== "boolean" ||
+      typeof item.applicable !== "boolean" ||
+      (assessmentStatus !== "scored" &&
+        assessmentStatus !== "not_applicable" &&
+        assessmentStatus !== "awaiting_creative_director" &&
+        assessmentStatus !== "unassessed")
+    ) {
+      continue;
+    }
+    const rating = item.rating;
+    if (rating !== null && typeof rating !== "number") continue;
+    criteria.push({
+      criterion_id: item.criterion_id,
+      label: item.label,
+      description: item.description,
+      weight: item.weight,
+      creative_director_marks: item.creative_director_marks,
+      applicable: item.applicable,
+      not_applicable_reason:
+        typeof item.not_applicable_reason === "string" ? item.not_applicable_reason : null,
+      rating,
+      assessment_status: assessmentStatus,
+      assessed_by: typeof item.assessed_by === "string" ? item.assessed_by : null,
+      evidence: parseCreativeMoments(item.evidence),
+      suggested_fix: typeof item.suggested_fix === "string" ? item.suggested_fix : null,
+      question: typeof item.question === "string" ? item.question : null,
+      moments: parseCreativeMoments(item.moments),
+      assessment_error: typeof item.assessment_error === "string" ? item.assessment_error : null,
+    });
+  }
+
+  const stopHoldFlags: CreativeStopHoldFlag[] = Array.isArray(value.stop_hold_flags)
+    ? value.stop_hold_flags.flatMap((item) => {
+        if (
+          !isRecord(item) ||
+          typeof item.flag_id !== "string" ||
+          typeof item.label !== "string" ||
+          typeof item.issue !== "string"
+        ) {
+          return [];
+        }
+        return [{
+          flag_id: item.flag_id,
+          label: item.label,
+          issue: item.issue,
+          evidence: parseCreativeMoments(item.evidence),
+        }];
+      })
+    : [];
+  const assessmentIssues = Array.isArray(value.assessment_issues)
+    ? value.assessment_issues.filter((issue): issue is string => typeof issue === "string")
+    : [];
+
+  return {
+    score,
+    coverage: {
+      scored_weight: scoredWeight,
+      applicable_weight: applicableWeight,
+      percent: coveragePercent,
+    },
+    criteria,
+    stop_hold_flags: stopHoldFlags,
+    assessment_issues: assessmentIssues,
+  };
+}
+
+function parseCreativeDirectorDrafts(snapshot: string): Record<"emotion" | "craft", CreativeDirectorDraft> {
+  const parsed: unknown = JSON.parse(snapshot);
+  const drafts = { ...EMPTY_CREATIVE_DIRECTOR_DRAFTS };
+  if (!Array.isArray(parsed)) return drafts;
+  for (const item of parsed) {
+    if (
+      !isRecord(item) ||
+      (item.criterion_id !== "emotion" && item.criterion_id !== "craft")
+    ) {
+      continue;
+    }
+    drafts[item.criterion_id] = {
+      rating: typeof item.rating === "number" ? String(item.rating) : "",
+      notApplicable: item.applicable === false,
+      reason: typeof item.reason === "string" ? item.reason : "",
+      suggestedFix: typeof item.suggested_fix === "string" ? item.suggested_fix : "",
+    };
+  }
+  return drafts;
+}
 
 const REQUIRED_CHECKS = ["metadata", "black_frames", "frozen_frames", "silence", "loudness"];
 const SEVERITIES: FindingResponse["severity"][] = ["must_fix", "should_fix", "can_accept"];
@@ -153,6 +351,8 @@ export default function ReviewReport({
   onSeek,
   onFindingSelected,
   onFindingDecisionSaved,
+  onReviewJobStarted,
+  onCreativeAssessmentUpdated,
   onRetryFindings,
 }: {
   projectId: string;
@@ -165,7 +365,13 @@ export default function ReviewReport({
   videoDuration: number | null;
   onSeek: (seconds: number) => void;
   onFindingSelected: (findingId: string) => void;
-  onFindingDecisionSaved: (findingId: string, status: ReviewFindingStatus) => void;
+  onFindingDecisionSaved: (
+    findingId: string,
+    status: ReviewFindingStatus,
+    comment: string | null,
+  ) => void;
+  onReviewJobStarted: (job: ReviewJobResponse) => void;
+  onCreativeAssessmentUpdated: (job: ReviewJobResponse) => void;
   onRetryFindings: () => void;
 }) {
   const [project, setProject] = useState<ProjectResponse | null>(null);
@@ -181,15 +387,28 @@ export default function ReviewReport({
   const [versionsState, setVersionsState] = useState<"loading" | "loaded" | "error">("loading");
   const [versionsError, setVersionsError] = useState("");
   const [loadAttempt, setLoadAttempt] = useState(0);
+  const [versionsRefresh, setVersionsRefresh] = useState(0);
   const [decisionSaving, setDecisionSaving] = useState<string | null>(null);
   const [decisionError, setDecisionError] = useState("");
   const [decisionStatuses, setDecisionStatuses] = useState<Record<string, ReviewFindingStatus>>({});
+  const [decisionDraftStatuses, setDecisionDraftStatuses] = useState<Record<string, ReviewFindingStatus>>({});
+  const [decisionComments, setDecisionComments] = useState<Record<string, string>>({});
   const [decisionSaved, setDecisionSaved] = useState<Record<string, boolean>>({});
+  const [versionUploadState, setVersionUploadState] = useState<
+    "idle" | "uploading" | "validating" | "starting" | "queued"
+  >("idle");
+  const [versionUploadProgress, setVersionUploadProgress] = useState(0);
+  const [versionUploadFilename, setVersionUploadFilename] = useState("");
+  const [versionUploadError, setVersionUploadError] = useState("");
   const [severityFilters, setSeverityFilters] = useState<FindingResponse["severity"][]>(SEVERITIES);
   const [statusFilters, setStatusFilters] = useState<ReviewFindingStatus[]>(REVIEW_STATUSES);
   const [comparisonSelection, setComparisonSelection] = useState({ beforeId: "", afterId: "" });
   const [versionVideoUrls, setVersionVideoUrls] = useState<Record<string, string>>({});
   const [versionVideoErrors, setVersionVideoErrors] = useState<Record<string, string>>({});
+  const [creativeDirectorDrafts, setCreativeDirectorDrafts] = useState(EMPTY_CREATIVE_DIRECTOR_DRAFTS);
+  const [creativeSaving, setCreativeSaving] = useState(false);
+  const [creativeSaveError, setCreativeSaveError] = useState("");
+  const [creativeSaveMessage, setCreativeSaveMessage] = useState("");
 
   useEffect(() => {
     let active = true;
@@ -201,10 +420,6 @@ export default function ReviewReport({
     setRightsError("");
     setRightsDirty(false);
     setRightsSaveMessage("");
-    setVersions([]);
-    setVersionsState("loading");
-    setVersionsError("");
-
     getProject(projectId)
       .then((response) => {
         if (!active) return;
@@ -229,6 +444,17 @@ export default function ReviewReport({
         setRightsError(displayError(error, "Could not load label and rights checks. Try again."));
       });
 
+    return () => {
+      active = false;
+    };
+  }, [loadAttempt, projectId]);
+
+  useEffect(() => {
+    let active = true;
+    setVersions([]);
+    setVersionsState("loading");
+    setVersionsError("");
+
     getProjectVersionHistory(projectId)
       .then((response) => {
         if (!active) return;
@@ -249,7 +475,7 @@ export default function ReviewReport({
     return () => {
       active = false;
     };
-  }, [loadAttempt, projectId]);
+  }, [projectId, versionsRefresh]);
 
   useEffect(() => {
     let active = true;
@@ -292,7 +518,31 @@ export default function ReviewReport({
     setDecisionStatuses(
       Object.fromEntries(findings.map((finding) => [finding.id, finding.review_status])),
     );
+    setDecisionDraftStatuses(
+      Object.fromEntries(findings.map((finding) => [finding.id, finding.review_status])),
+    );
+    setDecisionComments(
+      Object.fromEntries(findings.map((finding) => [finding.id, finding.review_comment ?? ""])),
+    );
   }, [findings]);
+
+  const creativeCheck = getCheck(job, "creative_effectiveness");
+  const creativeAssessment = parseCreativeAssessment(creativeCheck?.measured_values);
+  const creativeDirectorMarkSnapshot = JSON.stringify(
+    creativeAssessment?.criteria
+      .filter((criterion) => criterion.creative_director_marks)
+      .map((criterion) => ({
+        criterion_id: criterion.criterion_id,
+        rating: criterion.rating,
+        applicable: criterion.applicable,
+        reason: criterion.not_applicable_reason,
+        suggested_fix: criterion.suggested_fix,
+      })) ?? [],
+  );
+  useEffect(() => {
+    setCreativeDirectorDrafts(parseCreativeDirectorDrafts(creativeDirectorMarkSnapshot));
+    setCreativeSaveError("");
+  }, [job?.id, creativeDirectorMarkSnapshot]);
 
   const sortedFindings = useMemo(
     () =>
@@ -303,13 +553,19 @@ export default function ReviewReport({
     [findings],
   );
   const counts = {
-    must_fix: findings.filter((finding) => finding.severity === "must_fix").length,
+    must_fix: findings.filter(
+      (finding) =>
+        finding.severity === "must_fix" &&
+        !["rejected", "intentional"].includes(
+          decisionStatuses[finding.id] ?? finding.review_status,
+        ),
+    ).length,
     should_fix: findings.filter((finding) => finding.severity === "should_fix").length,
     can_accept: findings.filter((finding) => finding.severity === "can_accept").length,
   };
   const technicalState = getAnalysisState(job, REQUIRED_CHECKS);
   const visualState = getAnalysisState(job, ["visual_review"]);
-  const creativeState: CheckDisplayState = "Not checked";
+  const creativeState = getAnalysisState(job, ["creative_effectiveness"]);
   const technicalChecksComplete = allRequiredChecksComplete(job);
   const visualCheck = job ? getCheck(job, "visual_review") : null;
   const rightsComplete =
@@ -319,26 +575,61 @@ export default function ReviewReport({
   const rightsValid =
     rights.ai_generated_content !== "present" || rights.ai_generated_components.length > 0;
   const hasMustFix = counts.must_fix > 0;
+  const hasCreativeStopHold = Boolean(creativeAssessment?.stop_hold_flags.length);
+  const creativeReady =
+    creativeCheck?.status === "complete" &&
+    creativeAssessment?.coverage.percent === 100 &&
+    !hasCreativeStopHold;
+  const reviewGatesReady =
+    technicalChecksComplete &&
+    visualCheck?.status === "complete" &&
+    creativeReady &&
+    rightsComplete &&
+    !hasMustFix;
+  const creativeScoreStatus = hasCreativeStopHold
+    ? "Stop / hold"
+    : hasMustFix
+      ? "Fix first"
+      : creativeCheck?.status !== "complete" || !creativeAssessment
+        ? "Incomplete coverage"
+        : creativeAssessment.score === null
+          ? "No score"
+          : creativeAssessment.score >= 85
+            ? reviewGatesReady
+              ? "Ready candidate"
+              : "85+ · other checks incomplete"
+            : creativeAssessment.score >= 70
+              ? "Targeted revision"
+              : "Deeper review";
   const reviewState = job?.status === "failed" || job?.status === "cancelled"
     ? "Stop / hold"
     : hasMustFix
       ? "Fix first"
-      : technicalChecksComplete && visualCheck?.status === "complete" && rightsComplete
+      : hasCreativeStopHold
+        ? "Stop / hold"
+        : technicalChecksComplete &&
+            visualCheck?.status === "complete" &&
+            creativeReady &&
+            rightsComplete
         ? "Human review required"
         : "Review incomplete";
-  const verdictExplanation = hasMustFix
-    ? "Review the must-fix findings. Human approval remains required."
-    : job?.status === "failed"
+  const verdictExplanation = job?.status === "failed"
       ? "Checks failed. Resolve the error and run them again."
       : job?.status === "cancelled"
         ? "Checks were cancelled and have not completed."
-        : !technicalChecksComplete
-          ? "One or more technical checks are incomplete."
-          : visualCheck?.status !== "complete"
-            ? visualCheck?.message || "Visual review is incomplete; creative effectiveness has not been assessed."
-            : !rightsComplete
-              ? "Confirm the label and rights checklist before a human reviewer decides."
-              : "All available checks are recorded. A human reviewer must make the final decision.";
+        : hasMustFix
+          ? "Must-fix findings block a ready candidate, regardless of the creative score."
+          : hasCreativeStopHold
+            ? "A Meta Ad stop/hold condition was identified. Resolve it before human review."
+            : !technicalChecksComplete
+              ? "One or more technical checks are incomplete."
+              : visualCheck?.status !== "complete"
+                ? visualCheck?.message || "Visual review is incomplete."
+                : !creativeReady
+                  ? creativeCheck?.message || "Creative effectiveness is incomplete; unassessed criteria block a ready candidate."
+                  : !rightsComplete
+                    ? "Confirm the label and rights checklist before a human reviewer decides."
+                    : "All available checks are recorded. A human reviewer must make the final decision.";
   const filteredFindings = sortedFindings.filter(
     (finding) =>
       severityFilters.includes(finding.severity) &&
@@ -382,6 +673,62 @@ export default function ReviewReport({
     setRightsSaveMessage("");
   }
 
+  function updateCreativeDirectorDraft(
+    criterionId: "emotion" | "craft",
+    update: Partial<CreativeDirectorDraft>,
+  ) {
+    setCreativeDirectorDrafts((current) => ({
+      ...current,
+      [criterionId]: { ...current[criterionId], ...update },
+    }));
+    setCreativeSaveError("");
+    setCreativeSaveMessage("");
+  }
+
+  async function saveCreativeDirectorMarks() {
+    if (!job) return;
+    const invalidReason = CREATIVE_DIRECTOR_CRITERION_IDS.some((criterionId) => {
+      const mark = creativeDirectorDrafts[criterionId];
+      return mark.notApplicable && !mark.reason.trim();
+    });
+    if (invalidReason) {
+      setCreativeSaveError("Add a reason for each criterion marked not applicable.");
+      return;
+    }
+
+    const marks: CreativeDirectorCriterionMark[] = CREATIVE_DIRECTOR_CRITERION_IDS.map(
+      (criterionId) => {
+        const draft = creativeDirectorDrafts[criterionId];
+        if (draft.notApplicable) {
+          return {
+            criterion_id: criterionId,
+            rating: null,
+            not_applicable: true,
+            reason: draft.reason.trim(),
+          };
+        }
+        return {
+          criterion_id: criterionId,
+          rating: draft.rating === "" ? null : Number(draft.rating),
+          not_applicable: false,
+          suggested_fix: draft.rating === "" ? null : draft.suggestedFix.trim(),
+        };
+      },
+    );
+    setCreativeSaving(true);
+    setCreativeSaveError("");
+    setCreativeSaveMessage("");
+    try {
+      const updatedJob = await saveCreativeDirectorAssessment(job.id, marks);
+      onCreativeAssessmentUpdated(updatedJob);
+      setCreativeSaveMessage("Creative director marks saved. Human review remains required.");
+    } catch (error) {
+      setCreativeSaveError(displayError(error, "Could not save creative director marks. Try again."));
+    } finally {
+      setCreativeSaving(false);
+    }
+  }
+
   function setAIGeneratedStatus(status: AIGeneratedContentStatus) {
     setRights((current) => ({
       ...current,
@@ -416,18 +763,63 @@ export default function ReviewReport({
     }
   }
 
-  async function saveFindingDecision(findingId: string, status: ReviewFindingStatus) {
+  async function saveFindingDecision(
+    findingId: string,
+    status: ReviewFindingStatus,
+    comment?: string,
+  ) {
     setDecisionSaving(findingId);
     setDecisionError("");
     try {
-      await updateFindingDecision(findingId, status);
+      const saved = await updateFindingDecision(findingId, status, comment);
       setDecisionStatuses((current) => ({ ...current, [findingId]: status }));
+      setDecisionDraftStatuses((current) => ({ ...current, [findingId]: status }));
+      setDecisionComments((current) => ({ ...current, [findingId]: saved.comment ?? "" }));
       setDecisionSaved((current) => ({ ...current, [findingId]: true }));
-      onFindingDecisionSaved(findingId, status);
+      onFindingDecisionSaved(findingId, status, saved.comment);
     } catch (error) {
       setDecisionError(displayError(error, "Could not save this finding status. Try again."));
     } finally {
       setDecisionSaving(null);
+    }
+  }
+
+  async function uploadNewVersion(file: File) {
+    const extension = file.name.slice(file.name.lastIndexOf(".")).toLowerCase();
+    if (![".mp4", ".mov", ".webm", ".m4v"].includes(extension) ||
+      (file.type && !file.type.startsWith("video/"))) {
+      setVersionUploadError("Choose an MP4, MOV, WebM, or M4V video.");
+      return;
+    }
+    if (file.size === 0 || file.size > 2 * 1024 * 1024 * 1024) {
+      setVersionUploadError(file.size === 0 ? "Empty video files cannot be uploaded." : "The video exceeds the 2 GB size limit.");
+      return;
+    }
+
+    setVersionUploadFilename(file.name);
+    setVersionUploadProgress(0);
+    setVersionUploadError("");
+    setVersionUploadState("uploading");
+    try {
+      const asset = await uploadRevisedVersion(
+        projectId,
+        file,
+        crypto.randomUUID(),
+        setVersionUploadProgress,
+      );
+      setVersionUploadState("validating");
+      await validateVideoAsset(asset.id);
+      setVersionUploadState("starting");
+      const newJob = await startReviewJob(projectId, asset.id, crypto.randomUUID());
+      if (newJob.status === "failed") {
+        throw new Error("The new review job could not be started.");
+      }
+      onReviewJobStarted(newJob);
+      setVersionUploadState("queued");
+      setVersionsRefresh((current) => current + 1);
+    } catch (error) {
+      setVersionUploadError(displayError(error, "Could not upload this video version. Try again."));
+      setVersionUploadState("idle");
     }
   }
 
@@ -679,7 +1071,7 @@ export default function ReviewReport({
                     : job?.status === "queued" || job?.status === "running"
                       ? "Checks are still running. No findings are available yet."
                       : technicalChecksComplete
-                        ? "No technical or visual findings were recorded by the completed checks. Creative effectiveness was not assessed."
+                        ? "No technical or visual findings were recorded by the completed checks. Creative effectiveness results are shown below."
                         : "No findings were recorded, but checks are incomplete. This is not a pass."}
               </p>
             ) : filteredFindings.length === 0 ? (
@@ -693,7 +1085,7 @@ export default function ReviewReport({
                 </div>
                 {group.id === "creative" ? (
                   <p className="small muted">
-                    Creative effectiveness has not been evaluated by the available checks.
+                    Criterion ratings, timestamp evidence, and suggested fixes are shown in the Creative Effectiveness assessment below.
                   </p>
                 ) : group.findings.length === 0 ? (
                   findings.length > 0 && filteredFindings.length > 0 ? null : (
@@ -778,11 +1170,19 @@ export default function ReviewReport({
                                 <select
                                   id={`finding-status-${finding.id}`}
                                   className="select finding-status-select"
-                                  value={decisionStatuses[finding.id] ?? finding.review_status}
+                                  value={
+                                    decisionDraftStatuses[finding.id] ??
+                                    decisionStatuses[finding.id] ??
+                                    finding.review_status
+                                  }
                                   disabled={decisionSaving === finding.id}
                                   onChange={(event) => {
                                     setDecisionSaved((current) => ({ ...current, [finding.id]: false }));
-                                    void saveFindingDecision(finding.id, event.target.value as ReviewFindingStatus);
+                                    const status = event.target.value as ReviewFindingStatus;
+                                    setDecisionDraftStatuses((current) => ({ ...current, [finding.id]: status }));
+                                    if (status !== "rejected" && status !== "intentional") {
+                                      void saveFindingDecision(finding.id, status);
+                                    }
                                   }}
                                 >
                                   <option value="open">Open</option>
@@ -793,6 +1193,44 @@ export default function ReviewReport({
                                 <span className="finding-status-print">
                                   {decisionStatuses[finding.id] ?? finding.review_status}
                                 </span>
+                                {["rejected", "intentional"].includes(
+                                  decisionDraftStatuses[finding.id] ?? decisionStatuses[finding.id] ?? finding.review_status,
+                                ) && (
+                                  <div className="finding-review-reason">
+                                    <label htmlFor={`finding-reason-${finding.id}`}>Reason (required)</label>
+                                    <textarea
+                                      id={`finding-reason-${finding.id}`}
+                                      className="textarea"
+                                      rows={2}
+                                      maxLength={2000}
+                                      value={decisionComments[finding.id] ?? finding.review_comment ?? ""}
+                                      disabled={decisionSaving === finding.id}
+                                      onChange={(event) =>
+                                        setDecisionComments((current) => ({
+                                          ...current,
+                                          [finding.id]: event.target.value,
+                                        }))
+                                      }
+                                    />
+                                    <button
+                                      type="button"
+                                      className="btn ghost"
+                                      disabled={
+                                        decisionSaving === finding.id ||
+                                        !(decisionComments[finding.id] ?? finding.review_comment ?? "").trim()
+                                      }
+                                      onClick={() =>
+                                        void saveFindingDecision(
+                                          finding.id,
+                                          decisionDraftStatuses[finding.id] ?? decisionStatuses[finding.id] ?? finding.review_status,
+                                          decisionComments[finding.id] ?? finding.review_comment ?? "",
+                                        )
+                                      }
+                                    >
+                                      Save decision
+                                    </button>
+                                  </div>
+                                )}
                                 <span className="small muted decision-save-state" role="status">
                                   {decisionSaving === finding.id
                                     ? "Saving…"
@@ -831,7 +1269,7 @@ export default function ReviewReport({
             {
               title: "Creative Effectiveness",
               state: creativeState,
-              detail: "No applicable effectiveness checks are available yet.",
+              detail: creativeCheck?.message ?? "Complete-video creative assessment has not run.",
             },
           ].map(({ title, state, detail }) => (
             <article className="report-check-card" key={title}>
@@ -864,25 +1302,232 @@ export default function ReviewReport({
         )}
       </section>
 
-      <section className="report-rubric" aria-label="Review criteria">
+      <section className="report-rubric creative-effectiveness" aria-label="Creative effectiveness">
         <div className="section-heading">
-          <h3 className="section-title">Review criteria</h3>
-          <span className="rubric-score-status">Not scored yet</span>
+          <h3 className="section-title">Creative Effectiveness</h3>
+          <span className={`check-state ${checkStateClass(creativeState)}`}>{creativeState}</span>
         </div>
         <p className="small muted">
           {videoType === "meta_ad" ? "Meta ad · Section 4.1" : "Brand film · Section 4.6"}
         </p>
+        <div className="creative-score-summary">
+          <div>
+            <span className="small muted">Weighted score</span>
+            <strong>
+              {creativeAssessment?.score === null || creativeAssessment?.score === undefined
+                ? "Not scored"
+                : `${creativeAssessment.score.toFixed(1)} / 100`}
+            </strong>
+          </div>
+          <div>
+            <span className="small muted">Coverage</span>
+            <strong>
+              {creativeAssessment
+                ? `${creativeAssessment.coverage.percent.toFixed(1)}% (${creativeAssessment.coverage.scored_weight}/${creativeAssessment.coverage.applicable_weight} applicable weight)`
+                : "Not available"}
+            </strong>
+          </div>
+          <span className="rubric-score-status">{creativeScoreStatus}</span>
+        </div>
         <p className="small muted">
-          These criteria are not scored. Frame observations are limited and do not assess audio or overall effectiveness.
+          Ratings are 0 (unacceptable/absent) to 4 (excellent). Score uses scored criteria only; coverage shows scored weight against applicable weight. A score is not approval. Must-fix findings and stop/hold flags take precedence.
         </p>
-        <ul className="rubric-list">
-          {REVIEW_RUBRICS[videoType].map((criterion) => (
-            <li key={criterion.label}>
-              <span>{criterion.label}</span>
-              <span>{criterion.weight}%</span>
-            </li>
-          ))}
-        </ul>
+        <p className="small muted">
+          Pilot bands: 85+ ready candidate, 70–84 targeted revision, below 70 deeper review. Human review is always required.
+        </p>
+        {creativeCheck?.message && <p className="small muted" role="status">{creativeCheck.message}</p>}
+        {creativeAssessment?.stop_hold_flags.length ? (
+          <div className="creative-stop-hold" role="alert">
+            <strong>Stop / hold</strong>
+            {creativeAssessment.stop_hold_flags.map((flag) => (
+              <article key={flag.flag_id}>
+                <h4>{flag.label}</h4>
+                <p>{flag.issue}</p>
+                <ul className="creative-evidence-list">
+                  {flag.evidence.map((moment, index) => (
+                    <li key={`${flag.flag_id}-${moment.start_seconds}-${index}`}>
+                      <button type="button" className="creative-time-link" onClick={() => onSeek(moment.start_seconds)}>
+                        {moment.start_seconds.toFixed(2)}–{moment.end_seconds.toFixed(2)}s
+                      </button>
+                      <span>{moment.observation}</span>
+                    </li>
+                  ))}
+                </ul>
+              </article>
+            ))}
+          </div>
+        ) : null}
+        <div className="creative-criteria-list">
+          {REVIEW_RUBRICS[videoType].map((criterion) => {
+            const result = creativeAssessment?.criteria.find(
+              (item) => item.criterion_id === criterion.id,
+            );
+            const directorId =
+              criterion.id === "emotion" || criterion.id === "craft"
+                ? criterion.id
+                : null;
+            const isDirectorCriterion = criterion.creativeDirectorMarks === true && directorId !== null;
+            const directorDraft = directorId ? creativeDirectorDrafts[directorId] : null;
+            const statusText = result?.assessment_status === "scored"
+              ? `Rated ${result.rating}/4${result.assessed_by ? ` · ${result.assessed_by === "ai" ? "AI" : "Creative director"}` : ""}`
+              : result?.assessment_status === "not_applicable"
+                ? "Not applicable"
+                : isDirectorCriterion
+                  ? "Creative director mark required"
+                  : "Not assessed";
+
+            return (
+              <article className="creative-criterion" key={criterion.id}>
+                <div className="creative-criterion-heading">
+                  <div>
+                    <h4>{criterion.label}</h4>
+                    <p>{result?.description ?? criterion.description}</p>
+                  </div>
+                  <div className="creative-criterion-meta">
+                    <span>{criterion.weight}%</span>
+                    <span className={`check-state ${result?.assessment_status === "scored" || result?.assessment_status === "not_applicable" ? "checked" : "incomplete"}`}>
+                      {statusText}
+                    </span>
+                  </div>
+                </div>
+                {result?.assessment_status === "not_applicable" && result.not_applicable_reason && (
+                  <p className="small muted">Not applicable: {result.not_applicable_reason}</p>
+                )}
+                {result?.rating !== null && result?.rating !== undefined && (
+                  <p className="creative-rating">Rating: <strong>{result.rating}/4</strong></p>
+                )}
+                {result?.assessment_error && (
+                  <p className="small muted">{result.assessment_error}</p>
+                )}
+                {result?.evidence.length ? (
+                  <ul className="creative-evidence-list">
+                    {result.evidence.map((moment, index) => (
+                      <li key={`${criterion.id}-evidence-${moment.start_seconds}-${index}`}>
+                        <button type="button" className="creative-time-link" onClick={() => onSeek(moment.start_seconds)}>
+                          {moment.start_seconds.toFixed(2)}–{moment.end_seconds.toFixed(2)}s
+                        </button>
+                        <span>{moment.observation}</span>
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+                {result?.suggested_fix && (
+                  <p className="creative-suggested-fix"><strong>Suggested fix:</strong> {result.suggested_fix}</p>
+                )}
+                {isDirectorCriterion && (
+                  <div className="creative-director-input">
+                    {result?.question ? (
+                      <p><strong>Creative director question:</strong> {result.question}</p>
+                    ) : (
+                      <p className="small muted">AI guidance is unavailable; the creative director can still add a mark after reviewing the video.</p>
+                    )}
+                    {result?.moments.length ? (
+                      <ul className="creative-evidence-list">
+                        {result.moments.map((moment, index) => (
+                          <li key={`${criterion.id}-moment-${moment.start_seconds}-${index}`}>
+                            <button type="button" className="creative-time-link" onClick={() => onSeek(moment.start_seconds)}>
+                              {moment.start_seconds.toFixed(2)}–{moment.end_seconds.toFixed(2)}s
+                            </button>
+                            <span>{moment.observation}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : null}
+                    <label htmlFor={`creative-director-${criterion.id}`}>Creative director mark</label>
+                    <select
+                      id={`creative-director-${criterion.id}`}
+                      className="select creative-director-select"
+                      value={directorDraft?.notApplicable ? "not_applicable" : directorDraft?.rating ?? ""}
+                      disabled={creativeSaving || job?.status !== "completed"}
+                      onChange={(event) => {
+                        if (!directorId) return;
+                        if (event.target.value === "not_applicable") {
+                          updateCreativeDirectorDraft(directorId, {
+                            rating: "",
+                            notApplicable: true,
+                          });
+                        } else {
+                          updateCreativeDirectorDraft(directorId, {
+                            rating: event.target.value,
+                            notApplicable: false,
+                          });
+                        }
+                      }}
+                    >
+                      <option value="">Not marked</option>
+                      {CREATIVE_DIRECTOR_RATING_OPTIONS.map((option) => (
+                        <option key={option.value} value={option.value}>{option.label}</option>
+                      ))}
+                      <option value="not_applicable">Not applicable</option>
+                    </select>
+                    {directorDraft?.notApplicable && (
+                      <label className="creative-na-reason">
+                        Reason (required)
+                        <textarea
+                          className="textarea"
+                          rows={2}
+                          maxLength={1000}
+                          value={directorDraft.reason}
+                          disabled={creativeSaving}
+                          onChange={(event) =>
+                            directorId && updateCreativeDirectorDraft(directorId, { reason: event.target.value })
+                          }
+                        />
+                      </label>
+                    )}
+                    {directorDraft && !directorDraft.notApplicable && (
+                      <label className="creative-na-reason">
+                        Creative director suggested fix
+                        <textarea
+                          className="textarea"
+                          rows={2}
+                          maxLength={2000}
+                          value={directorDraft.suggestedFix}
+                          disabled={creativeSaving || !directorDraft.rating}
+                          onChange={(event) => {
+                            if (directorId) {
+                              updateCreativeDirectorDraft(directorId, {
+                                suggestedFix: event.target.value,
+                              });
+                            }
+                          }}
+                        />
+                      </label>
+                    )}
+                  </div>
+                )}
+              </article>
+            );
+          })}
+        </div>
+        {creativeAssessment?.assessment_issues.map((issue, index) => (
+          <p className="error-message" role="status" key={`creative-issue-${index}`}>{issue}</p>
+        ))}
+        {videoType === "brand_film" && (
+          <div className="creative-director-actions">
+            {creativeSaveError && <p className="error-message" role="alert">{creativeSaveError}</p>}
+            {creativeSaveMessage && <p className="small muted" role="status">{creativeSaveMessage}</p>}
+            <button
+              type="button"
+              className="btn primary"
+              disabled={
+                creativeSaving ||
+                job?.status !== "completed" ||
+                CREATIVE_DIRECTOR_CRITERION_IDS.some((criterionId) =>
+                  creativeDirectorDrafts[criterionId].notApplicable &&
+                  !creativeDirectorDrafts[criterionId].reason.trim(),
+                ) ||
+                CREATIVE_DIRECTOR_CRITERION_IDS.some((criterionId) => {
+                  const mark = creativeDirectorDrafts[criterionId];
+                  return mark.rating !== "" && !mark.suggestedFix.trim();
+                })
+              }
+              onClick={() => void saveCreativeDirectorMarks()}
+            >
+              {creativeSaving ? "Saving marks…" : "Save creative director marks"}
+            </button>
+          </div>
+        )}
       </section>
 
       <section className="report-rights" aria-label="Label and rights checks">
@@ -982,13 +1627,44 @@ export default function ReviewReport({
       <section className="report-versions" aria-label="Version history">
         <div className="section-heading">
           <h3 className="section-title">Version history</h3>
+          <label className="btn ghost upload-version-button">
+            {versionUploadState === "uploading" ? "Uploading…" : "Upload new version"}
+            <input
+              className="visually-hidden"
+              type="file"
+              accept=".mp4,.mov,.webm,.m4v,video/mp4,video/quicktime,video/webm"
+              disabled={versionUploadState === "uploading" || versionUploadState === "validating" || versionUploadState === "starting"}
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                event.target.value = "";
+                if (file) void uploadNewVersion(file);
+              }}
+            />
+          </label>
         </div>
+        {versionUploadState !== "idle" && (
+          <div className="version-upload-progress" role="status">
+            <p className="small">
+              {versionUploadState === "uploading"
+                ? `Uploading ${versionUploadFilename} (${versionUploadProgress}%)…`
+                : versionUploadState === "validating"
+                  ? `Validating ${versionUploadFilename}…`
+                  : versionUploadState === "starting"
+                    ? "Starting review…"
+                    : `Review started for ${versionUploadFilename}. Progress is shown above.`}
+            </p>
+            {versionUploadState === "uploading" && (
+              <progress className="submission-progress-bar" max={100} value={versionUploadProgress} />
+            )}
+          </div>
+        )}
+        {versionUploadError && <p className="error-message" role="alert">{versionUploadError}</p>}
         {versionsState === "loading" ? (
           <p className="small muted" role="status">Loading versions…</p>
         ) : versionsState === "error" ? (
           <div className="error-message" role="alert">
             <p>{versionsError}</p>
-            <button type="button" className="btn ghost" onClick={() => setLoadAttempt((value) => value + 1)}>
+            <button type="button" className="btn ghost" onClick={() => setVersionsRefresh((value) => value + 1)}>
               Try again
             </button>
           </div>

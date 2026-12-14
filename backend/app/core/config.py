@@ -25,12 +25,18 @@ class Settings(BaseSettings):
     private_storage_dir: str = "./private_assets"
     max_video_bytes: int = 2 * 1024 * 1024 * 1024
     max_reference_bytes: int = 25 * 1024 * 1024
+    max_visual_reference_file_bytes: int = 5 * 1024 * 1024
+    max_visual_reference_total_bytes: int = 15 * 1024 * 1024
+    max_approved_script_bytes: int = 2 * 1024 * 1024
     ffmpeg_bin: str = "ffmpeg"
     ffprobe_bin: str = "ffprobe"
     media_timeout_seconds: int = 120
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-2.5-flash"
+    gemini_model: str = "gemini-3.8-flash"
     gemini_timeout_seconds: float = 30.0
+    gemini_file_upload_timeout_seconds: float = 1800.0
+    gemini_file_processing_timeout_seconds: float = 180.0
+    gemini_creative_timeout_seconds: float = 300.0
     gemini_max_retries: int = 0
 
     @property

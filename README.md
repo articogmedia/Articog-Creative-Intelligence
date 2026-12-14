@@ -1,20 +1,22 @@
-# Articog Creative Intelligence — UI Starter
+# Articog Creative Intelligence
 
-A professional Next.js starter for the Articog purpose-aware video review product. The visual system is derived from the supplied Articog website v2 source: **Sora** typography, near-black canvas, white foreground/accent, restrained neutral borders, compact uppercase labels, and rounded components.
+Articog is a video-review workspace for Meta Ads and Brand Films. The Next.js app provides project setup, review details, findings and evidence, reviewer decisions, label/rights checks, report exports, and video-version history. FastAPI provides workspace-scoped storage and review APIs.
 
-## Included
-- Responsive dark workspace shell with workspace-backed project summaries and empty states
-- New review workflow: video type → objective/context → categorized asset upload → review summary
-- MVP modes: Meta Ad and Brand Film
-- Typed frontend API client and server-side proxy to FastAPI
-- Workspace-scoped FastAPI contracts, private upload storage, SQLAlchemy models and Celery-backed technical review jobs
-- Projects/settings placeholders
-- Design system tokens and implementation notes
+## What reviews do
+
+- Uploaded videos are validated with ffprobe. Background review jobs run deterministic technical checks for metadata, black/frozen frames, silence, and loudness.
+- When `GEMINI_API_KEY` is configured, the worker runs separate checks for characters, product/brand, objects, hands/contact, place/light, and visible text using selected timestamped frames and relevant uploaded references. It extracts approved-script text from TXT, DOCX, and PDF files. Missing references are reported as not verified; files are treated as data, and size-limited. A failed focused check does not discard findings from successful checks.
+- Creative Effectiveness sends the complete video, including audio, to Gemini via the Files API. Meta Ads and Brand Films are assessed against the weighted criteria in sections 4.1 and 4.6, with 0-4 ratings, timestamp evidence, suggested fixes, score, and coverage. Brand Film emotion and craft receive AI questions and timestamped moments for creative-director marks. Missing criteria stay out of the score and lower coverage; a missing required check blocks ready status. Meta Ad stop/hold flags and must-fix findings take precedence over a score. A score is never approval.
+- Findings include evidence and suggested fixes. Reviewers can accept, reject, or mark findings intentional; rejected and intentional findings require a reason and are excluded from must-fix totals.
+- Uploading a revised video keeps it in the same project, creates a new version, and can start a new review job. Version history and comparisons are available in Review Details.
+
+The app does not review full-video motion with Gemini, provide legal advice, or approve videos. A completed review is not an approval; human review remains required.
 
 ## Run locally
-Requires Node.js 20.9+ and Python 3.11+.
 
-1. Copy the root `.env.example` to `.env.local`. Set `ARTICOG_API_TOKEN` to the same long random token that will be mapped to a workspace in `backend/.env`.
+Requires Node.js 20.9+, Python 3.11+, and FFmpeg/ffprobe. Redis is required for asynchronous Celery jobs.
+
+1. Copy the root `.env.example` to `.env.local`. Set `ARTICOG_API_TOKEN` to the same token mapped to a workspace in `backend/.env`.
 2. In a backend terminal:
 
 ```powershell
@@ -28,23 +30,28 @@ python -m app.db.init_db
 uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
+For asynchronous checks, set `REDIS_URL` and run the worker from `backend`:
+
+```powershell
+celery -A app.services.jobs.tasks.celery_app worker --loglevel=INFO --pool=solo
+```
+
+Set `GEMINI_API_KEY` in `backend/.env` to enable visual and creative-effectiveness review. The key stays in the backend process. Configure `GEMINI_MODEL`, request timeouts, and Files API upload/processing timeouts as needed.
+
 3. In a second terminal at the project root:
 
 ```powershell
 npm install
 npm run dev
 ```
+
 Open http://localhost:3000. FastAPI health and OpenAPI docs are at http://127.0.0.1:8000/health and http://127.0.0.1:8000/docs.
 
-For asynchronous technical checks, configure `REDIS_URL` and run the Celery worker from `backend`. Jobs use FFmpeg/ffprobe to measure metadata, black/frozen frames, silence, loudness and true peak. The editable thresholds are pilot values; Gemini and creative evaluation remain disconnected.
+## Configuration and implementation notes
 
-## Important implementation status
-This is **not a completed AI video analysis product**. Deterministic technical checks now run as asynchronous jobs and persist measured findings with timestamped evidence. The UI shows job progress, incomplete checks, measured findings and suggested fixes; a completed job is not an approval. Checks that cannot run are marked incomplete, and no AI findings are generated. FFmpeg/ffprobe and Redis are required for worker processing. Gemini has a server-side adapter but is not called by this pipeline. Use production identity/OIDC, private object storage, retention policy, and reviewed deployment migrations before production use.
+- The Next.js server-side proxy holds `ARTICOG_API_TOKEN`; do not expose it through a `NEXT_PUBLIC_` variable.
+- Backend uploads are stored privately under `PRIVATE_STORAGE_DIR`. The API uses workspace-scoped bearer tokens and signed asset URLs.
+- `python -m app.db.init_db` preserves existing local SQLite project/job data and applies the local technical-findings migration. It is not a substitute for reviewed production migrations.
+- Technical-check thresholds are pilot values. Production identity/OIDC, object storage, malware scanning, retention automation, and deployment migrations need further work.
 
-Backend dependencies, API routes, environment variables, tests and integration limitations are documented in [backend/README.md](./backend/README.md).
-
-## Design system
-See `docs/DESIGN_SYSTEM.md`. Keep the token values centralized in `app/globals.css`; avoid one-off radii, shadows, colours or spacing values.
-
-## Product scope
-Version 1 should focus on short-form reviews for Meta Ads and Brand Films. Add other profiles after the shared pipeline works. Film mode, prediction/virality features, automatic editing, payments and public signup are intentionally outside this starter.
+Backend setup, API routes, environment variables, and integration limitations are documented in [backend/README.md](./backend/README.md). UI tokens and interaction guidance are in [docs/DESIGN_SYSTEM.md](./docs/DESIGN_SYSTEM.md).

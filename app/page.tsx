@@ -392,7 +392,12 @@ export default function Home() {
   const detailStatus: ReviewStatus =
     detailJob?.status === "completed"
       ? findingsLoaded
-        ? detailFindings.some((finding) => finding.severity === "must_fix")
+        ? detailFindings.some(
+            (finding) =>
+              finding.severity === "must_fix" &&
+              finding.review_status !== "rejected" &&
+              finding.review_status !== "intentional",
+          )
           ? "Fix First"
           : "Technical checks only"
         : "Loading"
@@ -522,10 +527,39 @@ export default function Home() {
     pendingSeekRef.current = null;
   }
 
-  function onFindingDecisionSaved(findingId: string, status: FindingResponse["review_status"]) {
+  function onFindingDecisionSaved(
+    findingId: string,
+    status: FindingResponse["review_status"],
+    comment: string | null,
+  ) {
     setDetailFindings((current) =>
       current.map((finding) =>
-        finding.id === findingId ? { ...finding, review_status: status } : finding,
+        finding.id === findingId
+          ? { ...finding, review_status: status, review_comment: comment }
+          : finding,
+      ),
+    );
+  }
+
+  function onReviewJobStarted(job: ReviewJobResponse) {
+    setReviews((current) =>
+      current.map((review) =>
+        review.id === job.project_id
+          ? {
+              ...review,
+              latestJobId: job.id,
+              status:
+                job.status === "queued" || job.status === "running"
+                  ? "In Progress"
+                  : job.status === "failed"
+                    ? "Checks failed"
+                    : job.status === "cancelled"
+                      ? "Cancelled"
+                      : "Technical checks only",
+              mustFixCount: job.status === "completed" ? review.mustFixCount : 0,
+              readyForReview: false,
+            }
+          : review,
       ),
     );
   }
@@ -865,6 +899,8 @@ export default function Home() {
                   onSeek={seekToFinding}
                   onFindingSelected={setSelectedFindingId}
                   onFindingDecisionSaved={onFindingDecisionSaved}
+                  onReviewJobStarted={onReviewJobStarted}
+                  onCreativeAssessmentUpdated={(updatedJob) => setDetailJob(updatedJob)}
                   onRetryFindings={() => setDetailRetry((attempt) => attempt + 1)}
                 />
               </>

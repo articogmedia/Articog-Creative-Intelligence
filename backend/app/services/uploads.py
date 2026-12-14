@@ -77,7 +77,19 @@ async def store_upload(
         )
 
     settings = get_settings()
-    max_bytes = settings.max_video_bytes if category == AssetCategory.MAIN_VIDEO else settings.max_reference_bytes
+    if category == AssetCategory.MAIN_VIDEO:
+        max_bytes = settings.max_video_bytes
+    elif category == AssetCategory.APPROVED_SCRIPT:
+        max_bytes = settings.max_approved_script_bytes
+    elif category in {
+        AssetCategory.PRODUCT_REFERENCE_IMAGES,
+        AssetCategory.CHARACTER_REFERENCE_SHEETS,
+        AssetCategory.LOCATION_REFERENCE_SHEETS,
+        AssetCategory.BRAND_GUIDELINES,
+    }:
+        max_bytes = settings.max_visual_reference_file_bytes
+    else:
+        max_bytes = settings.max_reference_bytes
     workspace_key = hashlib.sha256(workspace_id.encode("utf-8")).hexdigest()
     storage_root = Path(settings.private_storage_dir).resolve()
     storage_directory = (storage_root / workspace_key / project_id).resolve()
@@ -95,7 +107,7 @@ async def store_upload(
                 total_bytes += len(chunk)
                 if total_bytes > max_bytes:
                     raise HTTPException(
-                        status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                        status_code=status.HTTP_413_CONTENT_TOO_LARGE,
                         detail={"code": "FILE_TOO_LARGE", "message": "The uploaded file exceeds the configured size limit."},
                     )
                 if len(header) < 32:

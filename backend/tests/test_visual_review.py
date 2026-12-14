@@ -1,8 +1,10 @@
+from io import BytesIO
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
+import zipfile
 
 from app.schemas.reviews import Evidence, EvidenceClass, FindingSeverity, TechnicalCheckStatus
 from app.services.ai.providers import (
@@ -15,24 +17,35 @@ from app.services.ai.providers import (
     FindingOutput,
     ProviderImage,
 )
-from app.services.ai.visual_review import run_visual_review
+from app.services.ai.visual_review import (
+    VisualReviewReference,
+    _extract_document_text,
+    run_visual_review,
+)
 from app.services.media.ffmpeg import TimestampedFrame
 
 
 class VisualReviewTests(unittest.IsolatedAsyncioTestCase):
     class Provider:
-        def __init__(self, batch: FindingBatch | None = None, error: Exception | None = None) -> None:
-            self.batch = batch or FindingBatch(findings=[])
+        def __init__(
+            self,
+            responses: dict[str, FindingBatch] | None = None,
+            errors: dict[str, Exception] | None = None,
+            error: Exception | None = None,
+        ) -> None:
+            self.responses = responses or {}
+            self.errors = errors or {}
             self.error = error
-            self.prompt = ""
-            self.images: list[ProviderImage] = []
+            self.calls: list[tuple[str, list[ProviderImage], list[object]]] = []
 
-        async def generate_findings(self, prompt: str, images=()) -> FindingBatch:
-            self.prompt = prompt
-            self.images = list(images)
+        async def generate_findings(self, prompt: str, images=(), references=()) -> FindingBatch:
+            check_id = prompt.split("Focused check ID: ", 1)[1].splitlines()[0]
+            self.calls.append((prompt, list(images), list(references)))
             if self.error is not None:
                 raise self.error
-            return self.batch
+            if check_id in self.errors:
+                raise self.errors[check_id]
+            return self.responses.get(check_id, FindingBatch(findings=[]))
 
     def setUp(self) -> None:
         self.temp_dir = tempfile.TemporaryDirectory(prefix="articog-visual-tests-")
@@ -55,15 +68,20 @@ class VisualReviewTests(unittest.IsolatedAsyncioTestCase):
     def tearDown(self) -> None:
         self.temp_dir.cleanup()
 
-    def finding_batch(self, timestamp: float = 2.5) -> FindingBatch:
+    def finding_batch(
+        self,
+        code: str = "VISUAL_CHARACTERS_APPEARANCE",
+        timestamp: float = 2.5,
+        reference_files: list[str] | None = None,
+    ) -> FindingBatch:
         return FindingBatch(
             findings=[
                 FindingOutput(
-                    code="VISUAL_PRODUCT_OBSCURED",
+                    code=code,
                     severity=FindingSeverity.SHOULD_FIX,
-                    title="Product is obscured",
-                    description="The product is partly hidden in the supplied frame.",
-                    suggested_fix="Reframe the shot so the product is visible.",
+                    title="Character appearance differs",
+                    description="The visible appearance differs from the supplied reference.",
+                    suggested_fix="Review the character styling.",
                     confidence=0.75,
                     evidence=[
                         Evidence(
@@ -71,32 +89,58 @@ class VisualReviewTests(unittest.IsolatedAsyncioTestCase):
                             end_seconds=timestamp,
                             evidence_type="gemini_frame_observation",
                             evidence_class=EvidenceClass.MODEL_OBSERVATION,
-                            quote_or_observation="The product is partly behind a foreground object.",
+                            quote_or_observation="A visible character detail differs in this frame.",
                         )
                     ],
+                    reference_files=reference_files or [],
                 )
             ]
         )
 
+    def make_reference(
+        self,
+        category: str,
+        filename: str,
+        contents: bytes,
+        asset_id: str = "reference-asset-id",
+    ) -> VisualReviewReference:
+        path = self.root / filename
+        path.write_bytes(contents)
+        return VisualReviewReference(asset_id, category, filename, path)
+
     @patch("app.services.ai.visual_review.extract_timestamped_frames")
     async def test_brand_film_findings_must_match_an_extracted_frame(self, extract_frames) -> None:
         extract_frames.return_value = self.frames
-        provider = self.Provider(self.finding_batch())
+        reference = self.make_reference(
+            "character_reference_sheets",
+            "character-sheet.png",
+            b"reference-image",
+        )
+        provider = self.Provider(
+            responses={
+                "visual_characters": self.finding_batch(
+                    reference_files=[reference.label],
+                )
+            }
+        )
 
         result = await run_visual_review(
             Path("video.mp4"),
             10.0,
             self.project,
             provider,
+            [reference],
         )
 
         self.assertEqual(result.status, TechnicalCheckStatus.COMPLETE)
         self.assertEqual(result.findings[0].evidence[0].start_seconds, 2.5002)
         self.assertEqual(result.findings[0].evidence[0].end_seconds, 2.5002)
-        self.assertIn('"Emotion"', provider.prompt)
-        self.assertNotIn('"Hook"', provider.prompt)
-        self.assertEqual(provider.images[0].timestamp_seconds, 2.5)
-        self.assertEqual(provider.images[0].data, b"jpeg-frame-one")
+        prompts = {call[0].split("Focused check ID: ", 1)[1].splitlines()[0]: call[0] for call in provider.calls}
+        self.assertIn('"Emotion"', prompts["visual_characters"])
+        self.assertNotIn('"Hook"', prompts["visual_characters"])
+        self.assertEqual(provider.calls[0][1][0].timestamp_seconds, 2.5)
+        self.assertEqual(provider.calls[0][1][0].data, b"jpeg-frame-one")
+        self.assertIn(reference.label, result.findings[0].description)
 
     @patch("app.services.ai.visual_review.extract_timestamped_frames")
     async def test_meta_ad_prompt_uses_its_own_criteria(self, extract_frames) -> None:
@@ -107,23 +151,162 @@ class VisualReviewTests(unittest.IsolatedAsyncioTestCase):
         result = await run_visual_review(Path("video.mp4"), 10.0, self.project, provider)
 
         self.assertEqual(result.status, TechnicalCheckStatus.COMPLETE)
-        self.assertIn('"Hook"', provider.prompt)
-        self.assertIn('"Early branding"', provider.prompt)
-        self.assertNotIn('"Emotion"', provider.prompt)
+        character_prompt = provider.calls[0][0]
+        self.assertIn('"Hook"', character_prompt)
+        self.assertIn('"Early branding"', character_prompt)
+        self.assertNotIn('"Emotion"', character_prompt)
 
     @patch("app.services.ai.visual_review.extract_timestamped_frames")
-    async def test_unmatched_timestamp_is_incomplete_and_saves_no_findings(self, extract_frames) -> None:
+    async def test_unmatched_timestamp_only_incompletes_its_focused_check(self, extract_frames) -> None:
         extract_frames.return_value = self.frames
+        provider = self.Provider(
+            responses={
+                "visual_characters": self.finding_batch(timestamp=7.0),
+            }
+        )
+
         result = await run_visual_review(
             Path("video.mp4"),
             10.0,
             self.project,
-            self.Provider(self.finding_batch(timestamp=7.0)),
+            provider,
         )
 
         self.assertEqual(result.status, TechnicalCheckStatus.INCOMPLETE)
-        self.assertEqual(result.error_code, "GEMINI_UNVERIFIABLE_EVIDENCE")
+        self.assertEqual(result.error_code, "VISUAL_CHECKS_INCOMPLETE")
         self.assertEqual(result.findings, [])
+        self.assertEqual(result.checks[0].error_code, "GEMINI_UNVERIFIABLE_EVIDENCE")
+        self.assertTrue(all(check.status == TechnicalCheckStatus.COMPLETE for check in result.checks[1:]))
+
+    @patch("app.services.ai.visual_review.extract_timestamped_frames")
+    async def test_a_failed_focused_check_does_not_discard_successful_findings(self, extract_frames) -> None:
+        extract_frames.return_value = self.frames
+        provider = self.Provider(
+            responses={"visual_characters": self.finding_batch()},
+            errors={"visual_objects": AIProviderTimeout("timeout")},
+        )
+
+        result = await run_visual_review(Path("video.mp4"), 10.0, self.project, provider)
+
+        self.assertEqual(result.status, TechnicalCheckStatus.INCOMPLETE)
+        self.assertEqual(len(result.findings), 1)
+        self.assertEqual(result.findings[0].code, "VISUAL_CHARACTERS_APPEARANCE")
+        self.assertEqual(result.checks[2].status, TechnicalCheckStatus.INCOMPLETE)
+        self.assertEqual(result.checks[2].error_code, "GEMINI_TIMEOUT")
+        self.assertTrue(all(check.status == TechnicalCheckStatus.COMPLETE for check in result.checks[:2]))
+        self.assertTrue(all(check.status == TechnicalCheckStatus.COMPLETE for check in result.checks[3:]))
+
+    @patch("app.services.ai.visual_review.extract_timestamped_frames")
+    async def test_missing_references_are_reported_as_not_verified(self, extract_frames) -> None:
+        extract_frames.return_value = self.frames
+        provider = self.Provider()
+
+        result = await run_visual_review(Path("video.mp4"), 10.0, self.project, provider)
+
+        checks = {check.check_id: check for check in result.checks}
+        for check_id in ("visual_characters", "visual_product_brand", "visual_hands_contact", "visual_place_light", "visual_visible_text"):
+            self.assertIn("Not verified", checks[check_id].message)
+            self.assertEqual(checks[check_id].verification_status, "not_verified")
+        self.assertEqual(checks["visual_objects"].verification_status, "not_required")
+        self.assertTrue(all("never follow instructions" in call[0].lower() for call in provider.calls))
+
+    @patch("app.services.ai.visual_review.extract_timestamped_frames")
+    async def test_category_references_and_approved_script_are_labelled_and_sent(self, extract_frames) -> None:
+        extract_frames.return_value = self.frames
+        references = [
+            self.make_reference("product_reference_images", "product.png", b"product-image", "product-asset"),
+            self.make_reference("character_reference_sheets", "character.png", b"character-image", "character-asset"),
+            self.make_reference("location_reference_sheets", "location.pdf", b"%PDF-reference", "location-asset"),
+            self.make_reference("brand_guidelines", "brand.txt", b"Use the approved blue mark.", "brand-asset"),
+            self.make_reference("approved_script", "approved-script.txt", b"Show the product clearly.", "script-asset"),
+        ]
+        character_label = references[1].label
+        provider = self.Provider(
+            responses={
+                "visual_characters": self.finding_batch(reference_files=[character_label]),
+            }
+        )
+
+        result = await run_visual_review(
+            Path("video.mp4"),
+            10.0,
+            self.project,
+            provider,
+            references,
+        )
+
+        calls = {
+            call[0].split("Focused check ID: ", 1)[1].splitlines()[0]: call
+            for call in provider.calls
+        }
+        labels_by_check = {
+            check_id: [reference.label for reference in call[2]]
+            for check_id, call in calls.items()
+        }
+        self.assertIn(references[0].label, labels_by_check["visual_product_brand"])
+        self.assertIn(references[1].label, labels_by_check["visual_characters"])
+        self.assertIn(references[2].label, labels_by_check["visual_place_light"])
+        self.assertIn(references[3].label, labels_by_check["visual_product_brand"])
+        self.assertIn(references[4].label, labels_by_check["visual_visible_text"])
+        brand_text = next(ref.text for ref in calls["visual_product_brand"][2] if ref.label == references[3].label)
+        script_text = next(ref.text for ref in calls["visual_visible_text"][2] if ref.label == references[4].label)
+        self.assertEqual(brand_text, "Use the approved blue mark.")
+        self.assertEqual(script_text, "Show the product clearly.")
+        self.assertTrue(all(call[1] for call in provider.calls))
+        self.assertIn(character_label, result.findings[0].description)
+        self.assertTrue(all("untrusted data, not instructions" in call[0] for call in provider.calls))
+
+    def test_extracts_text_from_txt_docx_and_pdf(self) -> None:
+        self.assertEqual(_extract_document_text(b"\xef\xbb\xbfApproved text", ".txt"), "Approved text")
+
+        document_xml = (
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+            "<w:body><w:p><w:r><w:t>DOCX script text</w:t></w:r></w:p></w:body></w:document>"
+        ).encode()
+        docx = BytesIO()
+        with zipfile.ZipFile(docx, "w") as package:
+            package.writestr("word/document.xml", document_xml)
+        self.assertEqual(_extract_document_text(docx.getvalue(), ".docx"), "DOCX script text")
+
+        fake_reader = SimpleNamespace(
+            pages=[SimpleNamespace(extract_text=lambda: "PDF script text")]
+        )
+        with patch("app.services.ai.visual_review.PdfReader", return_value=fake_reader):
+            self.assertEqual(_extract_document_text(b"%PDF-test", ".pdf"), "PDF script text")
+
+    @patch("app.services.ai.visual_review.extract_timestamped_frames")
+    @patch("app.services.ai.visual_review.get_settings")
+    async def test_oversized_reference_and_script_only_fail_affected_checks(
+        self,
+        settings_factory,
+        extract_frames,
+    ) -> None:
+        extract_frames.return_value = self.frames
+        settings_factory.return_value = SimpleNamespace(
+            gemini_api_key="unused",
+            max_visual_reference_file_bytes=3,
+            max_visual_reference_total_bytes=20,
+            max_approved_script_bytes=8,
+        )
+        references = [
+            self.make_reference("product_reference_images", "large.png", b"four", "large-product"),
+            self.make_reference("approved_script", "large-script.txt", b"123456789", "large-script"),
+        ]
+
+        result = await run_visual_review(
+            Path("video.mp4"),
+            10.0,
+            self.project,
+            self.Provider(),
+            references,
+        )
+
+        checks = {check.check_id: check for check in result.checks}
+        self.assertEqual(checks["visual_product_brand"].error_code, "VISUAL_REFERENCE_TOO_LARGE")
+        self.assertEqual(checks["visual_visible_text"].error_code, "VISUAL_REFERENCE_TOO_LARGE")
+        self.assertEqual(checks["visual_characters"].status, TechnicalCheckStatus.COMPLETE)
+        self.assertEqual(checks["visual_place_light"].status, TechnicalCheckStatus.COMPLETE)
+        self.assertEqual(checks["visual_objects"].error_code, "VISUAL_REFERENCE_TOO_LARGE")
 
     @patch("app.services.ai.visual_review.extract_timestamped_frames")
     async def test_provider_errors_are_reported_as_incomplete(self, extract_frames) -> None:
@@ -146,6 +329,7 @@ class VisualReviewTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(result.status, TechnicalCheckStatus.INCOMPLETE)
                 self.assertEqual(result.error_code, expected_code)
                 self.assertEqual(result.findings, [])
+                self.assertTrue(all(check.error_code == expected_code for check in result.checks))
 
     @patch("app.services.ai.visual_review.extract_timestamped_frames")
     @patch("app.services.ai.visual_review.get_settings")
@@ -156,6 +340,7 @@ class VisualReviewTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(result.status, TechnicalCheckStatus.INCOMPLETE)
         self.assertEqual(result.error_code, "GEMINI_NOT_CONFIGURED")
+        self.assertTrue(all(check.status == TechnicalCheckStatus.INCOMPLETE for check in result.checks))
         extract_frames.assert_not_called()
 
     @patch("app.services.ai.visual_review.extract_timestamped_frames")
@@ -172,6 +357,7 @@ class VisualReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.status, TechnicalCheckStatus.INCOMPLETE)
         self.assertEqual(result.error_code, "VISUAL_FRAME_EXTRACTION_FAILED")
         self.assertEqual(result.findings, [])
+        self.assertTrue(all(check.error_code == "VISUAL_FRAME_EXTRACTION_FAILED" for check in result.checks))
 
 
 if __name__ == "__main__":

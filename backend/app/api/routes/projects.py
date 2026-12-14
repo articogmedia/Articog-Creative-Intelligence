@@ -5,7 +5,7 @@ from sqlalchemy import and_, case, func, select
 from sqlalchemy.exc import IntegrityError
 
 from app.api.deps import SessionDep, WorkspaceDep
-from app.db.models import Asset, Finding, Project, ReviewJob
+from app.db.models import Asset, Finding, Project, ReviewerDecision, ReviewJob
 from app.schemas.reviews import (
     ProjectContextUpdate,
     ProjectCreateRequest,
@@ -23,15 +23,47 @@ REQUIRED_TECHNICAL_CHECKS = {
     "silence",
     "loudness",
 }
+NON_ACTIONABLE_DECISIONS = ("rejected", "intentional", "dismissed")
 
 
-def _all_technical_checks_complete(check_results: list[dict] | None) -> bool:
+def _all_required_checks_complete(check_results: list[dict] | None) -> bool:
     statuses = {
         result.get("check_id"): result.get("status")
         for result in check_results or []
         if isinstance(result, dict)
     }
-    return all(statuses.get(check_id) == "complete" for check_id in REQUIRED_TECHNICAL_CHECKS)
+    if not all(statuses.get(check_id) == "complete" for check_id in REQUIRED_TECHNICAL_CHECKS):
+        return False
+    if statuses.get("visual_review") != "complete":
+        return False
+    creative_check = next(
+        (
+            result
+            for result in check_results or []
+            if isinstance(result, dict) and result.get("check_id") == "creative_effectiveness"
+        ),
+        None,
+    )
+    if creative_check is None or creative_check.get("status") != "complete":
+        return False
+    measured_values = creative_check.get("measured_values")
+    if not isinstance(measured_values, dict):
+        return False
+    coverage = measured_values.get("coverage")
+    if not isinstance(coverage, dict):
+        return False
+    coverage_percent = coverage.get("percent")
+    scored_weight = coverage.get("scored_weight")
+    score = measured_values.get("score")
+    return (
+        coverage_percent == 100
+        and isinstance(scored_weight, (int, float))
+        and not isinstance(scored_weight, bool)
+        and scored_weight > 0
+        and isinstance(score, (int, float))
+        and not isinstance(score, bool)
+        and not measured_values.get("stop_hold_flags")
+    )
 
 
 @router.get("", response_model=list[ProjectListItem])
@@ -65,11 +97,21 @@ def list_projects(
         )
         must_fix_count = None
         if latest_job is not None:
+            finding_has_excluded_decision = (
+                select(ReviewerDecision.id)
+                .where(
+                    ReviewerDecision.workspace_id == workspace.workspace_id,
+                    ReviewerDecision.finding_id == Finding.id,
+                    ReviewerDecision.decision.in_(NON_ACTIONABLE_DECISIONS),
+                )
+                .exists()
+            )
             must_fix_count = session.scalar(
                 select(func.count(Finding.id)).where(
                     Finding.workspace_id == workspace.workspace_id,
                     Finding.job_id == latest_job.id,
                     Finding.severity == "must_fix",
+                    ~finding_has_excluded_decision,
                 )
             ) or 0
         result.append(
@@ -86,7 +128,7 @@ def list_projects(
                     latest_job is not None
                     and latest_job.status == "completed"
                     and must_fix_count == 0
-                    and _all_technical_checks_complete(latest_job.check_results_json)
+                    and _all_required_checks_complete(latest_job.check_results_json)
                 ),
                 reference_count=reference_count or 0,
             )
@@ -128,6 +170,13 @@ def get_project_summary(workspace: WorkspaceDep, session: SessionDep) -> Project
             Finding.workspace_id == workspace.workspace_id,
             Finding.job_id == latest_jobs.c.id,
             Finding.severity == "must_fix",
+            ~select(ReviewerDecision.id)
+            .where(
+                ReviewerDecision.workspace_id == workspace.workspace_id,
+                ReviewerDecision.finding_id == Finding.id,
+                ReviewerDecision.decision.in_(NON_ACTIONABLE_DECISIONS),
+            )
+            .exists(),
         )
         .exists()
     )
@@ -137,6 +186,13 @@ def get_project_summary(workspace: WorkspaceDep, session: SessionDep) -> Project
             Finding.workspace_id == workspace.workspace_id,
             Finding.job_id == latest_jobs.c.id,
             Finding.severity == "must_fix",
+            ~select(ReviewerDecision.id)
+            .where(
+                ReviewerDecision.workspace_id == workspace.workspace_id,
+                ReviewerDecision.finding_id == Finding.id,
+                ReviewerDecision.decision.in_(NON_ACTIONABLE_DECISIONS),
+            )
+            .exists(),
         )
         .correlate(latest_jobs)
         .scalar_subquery()
@@ -187,7 +243,7 @@ def get_project_summary(workspace: WorkspaceDep, session: SessionDep) -> Project
         for job_status, check_results, has_must_fix in latest_job_rows
         if job_status == "completed"
         and not has_must_fix
-        and _all_technical_checks_complete(check_results)
+        and _all_required_checks_complete(check_results)
     )
     return ProjectSummaryRead(
         total_reviews=row.total_reviews,

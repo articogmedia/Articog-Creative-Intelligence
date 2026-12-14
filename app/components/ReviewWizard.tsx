@@ -86,7 +86,9 @@ const VIDEO_EXTENSIONS = [".mp4", ".mov", ".webm", ".m4v"];
 const IMAGE_EXTENSIONS = [".jpg", ".jpeg", ".png", ".webp"];
 const DOCUMENT_EXTENSIONS = [".pdf", ".doc", ".docx", ".txt"];
 const VIDEO_LIMIT_BYTES = 2 * 1024 * 1024 * 1024;
-const REFERENCE_LIMIT_BYTES = 25 * 1024 * 1024;
+const VISUAL_REFERENCE_LIMIT_BYTES = 5 * 1024 * 1024;
+const APPROVED_SCRIPT_LIMIT_BYTES = 2 * 1024 * 1024;
+const SUPPORTING_MATERIAL_LIMIT_BYTES = 25 * 1024 * 1024;
 
 function extensionOf(file: File): string {
   return file.name.slice(file.name.lastIndexOf(".")).toLowerCase();
@@ -125,9 +127,17 @@ function getFileError(category: AssetCategory, file: File): string | null {
   if (!isAllowedFile(category, file)) {
     return `${file.name}: file type is not supported for ${category.toLowerCase()}.`;
   }
-  const limit = category === "Main video" ? VIDEO_LIMIT_BYTES : REFERENCE_LIMIT_BYTES;
+  const limit =
+    category === "Main video"
+      ? VIDEO_LIMIT_BYTES
+      : category === "Approved script"
+        ? APPROVED_SCRIPT_LIMIT_BYTES
+        : category === "Other supporting materials"
+          ? SUPPORTING_MATERIAL_LIMIT_BYTES
+          : VISUAL_REFERENCE_LIMIT_BYTES;
   if (file.size > limit) {
-    const sizeLimit = category === "Main video" ? "2 GB" : "25 MB";
+    const sizeLimit =
+      category === "Main video" ? "2 GB" : `${Math.round(limit / (1024 * 1024))} MB`;
     return `${file.name}: file exceeds the ${sizeLimit} size limit.`;
   }
   if (file.size === 0) return `${file.name}: empty files cannot be added.`;
@@ -176,10 +186,18 @@ function UploadSection({
   onRemove: (id: string) => void;
 }) {
   const required = category === "Main video";
+  const fileSizeLimit =
+    category === "Main video"
+      ? "2 GB"
+      : category === "Approved script"
+        ? "2 MB"
+        : category === "Other supporting materials"
+          ? "25 MB"
+          : "5 MB";
   const helper =
     category === "Main video"
       ? "MP4, MOV, WebM or M4V · up to 2 GB · one video"
-      : `${ACCEPTED_TYPES[category].replaceAll(",", ", ")} · up to 25 MB per file`;
+      : `${ACCEPTED_TYPES[category].replaceAll(",", ", ")} · up to ${fileSizeLimit} per file`;
 
   return (
     <section className={`upload-section ${required ? "required-upload" : ""}`}>

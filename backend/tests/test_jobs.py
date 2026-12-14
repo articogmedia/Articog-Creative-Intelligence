@@ -22,7 +22,12 @@ from app.schemas.reviews import (
     VideoType,
 )
 from app.services.ai.providers import FindingOutput
-from app.services.ai.visual_review import VisualReviewOutcome
+from app.services.ai.creative_effectiveness import CreativeEffectivenessOutcome
+from app.services.ai.visual_review import (
+    VisualCheckOutcome,
+    VisualReviewOutcome,
+    VisualReviewReference,
+)
 from app.services.media.ffmpeg import extract_timestamped_frames
 from video_fixtures import generate_video_fixtures
 
@@ -118,6 +123,7 @@ class ReviewJobProcessingTests(unittest.TestCase):
         with (
             patch.object(tasks, "get_settings", return_value=self.settings),
             patch("app.services.ai.visual_review.get_settings", return_value=self.settings),
+            patch("app.services.ai.creative_effectiveness.get_settings", return_value=self.settings),
             patch("app.services.media.checks.get_settings", return_value=self.settings),
             patch("app.services.media.ffmpeg.get_settings", return_value=self.settings),
         ):
@@ -150,6 +156,11 @@ class ReviewJobProcessingTests(unittest.TestCase):
             )
             self.assertEqual(visual_check["status"], "incomplete")
             self.assertEqual(visual_check["error_code"], "GEMINI_NOT_CONFIGURED")
+            creative_check = next(
+                result for result in job.check_results_json if result["check_id"] == "creative_effectiveness"
+            )
+            self.assertEqual(creative_check["status"], "incomplete")
+            self.assertEqual(creative_check["error_code"], "GEMINI_NOT_CONFIGURED")
             finding_count = session.scalar(
                 select(func.count(Finding.id)).where(Finding.job_id == job_id)
             )
@@ -190,17 +201,50 @@ class ReviewJobProcessingTests(unittest.TestCase):
             ],
         )
         outcome = VisualReviewOutcome(
-            status=TechnicalCheckStatus.COMPLETE,
-            message="Visual review completed; 1 frame-based finding returned.",
-            error_code=None,
+            status=TechnicalCheckStatus.INCOMPLETE,
+            message="Visual review incomplete; one focused check failed.",
+            error_code="VISUAL_CHECKS_INCOMPLETE",
             findings=[draft],
+            checks=[
+                VisualCheckOutcome(
+                    check_id="visual_characters",
+                    status=TechnicalCheckStatus.COMPLETE,
+                    message="Character check completed.",
+                    error_code=None,
+                    finding_count=1,
+                    verification_status="reference_backed",
+                ),
+                VisualCheckOutcome(
+                    check_id="visual_objects",
+                    status=TechnicalCheckStatus.INCOMPLETE,
+                    message="Objects check incomplete.",
+                    error_code="GEMINI_TIMEOUT",
+                    finding_count=0,
+                    verification_status="incomplete",
+                ),
+            ],
+        )
+        creative_outcome = CreativeEffectivenessOutcome(
+            status=TechnicalCheckStatus.COMPLETE,
+            message="Creative effectiveness scored with full coverage.",
+            error_code=None,
+            measured_values={
+                "video_type": "meta_ad",
+                "score": 82.5,
+                "coverage": {"scored_weight": 100, "applicable_weight": 100, "percent": 100},
+                "criteria": [],
+                "stop_hold_flags": [],
+            },
         )
 
         async def return_visual_review(*args, **kwargs):
             del args, kwargs
             return outcome
 
-        with patch.object(tasks, "run_visual_review", side_effect=return_visual_review):
+        with (
+            patch.object(tasks, "run_visual_review", side_effect=return_visual_review),
+            patch.object(tasks, "run_creative_effectiveness", return_value=creative_outcome),
+        ):
             self._run_task(job_id)
 
         with self.session_factory() as session:
@@ -221,10 +265,26 @@ class ReviewJobProcessingTests(unittest.TestCase):
 
             job = session.get(ReviewJob, job_id)
             self.assertIsNotNone(job)
+            visual_checks = {
+                result["check_id"]: result
+                for result in job.check_results_json
+                if result["check_id"].startswith("visual_")
+            }
+            self.assertEqual(visual_checks["visual_review"]["status"], "incomplete")
+            self.assertEqual(visual_checks["visual_characters"]["status"], "complete")
+            self.assertEqual(visual_checks["visual_objects"]["status"], "incomplete")
+            creative_check = next(
+                result for result in job.check_results_json if result["check_id"] == "creative_effectiveness"
+            )
+            self.assertEqual(creative_check["status"], "complete")
+            self.assertEqual(creative_check["measured_values"]["score"], 82.5)
             job.status = JobStatus.QUEUED.value
             session.commit()
 
-        with patch.object(tasks, "run_visual_review", side_effect=return_visual_review):
+        with (
+            patch.object(tasks, "run_visual_review", side_effect=return_visual_review),
+            patch.object(tasks, "run_creative_effectiveness", return_value=creative_outcome),
+        ):
             self._run_task(job_id)
 
         with self.session_factory() as session:
@@ -235,6 +295,54 @@ class ReviewJobProcessingTests(unittest.TestCase):
                 )
             )
             self.assertEqual(visual_count, 1)
+
+    def test_worker_passes_workspace_project_references_to_visual_review(self) -> None:
+        job_id, _ = self._create_job(source=self.videos["clean"])
+        with self.session_factory() as session:
+            job = session.get(ReviewJob, job_id)
+            self.assertIsNotNone(job)
+            reference_path = (
+                self.private_root
+                / "workspace"
+                / job.project_id
+                / "character-reference.png"
+            )
+            reference_path.parent.mkdir(parents=True, exist_ok=True)
+            reference_path.write_bytes(b"reference-image")
+            session.add(
+                Asset(
+                    workspace_id=job.workspace_id,
+                    project_id=job.project_id,
+                    idempotency_key="visual-reference-asset-00001",
+                    category=AssetCategory.CHARACTER_REFERENCE_SHEETS.value,
+                    original_filename="character-reference.png",
+                    storage_key=str(reference_path),
+                    media_type="image/png",
+                    size_bytes=15,
+                    version=1,
+                )
+            )
+            session.commit()
+
+        captured_references: list[VisualReviewReference] = []
+
+        async def return_visual_review(video_path, duration_seconds, project, provider=None, references=()):
+            del video_path, duration_seconds, project, provider
+            captured_references.extend(references)
+            return VisualReviewOutcome(
+                status=TechnicalCheckStatus.COMPLETE,
+                message="Visual checks completed.",
+                error_code=None,
+                findings=[],
+            )
+
+        with patch.object(tasks, "run_visual_review", side_effect=return_visual_review):
+            self._run_task(job_id)
+
+        self.assertEqual(len(captured_references), 1)
+        self.assertEqual(captured_references[0].category, AssetCategory.CHARACTER_REFERENCE_SHEETS.value)
+        self.assertEqual(captured_references[0].filename, "character-reference.png")
+        self.assertEqual(captured_references[0].path, reference_path)
 
     def test_ffmpeg_frame_extraction_returns_actual_timestamps(self) -> None:
         with tempfile.TemporaryDirectory(prefix="articog-frame-test-", dir=self.root) as directory:

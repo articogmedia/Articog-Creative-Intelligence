@@ -221,6 +221,43 @@ class ReviewJobCreate(ApiSchema):
     main_asset_id: UUID
 
 
+class CreativeDirectorCriterionMark(ApiSchema):
+    criterion_id: Literal["emotion", "craft"]
+    rating: int | None = Field(default=None, ge=0, le=4, strict=True)
+    not_applicable: bool = False
+    reason: str | None = Field(default=None, max_length=1000)
+    suggested_fix: str | None = Field(default=None, max_length=2000)
+
+    @model_validator(mode="after")
+    def validate_mark(self) -> "CreativeDirectorCriterionMark":
+        if self.not_applicable:
+            if self.rating is not None or not self.reason or not self.reason.strip():
+                raise ValueError("A reason is required when a criterion is marked not applicable.")
+            self.reason = self.reason.strip()
+            if self.suggested_fix is not None:
+                raise ValueError("A suggested fix is not allowed when a criterion is not applicable.")
+        elif self.reason is not None:
+            raise ValueError("A reason is only allowed when a criterion is marked not applicable.")
+        elif self.rating is not None and (
+            self.suggested_fix is None or not self.suggested_fix.strip()
+        ):
+            raise ValueError("A suggested fix is required with a creative-director rating.")
+        if self.suggested_fix is not None:
+            self.suggested_fix = self.suggested_fix.strip()
+        return self
+
+
+class CreativeDirectorAssessmentUpdate(ApiSchema):
+    criteria: list[CreativeDirectorCriterionMark] = Field(min_length=1, max_length=2)
+
+    @model_validator(mode="after")
+    def require_unique_criteria(self) -> "CreativeDirectorAssessmentUpdate":
+        criterion_ids = [criterion.criterion_id for criterion in self.criteria]
+        if len(criterion_ids) != len(set(criterion_ids)):
+            raise ValueError("Each creative-director criterion may only be submitted once.")
+        return self
+
+
 class ReviewJobRead(ApiSchema):
     id: UUID
     project_id: UUID
@@ -258,6 +295,7 @@ class FindingRead(ApiSchema):
     job_id: UUID
     comparison_key: str = Field(min_length=1, max_length=64)
     review_status: FindingReviewStatus = FindingReviewStatus.OPEN
+    review_comment: str | None = None
     code: str
     category: Literal["technical", "visual"]
     severity: FindingSeverity
@@ -276,6 +314,19 @@ class FindingsResponse(ApiSchema):
 class ReviewerDecisionUpdate(ApiSchema):
     decision: ReviewerDecisionValue
     comment: str | None = Field(default=None, max_length=2000)
+
+    @model_validator(mode="after")
+    def require_reason_for_rejection_or_intentional(self) -> "ReviewerDecisionUpdate":
+        if self.decision in {
+            ReviewerDecisionValue.REJECTED,
+            ReviewerDecisionValue.INTENTIONAL,
+            ReviewerDecisionValue.DISMISSED,
+        }:
+            if not self.comment or not self.comment.strip():
+                raise ValueError("A reason is required for rejected or intentional findings.")
+        if self.comment is not None:
+            self.comment = self.comment.strip()
+        return self
 
 
 class ReviewerDecisionRead(ApiSchema):

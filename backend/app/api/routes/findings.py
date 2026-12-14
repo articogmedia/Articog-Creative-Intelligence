@@ -32,6 +32,7 @@ def _read_finding(
         job_id=finding.job_id,
         comparison_key=finding.dedupe_key,
         review_status=review_status,
+        review_comment=decision.comment if decision is not None else None,
         code=finding.code,
         category=finding.category,
         severity=finding.severity,

@@ -12,7 +12,16 @@ from app.db.models import Asset, EvidenceRecord, Finding, Project, ReviewJob
 from app.db.session import SessionLocal
 from app.schemas.reviews import AssetCategory, JobStatus
 from app.services.ai.providers import FindingOutput
-from app.services.ai.visual_review import VisualReviewOutcome, run_visual_review
+from app.services.ai.creative_effectiveness import (
+    CreativeEffectivenessOutcome,
+    run_creative_effectiveness,
+)
+from app.services.ai.visual_review import (
+    VISUAL_ASSET_CATEGORIES,
+    VisualReviewOutcome,
+    VisualReviewReference,
+    run_visual_review,
+)
 from app.services.jobs.queue import create_celery_app
 from app.services.media.checks import (
     TechnicalChecksReport,
@@ -125,14 +134,67 @@ def process_review_job(job_id: str) -> None:
                 session.commit()
                 return
             update_stage("visual_review", 82)
+            reference_assets = session.scalars(
+                select(Asset)
+                .where(
+                    Asset.workspace_id == job.workspace_id,
+                    Asset.project_id == job.project_id,
+                    Asset.category.in_(VISUAL_ASSET_CATEGORIES),
+                )
+                .order_by(Asset.created_at, Asset.id)
+            ).all()
+            visual_references: list[VisualReviewReference] = []
+            for reference_asset in reference_assets:
+                try:
+                    reference_path = _private_asset_path(reference_asset.storage_key)
+                except ReviewJobProcessingError as error:
+                    logger.warning(
+                        "Visual reference asset %s is unavailable (%s).",
+                        reference_asset.id,
+                        error.error_code,
+                    )
+                    visual_references.append(
+                        VisualReviewReference(
+                            asset_id=reference_asset.id,
+                            category=reference_asset.category,
+                            filename=reference_asset.original_filename,
+                            path=None,
+                            unavailable_code="VISUAL_REFERENCE_UNAVAILABLE",
+                        )
+                    )
+                else:
+                    visual_references.append(
+                        VisualReviewReference(
+                            asset_id=reference_asset.id,
+                            category=reference_asset.category,
+                            filename=reference_asset.original_filename,
+                            path=reference_path,
+                        )
+                    )
             visual_review = asyncio.run(
                 run_visual_review(
                     video_path,
                     float(report.metadata["duration_seconds"]),
                     project,
+                    references=visual_references,
                 )
             )
-            _save_report(session, job, asset, report, visual_review)
+            update_stage("creative_effectiveness", 90)
+            creative_effectiveness = asyncio.run(
+                run_creative_effectiveness(
+                    video_path,
+                    float(report.metadata["duration_seconds"]),
+                    project,
+                )
+            )
+            _save_report(
+                session,
+                job,
+                asset,
+                report,
+                visual_review,
+                creative_effectiveness,
+            )
         except ReviewCancelled:
             session.refresh(job)
             if job.status != JobStatus.CANCELLED.value:
@@ -165,13 +227,16 @@ def _save_report(
     asset: Asset,
     report: TechnicalChecksReport,
     visual_review: VisualReviewOutcome,
+    creative_effectiveness: CreativeEffectivenessOutcome,
 ) -> None:
     session.refresh(job)
     if job.status == JobStatus.CANCELLED.value:
         raise ReviewCancelled()
-    job.check_results_json = serialize_check_results(report.checks) + [
-        visual_review.as_check_result()
-    ]
+    job.check_results_json = (
+        serialize_check_results(report.checks)
+        + visual_review.as_check_results()
+        + [creative_effectiveness.as_check_result()]
+    )
     asset.metadata_json = report.metadata or None
     job.stage = "saving_findings"
     job.progress = 95
