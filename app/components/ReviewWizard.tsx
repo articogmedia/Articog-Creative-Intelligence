@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState, type ChangeEvent } from "reac
 import {
   getProject,
   getRubrics,
+  isDemoMode,
   retryReviewJob,
   submitReview,
   ReviewApiError,
@@ -136,6 +137,7 @@ function getFileError(category: AssetCategory, file: File): string | null {
 
 function getSubmissionErrorMessage(error: unknown): string {
   if (error instanceof ReviewApiError) {
+    if (error.code === "DEMO_UNAVAILABLE") return "Not available in demo. Nothing was uploaded or reviewed.";
     if (error.code === "UPLOAD_FAILED") return "The upload did not finish. Check your connection and try again.";
     if (error.code === "UPLOAD_CANCELLED") return "The upload was cancelled. Select the file again to retry.";
     if (error.code === "QUEUE_NOT_CONFIGURED" || error.code === "QUEUE_SUBMISSION_FAILED") {
@@ -239,6 +241,7 @@ export default function ReviewWizard({
   onComplete,
 }: ReviewWizardProps) {
   const [rubricProfiles, setRubricProfiles] = useState<RubricProfileResponse[] | null>(null);
+  const [demoMode, setDemoMode] = useState(false);
   const [rubricError, setRubricError] = useState("");
   const [validationMessage, setValidationMessage] = useState("");
   const [assetErrors, setAssetErrors] = useState<Partial<Record<AssetCategory, string>>>({});
@@ -264,6 +267,7 @@ export default function ReviewWizard({
   }, []);
 
   useEffect(() => {
+    setDemoMode(isDemoMode());
     void loadRubrics();
   }, [loadRubrics]);
 
@@ -601,12 +605,23 @@ export default function ReviewWizard({
             </div>
             <div className="cost-estimate">
               <span>Processing-cost estimate</span>
-              <strong>Not available yet</strong>
-              <p>A cost estimate is not available for this review.</p>
+              <strong>{demoMode ? "Demo placeholder" : "Not available yet"}</strong>
+              <p>
+                {demoMode
+                  ? "No processing will run and no cost will be incurred in demo mode."
+                  : "A cost estimate is not available for this review."}
+              </p>
             </div>
             <p className="local-processing-note">
-              Submitting creates the review and uploads the selected files. Findings appear when checks finish.
+              {demoMode
+                ? "Demo mode does not upload files or create a review. Selected files stay in this browser session only."
+                : "Submitting creates the review and uploads the selected files. Findings appear when checks finish."}
             </p>
+            {demoMode && (
+              <p className="detail-notice" role="status">
+                Not available in demo: upload and review processing are disabled. Sample reports are invented data.
+              </p>
+            )}
             {submitting && submissionProgress && (
               <div className="submission-progress" role="status" aria-live="polite">
                 <div className="asset-progress-label">
@@ -664,8 +679,8 @@ export default function ReviewWizard({
                 {submitting ? "Retrying…" : "Retry review"}
               </button>
             ) : (
-              <button type="button" className="btn" disabled={missingFields.length > 0 || submitting} onClick={confirmSetup}>
-                {submitting ? "Submitting…" : submissionError ? "Retry submission" : "Submit review"}
+              <button type="button" className="btn" disabled={demoMode || missingFields.length > 0 || submitting} onClick={confirmSetup}>
+                {demoMode ? "Not available in demo" : submitting ? "Submitting…" : submissionError ? "Retry submission" : "Submit review"}
               </button>
             )}
           </div>

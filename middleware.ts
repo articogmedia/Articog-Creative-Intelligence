@@ -1,4 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
+import {
+  DEMO_SESSION_COOKIE,
+  getDemoSessionSecret,
+  verifyDemoSessionToken,
+} from "./app/lib/demoSession";
 
 let developmentHealthCheck: Promise<void> | null = null;
 let developmentConfigurationWarningLogged = false;
@@ -52,6 +57,15 @@ async function warnAboutDevelopmentBackend(apiUrl: string | undefined): Promise<
 
 export async function middleware(request: NextRequest) {
   const apiUrl = process.env.ARTICOG_API_URL;
+  if (process.env.DEMO_MODE === "true") {
+    if (request.nextUrl.pathname === "/login") return NextResponse.next();
+    const demoSession = request.cookies.get(DEMO_SESSION_COOKIE)?.value;
+    if (await verifyDemoSessionToken(demoSession, getDemoSessionSecret())) {
+      return NextResponse.next();
+    }
+    return loginRedirect(request);
+  }
+
   await warnAboutDevelopmentBackend(apiUrl);
 
   if (request.nextUrl.pathname === "/login") return NextResponse.next();

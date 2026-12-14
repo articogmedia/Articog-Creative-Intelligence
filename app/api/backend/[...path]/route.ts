@@ -6,6 +6,13 @@ export const dynamic = "force-dynamic";
 type StreamingRequestInit = RequestInit & { duplex?: "half" };
 
 async function proxy(request: NextRequest, path: string[]) {
+  if (process.env.DEMO_MODE === "true") {
+    return Response.json(
+      { detail: { code: "DEMO_UNAVAILABLE", message: "Backend actions are unavailable in demo mode." } },
+      { status: 501 },
+    );
+  }
+
   const isHealthRoute = path.length === 1 && path[0] === "health";
   const isVersionedApiRoute = path[0] === "api" && path[1] === "v1";
   if ((!isHealthRoute && !isVersionedApiRoute) || path.some((part) => part === "." || part === "..")) {

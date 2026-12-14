@@ -38,6 +38,12 @@ uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 
 The `create-user` command prompts for a password and confirmation. Use the same `workspace_id` for users who should share projects. To keep existing local data, create the first user with the workspace ID previously associated with that data.
 
+### Backend-free demo mode
+
+Set `DEMO_MODE=true` in the server-side `.env.local` to run the sample workspace without FastAPI. Set `DEMO_SESSION_SECRET` to a private random value of at least 32 characters; generate and configure a separate value in Vercel environment settings. Restart `npm run dev` after changing either setting. Leave `DEMO_MODE` unset or `false` for the real backend login and normal authenticated API behavior.
+
+Demo sign-in accepts any non-empty email and password. It stores neither, and uses a signed, HttpOnly, SameSite=Lax cookie (Secure in production). The persistent banner identifies invented sample data. The sample workspace includes a 24-second home-service Meta ad for lead generation (Fix first, two must-fix findings, score 64 versus 51 in the prior version) and a Brand Film with Emotion and Craft items marked for creative-director discussion. No sample video is included, and no real inference ran. Uploads, review jobs, edits, deletion, and approval are unavailable and do not contact the backend. Do not use demo mode to review real videos or present fixture findings as real analysis.
+
 For asynchronous checks and automatic daily retention cleanup, set `REDIS_URL` and run the worker and Celery Beat from `backend`:
 
 ```powershell

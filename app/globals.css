@@ -54,6 +54,7 @@ button:focus-visible,
 input:focus-visible,
 select:focus-visible,
 textarea:focus-visible,
+summary:focus-visible,
 [tabindex="0"]:focus-visible {
   outline: 2px solid #fff;
   outline-offset: 3px;
@@ -178,6 +179,8 @@ textarea:focus-visible,
 }
 
 .crumb {
+  min-width: 0;
+  flex: 1;
   overflow: hidden;
   color: #85858a;
   font-size: 12px;
@@ -194,7 +197,57 @@ textarea:focus-visible,
   display: flex;
   flex-shrink: 0;
   align-items: center;
-  gap: 12px;
+}
+
+.user-menu {
+  position: relative;
+}
+
+.user-menu > summary {
+  display: flex;
+  min-height: 38px;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 6px 12px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.user-menu > summary::-webkit-details-marker {
+  display: none;
+}
+
+.user-menu-name {
+  color: var(--text);
+  font-size: 11px;
+}
+
+.user-menu-role {
+  border-left: 1px solid var(--line);
+  padding-left: 8px;
+  font-size: 10px;
+  text-transform: capitalize;
+}
+
+.user-menu-panel {
+  position: absolute;
+  z-index: 40;
+  top: calc(100% + 8px);
+  right: 0;
+  display: grid;
+  min-width: 190px;
+  gap: 8px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px;
+  background: #101012;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+}
+
+.user-menu-panel .btn {
+  justify-content: center;
 }
 
 .avatar {
@@ -881,6 +934,7 @@ textarea:focus-visible,
 
 .dashboard-filters {
   display: flex;
+  flex-wrap: wrap;
   gap: 10px;
   margin: 0 0 12px;
 }
@@ -2489,6 +2543,22 @@ textarea:focus-visible,
   line-height: 1.5;
 }
 
+.version-score-comparison {
+  margin: 10px 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 10px 12px;
+  color: var(--text);
+  font-size: 12px;
+}
+
+.report-disclaimer {
+  margin: 18px 0 0;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.6;
+}
+
 .version-comparison li {
   display: grid;
   grid-template-columns: minmax(130px, auto) auto minmax(0, 1fr);
@@ -2522,6 +2592,31 @@ textarea:focus-visible,
   clip: rect(0, 0, 0, 0);
   white-space: nowrap;
   clip-path: inset(50%);
+}
+
+.demo-mode-banner {
+  position: sticky;
+  z-index: 100;
+  top: 0;
+  padding: 10px 16px;
+  background: #fff;
+  color: #080808;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.4;
+  text-align: center;
+}
+
+.demo-mode-banner span {
+  display: block;
+  font-size: 10px;
+  font-weight: 500;
+}
+
+.demo-sample-note {
+  border-left: 2px solid #777;
+  padding-left: 9px;
+  color: #d3d3d3;
 }
 
 .login-page {
@@ -2780,6 +2875,15 @@ textarea:focus-visible,
 
   .main {
     padding: 14px 16px 28px;
+  }
+
+  .user-menu > summary {
+    gap: 0;
+    padding: 6px 9px;
+  }
+
+  .user-menu-role {
+    display: none;
   }
 
   .heading-row {
@@ -3107,5 +3211,10 @@ textarea:focus-visible,
 
   .finding-status-print {
     display: inline;
+  }
+
+  .demo-sample-note,
+  .report-disclaimer {
+    color: #333;
   }
 }

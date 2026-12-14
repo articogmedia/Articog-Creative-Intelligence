@@ -1,4 +1,5 @@
 import type { AssetCategory, ReviewFormData, ReviewSubmission, VideoType } from "../reviews/types";
+import * as demoFixtures from "../demo/fixtures";
 
 export type ProjectResponse = {
   id: string;
@@ -222,26 +223,67 @@ export class ReviewSubmissionError extends ReviewApiError {
 }
 
 const API_PREFIX = "/api/backend/api/v1";
+const DEMO_UNAVAILABLE_MESSAGE = "Not available in demo.";
+
+export function isDemoMode(): boolean {
+  return typeof document !== "undefined" &&
+    document.documentElement.dataset.demoMode === "true";
+}
+
+function demoUnavailable<T>(): Promise<T> {
+  return Promise.reject(new ReviewApiError(DEMO_UNAVAILABLE_MESSAGE, 501, "DEMO_UNAVAILABLE"));
+}
+
+function demoValue<T>(value: T | undefined): Promise<T> {
+  if (value === undefined) {
+    return Promise.reject(new ReviewApiError("This sample item is not available in demo.", 404, "DEMO_NOT_FOUND"));
+  }
+  return Promise.resolve(value);
+}
 
 export function getApiHealth(): Promise<{ status: string; service: string; processing: string }> {
+  if (isDemoMode()) {
+    return Promise.resolve({ status: "ok", service: "articog-demo", processing: "fixtures-only" });
+  }
   return fetch("/api/backend/health", { cache: "no-store" }).then((response) =>
     parseResponse<{ status: string; service: string; processing: string }>(response),
   );
 }
 
 export function getRubrics(): Promise<RubricProfileResponse[]> {
+  if (isDemoMode()) return Promise.resolve(demoFixtures.demoRubrics);
   return requestJson("/rubrics", "GET");
 }
 
 export function loginUser(email: string, password: string): Promise<{ user: AuthUserResponse }> {
+  if (isDemoMode()) return demoUnavailable();
   return requestJson("/auth/login", "POST", { email, password });
 }
 
+export async function loginDemoUser(email: string, password: string): Promise<void> {
+  const response = await fetch("/api/demo-login", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email, password }),
+    cache: "no-store",
+  });
+  await parseResponse<unknown>(response);
+}
+
 export function getCurrentUser(): Promise<AuthUserResponse> {
+  if (isDemoMode()) return Promise.resolve(demoFixtures.demoUser);
   return requestJson("/auth/me", "GET");
 }
 
 export async function logoutUser(): Promise<void> {
+  if (isDemoMode()) {
+    const response = await fetch("/api/demo-login", {
+      method: "DELETE",
+      cache: "no-store",
+    });
+    if (!response.ok) await parseResponse<never>(response);
+    return;
+  }
   const response = await fetch(`${API_PREFIX}/auth/logout`, {
     method: "POST",
     cache: "no-store",
@@ -312,6 +354,7 @@ function uploadAsset(
   onProgress: (percent: number) => void,
   endpoint = `/projects/${projectId}/assets`,
 ): Promise<AssetResponse> {
+  if (isDemoMode()) return demoUnavailable();
   return new Promise((resolve, reject) => {
     const formData = new FormData();
     formData.set("category", toApiAssetCategory(category));
@@ -340,6 +383,7 @@ function uploadAsset(
 }
 
 export async function validateVideoAsset(assetId: string): Promise<void> {
+  if (isDemoMode()) throw new ReviewApiError(DEMO_UNAVAILABLE_MESSAGE, 501, "DEMO_UNAVAILABLE");
   const response = await fetch(`${API_PREFIX}/assets/${assetId}/validate-video`, {
     method: "POST",
     cache: "no-store",
@@ -352,6 +396,7 @@ export function startReviewJob(
   assetId: string,
   idempotencyKey: string,
 ): Promise<ReviewJobResponse> {
+  if (isDemoMode()) return demoUnavailable();
   return requestJson(
     `/projects/${projectId}/jobs`,
     "POST",
@@ -365,6 +410,9 @@ export async function submitReview(
   keys: IdempotencyKeys,
   onProgress: (progress: SubmissionProgress) => void,
 ): Promise<SubmissionResult> {
+  if (isDemoMode()) {
+    throw new ReviewApiError(DEMO_UNAVAILABLE_MESSAGE, 501, "DEMO_UNAVAILABLE");
+  }
   if (!data.videoType) throw new ReviewApiError("Choose a video type before submitting.", 400, "INVALID_SETUP");
   const submission: ReviewSubmission = {
     ...data,
@@ -450,14 +498,17 @@ export async function submitReview(
 }
 
 export function getProject(projectId: string): Promise<ProjectResponse> {
+  if (isDemoMode()) return demoValue(demoFixtures.getDemoProject(projectId));
   return requestJson(`/projects/${projectId}`, "GET");
 }
 
 export function getProjects(): Promise<ProjectListItem[]> {
+  if (isDemoMode()) return Promise.resolve(demoFixtures.demoProjects);
   return requestJson("/projects?limit=100", "GET");
 }
 
 export function getProjectSummary(): Promise<ProjectSummaryResponse> {
+  if (isDemoMode()) return Promise.resolve(demoFixtures.demoProjectSummary);
   return requestJson("/projects/summary", "GET");
 }
 
@@ -474,6 +525,7 @@ export function updateProjectContext(
     creative_brief: string | null;
   }>,
 ): Promise<ProjectResponse> {
+  if (isDemoMode()) return demoUnavailable();
   return requestJson(`/projects/${projectId}/context`, "PATCH", context);
 }
 
@@ -481,6 +533,7 @@ export function updateProjectRetention(
   projectId: string,
   retentionDays: number,
 ): Promise<ProjectResponse> {
+  if (isDemoMode()) return demoUnavailable();
   return requestJson(`/projects/${projectId}/retention`, "PATCH", {
     retention_days: retentionDays,
   });
@@ -489,6 +542,7 @@ export function updateProjectRetention(
 export function getAssetDeletionLog(
   projectId: string,
 ): Promise<{ project_id: string; deletions: AssetDeletionLogResponse[] }> {
+  if (isDemoMode()) return Promise.resolve({ project_id: projectId, deletions: [] });
   return requestJson(`/projects/${projectId}/deletion-log`, "GET");
 }
 
@@ -496,14 +550,19 @@ export function deleteProjectAssets(
   projectId: string,
   confirmation: string,
 ): Promise<{ project_id: string; deleted_count: number }> {
+  if (isDemoMode()) return demoUnavailable();
   return requestJson(`/projects/${projectId}/delete-assets`, "POST", { confirmation });
 }
 
 export function getReviewJob(jobId: string): Promise<ReviewJobResponse> {
+  if (isDemoMode()) return demoValue(demoFixtures.demoJobs[jobId]);
   return requestJson(`/jobs/${jobId}`, "GET");
 }
 
 export function getSignedAssetUrl(assetId: string): Promise<SignedAssetUrlResponse> {
+  if (isDemoMode()) {
+    return Promise.resolve({ url: "#demo-sample", expires_at: "2099-01-01T00:00:00.000Z" });
+  }
   return requestJson<SignedAssetUrlResponse>(`/assets/${assetId}/signed-url`, "GET").then((response) => ({
     ...response,
     url: `/api/backend${response.url}`,
@@ -511,10 +570,12 @@ export function getSignedAssetUrl(assetId: string): Promise<SignedAssetUrlRespon
 }
 
 export function cancelReviewJob(jobId: string): Promise<ReviewJobResponse> {
+  if (isDemoMode()) return demoUnavailable();
   return requestJson(`/jobs/${jobId}/cancel`, "POST", {});
 }
 
 export function retryReviewJob(jobId: string): Promise<ReviewJobResponse> {
+  if (isDemoMode()) return demoUnavailable();
   return requestJson(`/jobs/${jobId}/retry`, "POST", {});
 }
 
@@ -522,6 +583,7 @@ export function saveCreativeDirectorAssessment(
   jobId: string,
   criteria: CreativeDirectorCriterionMark[],
 ): Promise<ReviewJobResponse> {
+  if (isDemoMode()) return demoUnavailable();
   return requestJson(`/jobs/${jobId}/creative-effectiveness`, "PATCH", { criteria });
 }
 
@@ -549,12 +611,13 @@ export type FindingResponse = {
     start_seconds: number;
     end_seconds: number;
     evidence_type: string;
-    evidence_class: "A" | "B";
+    evidence_class: "A" | "B" | "C" | "D" | "E";
     quote_or_observation: string;
   }>;
 };
 
 export function getFindings(jobId: string): Promise<{ job_id: string; findings: FindingResponse[] }> {
+  if (isDemoMode()) return demoValue(demoFixtures.demoFindingsByJob[jobId]).then((findings) => ({ job_id: jobId, findings }));
   return requestJson(`/jobs/${jobId}/findings`, "GET");
 }
 
@@ -578,10 +641,12 @@ export function updateFindingDecision(
   reviewer_email: string | null;
   created_at: string;
 }> {
+  if (isDemoMode()) return demoUnavailable();
   return requestJson(`/findings/${findingId}/decision`, "PATCH", { decision, comment });
 }
 
 export function getLabelRightsChecklist(projectId: string): Promise<LabelRightsChecklistResponse> {
+  if (isDemoMode()) return demoValue(demoFixtures.getDemoRights(projectId));
   return requestJson(`/projects/${projectId}/label-rights-checklist`, "GET");
 }
 
@@ -589,14 +654,17 @@ export function saveLabelRightsChecklist(
   projectId: string,
   checklist: LabelRightsChecklistData,
 ): Promise<LabelRightsChecklistResponse> {
+  if (isDemoMode()) return demoUnavailable();
   return requestJson(`/projects/${projectId}/label-rights-checklist`, "PATCH", checklist);
 }
 
 export function getReviewApproval(projectId: string): Promise<ReviewApprovalResponse | null> {
+  if (isDemoMode()) return Promise.resolve(null);
   return requestJson(`/projects/${projectId}/approval`, "GET");
 }
 
 export function approveReview(jobId: string): Promise<ReviewApprovalResponse> {
+  if (isDemoMode()) return demoUnavailable();
   return requestJson(`/jobs/${jobId}/approval`, "POST");
 }
 
@@ -621,6 +689,7 @@ export type VersionFindingMatchResponse = {
 };
 
 export function getProjectVersionHistory(projectId: string): Promise<VersionHistoryResponse> {
+  if (isDemoMode()) return demoValue(demoFixtures.getDemoVersions(projectId));
   return requestJson(`/projects/${projectId}/versions`, "GET");
 }
 
@@ -634,6 +703,16 @@ export function compareReviewVersions(
   after: VersionSummaryResponse;
   confirmed_matches: VersionFindingMatchResponse[];
 }> {
+  if (isDemoMode()) {
+    return demoValue(demoFixtures.getDemoVersions(projectId)).then((history) => {
+      const beforeVersion = history.versions.find((version) => version.asset.version === before);
+      const afterVersion = history.versions.find((version) => version.asset.version === after);
+      if (!beforeVersion || !afterVersion) {
+        throw new ReviewApiError("This sample version comparison is not available in demo.", 404, "DEMO_NOT_FOUND");
+      }
+      return { project_id: projectId, before: beforeVersion, after: afterVersion, confirmed_matches: [] };
+    });
+  }
   return requestJson(`/projects/${projectId}/versions/compare?before=${before}&after=${after}`, "GET");
 }
 
@@ -644,6 +723,7 @@ export function confirmVersionFindingMatch(
   beforeFindingId: string,
   afterFindingId: string,
 ): Promise<VersionFindingMatchResponse> {
+  if (isDemoMode()) return demoUnavailable();
   return requestJson(`/projects/${projectId}/versions/matches`, "PUT", {
     before_version: beforeVersion,
     after_version: afterVersion,
@@ -658,6 +738,7 @@ export function uploadRevisedVersion(
   idempotencyKey: string,
   onProgress: (percent: number) => void,
 ): Promise<AssetResponse> {
+  if (isDemoMode()) return demoUnavailable();
   return uploadAsset(
     projectId,
     "Main video",

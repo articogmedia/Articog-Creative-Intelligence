@@ -2,7 +2,7 @@
 
 import Image from "next/image";
 import { FormEvent, useEffect, useState } from "react";
-import { loginUser, ReviewApiError } from "../lib/api";
+import { isDemoMode, loginDemoUser, loginUser, ReviewApiError } from "../lib/api";
 
 export default function LoginPage() {
   const [email, setEmail] = useState("");
@@ -24,7 +24,11 @@ export default function LoginPage() {
     setError("");
     setSubmitting(true);
     try {
-      await loginUser(email, password);
+      if (isDemoMode()) {
+        await loginDemoUser(email, password);
+      } else {
+        await loginUser(email, password);
+      }
       const requestedPath = new URLSearchParams(window.location.search).get("next");
       const destination =
         requestedPath?.startsWith("/") && !requestedPath.startsWith("//")
@@ -44,6 +48,8 @@ export default function LoginPage() {
           setError("The app is not configured. Contact your administrator.");
         } else if (loginError.code === "BACKEND_UNAVAILABLE") {
           setError("The login service could not be reached. Try again shortly.");
+        } else if (loginError.code === "DEMO_SESSION_NOT_CONFIGURED") {
+          setError("Demo sign-in is not configured. Contact your administrator.");
         } else {
           setError("Sign-in failed. Please try again.");
         }

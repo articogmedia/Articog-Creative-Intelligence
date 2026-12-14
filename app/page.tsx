@@ -24,6 +24,7 @@ import FindingThumbnail from "./components/FindingThumbnail";
 import {
   getCurrentUser,
   getFindings,
+  isDemoMode,
   getProjects,
   getProjectSummary,
   getReviewJob,
@@ -67,7 +68,7 @@ type Review = {
   references: number;
 };
 
-type DashboardStatusFilter = "all" | "ready" | "must-fix" | "failed";
+type DashboardStatusFilter = "all" | "ready" | "must-fix" | "failed" | "incomplete";
 type ReviewTypeFilter = "all" | "Meta Ad" | "Brand Film";
 
 const navigation: {
@@ -247,6 +248,7 @@ function ReviewTable({
 
 export default function Home() {
   const [currentUser, setCurrentUser] = useState<AuthUserResponse | null>(null);
+  const [demoMode, setDemoMode] = useState(false);
   const [accountError, setAccountError] = useState("");
   const [logoutError, setLogoutError] = useState("");
   const [page, setPage] = useState<Page>("Dashboard");
@@ -286,6 +288,7 @@ export default function Home() {
   }, []);
 
   useEffect(() => {
+    setDemoMode(isDemoMode());
     let active = true;
     getCurrentUser()
       .then((user) => {
@@ -437,6 +440,12 @@ export default function Home() {
     setVideoError("");
     setVideoDuration(null);
     pendingSeekRef.current = null;
+    if (demoMode) {
+      setVideoError("Invented sample data: video playback is not available in demo mode.");
+      return () => {
+        active = false;
+      };
+    }
     getSignedAssetUrl(assetId)
       .then(({ url }) => {
         if (active) setVideoUrl(url);
@@ -447,7 +456,7 @@ export default function Home() {
     return () => {
       active = false;
     };
-  }, [page, detailJob?.main_asset_id]);
+  }, [demoMode, page, detailJob?.main_asset_id]);
 
   const detailCheckStatuses = Object.fromEntries(
     (detailJob?.check_results_json ?? []).map((check) => [check.check_id, check.status]),
@@ -561,7 +570,8 @@ export default function Home() {
       dashboardStatusFilter === "all" ||
       (dashboardStatusFilter === "ready" && review.readyForReview) ||
       (dashboardStatusFilter === "must-fix" && (review.mustFixCount ?? 0) > 0) ||
-      (dashboardStatusFilter === "failed" && review.status === "Checks failed");
+      (dashboardStatusFilter === "failed" && review.status === "Checks failed") ||
+      (dashboardStatusFilter === "incomplete" && review.status === "Review incomplete");
     const matchesType = reviewTypeFilter === "all" || review.type === reviewTypeFilter;
     const matchesSearch = review.name.toLocaleLowerCase().includes(reviewSearch.trim().toLocaleLowerCase());
     return matchesStatus && matchesType && matchesSearch;
@@ -574,31 +584,33 @@ export default function Home() {
     icon: LucideIcon;
   }[] = [
     {
-      label: "Total reviews",
+      label: "Reviews run",
       value: projectSummary?.total_reviews,
       filter: "all",
-      note: "Across your workspace",
+      note: "Across this workspace",
       icon: FileVideo,
     },
     {
-      label: "Ready for review",
-      value: projectSummary?.ready_for_review,
-      filter: "ready",
-      note: "Checks complete; human review required",
-      icon: ShieldCheck,
-    },
-    {
-      label: "Must-fix issues found",
+      label: "Open must-fix",
       value: projectSummary?.must_fix_findings,
       filter: "must-fix",
-      note: "In the latest review versions",
+      note: "Requires attention before a decision",
       icon: ScanEye,
     },
     {
-      label: "Failed reviews",
-      value: projectSummary?.failed,
-      filter: "failed",
-      note: "Latest technical checks did not complete",
+      label: "Awaiting human approval",
+      value: projectSummary?.ready_for_review,
+      filter: "ready",
+      note: "A score never approves a video",
+      icon: ShieldCheck,
+    },
+    {
+      label: "Checks incomplete",
+      value: projectSummary
+        ? reviews.filter((review) => review.status === "Review incomplete").length
+        : undefined,
+      filter: "incomplete",
+      note: "A missing required check blocks readiness",
       icon: CircleAlert,
     },
   ];
@@ -708,7 +720,7 @@ export default function Home() {
         <div className="sidebar-bottom">
           <div className="eyebrow">Workspace status</div>
           <div className="sidebar-status">Internal preview</div>
-          <div className="small muted">Reviews and uploaded videos are saved to your workspace.</div>
+          <div className="small muted">Human decisions remain separate from automated checks.</div>
         </div>
         <div className="small muted sidebar-footnote">
           ARTICOG CREATIVE INTELLIGENCE
@@ -731,14 +743,27 @@ export default function Home() {
           <div className="crumb">
             ARTICOG <span className="crumb-divider">/</span> {page}
           </div>
-          <div className="topbar-profile">
-            <span className="small muted">
-              {currentUser ? `${currentUser.display_name} · ${currentUser.role}` : "Loading account…"}
-            </span>
-            <button type="button" className="btn ghost" onClick={() => void signOut()}>
-              Sign out
-            </button>
-          </div>
+          <details className="topbar-profile user-menu">
+            <summary
+              aria-label={
+                currentUser
+                  ? `Account menu for ${currentUser.display_name}, ${currentUser.role}`
+                  : "Account menu"
+              }
+            >
+              <span className="user-menu-name">{currentUser?.display_name ?? "Account"}</span>
+              <span className="small muted user-menu-role">
+                {currentUser?.role ?? (accountError ? "Unavailable" : "Loading")}
+              </span>
+            </summary>
+            <div className="user-menu-panel">
+              <strong>{currentUser?.display_name ?? "Account"}</strong>
+              <span className="small muted">{currentUser?.role ?? "Account details unavailable"}</span>
+              <button type="button" className="btn ghost" onClick={() => void signOut()}>
+                Sign out
+              </button>
+            </div>
+          </details>
         </div>
         {(accountError || logoutError) && (
           <p className="error-message" role="alert">{accountError || logoutError}</p>
@@ -1010,7 +1035,7 @@ export default function Home() {
                         <ul className="finding-evidence">
                           {selectedFinding.evidence.map((evidence) => (
                             <li key={evidence.id ?? `${selectedFinding.id}-${evidence.start_seconds}`}>
-                              {evidence.start_seconds.toFixed(2)}–{evidence.end_seconds.toFixed(2)}s:{" "}
+                              {evidence.start_seconds.toFixed(2)}–{evidence.end_seconds.toFixed(2)}s · Class {evidence.evidence_class}:{" "}
                               {evidence.quote_or_observation}
                             </li>
                           ))}

@@ -13,6 +13,7 @@ import {
   confirmVersionFindingMatch,
   approveReview,
   getReviewApproval,
+  isDemoMode,
   updateProjectRetention,
   ReviewApiError,
   retryReviewJob,
@@ -377,8 +378,34 @@ function allRequiredChecksComplete(job: ReviewJobResponse | null): boolean {
   );
 }
 
+function versionStatusLabel(job: ReviewJobResponse | null): string {
+  if (!job) return "Not checked";
+  if (job.status === "failed") return "Checks failed";
+  if (job.status === "running" || job.status === "queued") return "Checks in progress";
+  if (job.status === "cancelled") return "Cancelled";
+  return job.check_results_json.some((check) => check.status === "incomplete")
+    ? "Review incomplete"
+    : "Checks complete";
+}
+
 function getCheck(job: ReviewJobResponse | null, checkId: string) {
   return job?.check_results_json.find((check) => check.check_id === checkId);
+}
+
+function getCreativeScore(job: ReviewJobResponse | null): number | null {
+  const measuredValues = getCheck(job, "creative_effectiveness")?.measured_values;
+  return isRecord(measuredValues) && typeof measuredValues.score === "number"
+    ? measuredValues.score
+    : null;
+}
+
+function getMetaObjectiveProfile(objective: string): string {
+  const normalized = objective.trim().toLowerCase();
+  if (normalized === "awareness" || normalized === "brand awareness") return "Awareness";
+  if (normalized.includes("sales")) return "Sales";
+  if (normalized === "retargeting") return "Retargeting";
+  if (normalized.includes("app install")) return "App install";
+  return "Leads (default)";
 }
 
 function findingTime(finding: FindingResponse): string {
@@ -468,6 +495,7 @@ export default function ReviewReport({
   onRightsChecklistState: (complete: boolean, failed: boolean) => void;
   onRetryFindings: () => void;
 }) {
+  const [demoMode, setDemoMode] = useState(false);
   const [project, setProject] = useState<ProjectResponse | null>(null);
   const [projectState, setProjectState] = useState<"loading" | "loaded" | "error">("loading");
   const [projectError, setProjectError] = useState("");
@@ -528,6 +556,10 @@ export default function ReviewReport({
   const [manualDeleteSaving, setManualDeleteSaving] = useState(false);
   const [manualDeleteError, setManualDeleteError] = useState("");
   const [manualDeleteMessage, setManualDeleteMessage] = useState("");
+
+  useEffect(() => {
+    setDemoMode(isDemoMode());
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -660,6 +692,17 @@ export default function ReviewReport({
     setVersionVideoUrls({});
     setVersionVideoErrors({});
     if (!selectedVersions.length) return;
+    if (demoMode) {
+      setVersionVideoErrors(
+        Object.fromEntries(
+          selectedVersions.map((version) => [
+            version.asset.id,
+            "Invented sample data: video playback is not available in demo mode.",
+          ]),
+        ),
+      );
+      return;
+    }
 
     Promise.all(
       selectedVersions.map(async (version) => {
@@ -687,7 +730,7 @@ export default function ReviewReport({
     return () => {
       active = false;
     };
-  }, [comparisonSelection.afterId, comparisonSelection.beforeId, versions]);
+  }, [comparisonSelection.afterId, comparisonSelection.beforeId, demoMode, versions]);
 
   useEffect(() => {
     setDecisionStatuses(
@@ -1342,6 +1385,11 @@ export default function ReviewReport({
                 ? projectError
                 : `${project?.video_type === "meta_ad" ? "Meta ad" : "Brand film"} · ${currentVersion ? `v${currentVersion.asset.version}` : "Video version unavailable"}`}
           </p>
+          {demoMode && (
+            <p className="small demo-sample-note" role="note">
+              Invented sample report. No real video was uploaded or reviewed.
+            </p>
+          )}
           {projectState === "error" && (
             <button type="button" className="btn ghost" onClick={() => setLoadAttempt((value) => value + 1)}>
               Try again
@@ -1374,7 +1422,13 @@ export default function ReviewReport({
       <section className="report-verdict" aria-label="Review status">
         <div>
           <span className="small muted">Review status</span>
-          <h3>{approval ? "Approved" : reviewState}</h3>
+          <h3>
+            {approval
+              ? "Approved"
+              : reviewState === "Human review required"
+                ? "Ready for human approval"
+                : reviewState}
+          </h3>
           <p>
             {approval
               ? "Human approval is recorded for this video version."
@@ -1411,10 +1465,10 @@ export default function ReviewReport({
             <button
               type="button"
               className="btn primary"
-              disabled={approvalSaving || approvalState !== "loaded"}
+              disabled={demoMode || approvalSaving || approvalState !== "loaded"}
               onClick={approveCurrentReview}
             >
-              {approvalSaving ? "Saving approval…" : "Approve"}
+              {demoMode ? "Not available in demo" : approvalSaving ? "Saving approval…" : "Approve"}
             </button>
           )}
         </div>
@@ -1481,6 +1535,11 @@ export default function ReviewReport({
           <h3 className="section-title">Findings</h3>
         </div>
         {decisionError && <p className="error-message" role="alert">{decisionError}</p>}
+        {demoMode && (
+          <p className="small demo-sample-note" role="status">
+            Finding decisions are not saved in demo mode.
+          </p>
+        )}
         {!findingsLoaded ? (
           <div className="small muted" role={findingsError ? "alert" : "status"}>
             <p>
@@ -1639,7 +1698,7 @@ export default function ReviewReport({
                                 <ul className="finding-evidence">
                                   {finding.evidence.length ? finding.evidence.map((evidence) => (
                                     <li key={evidence.id ?? `${finding.id}-${evidence.start_seconds}`}>
-                                      {evidence.start_seconds.toFixed(2)}–{evidence.end_seconds.toFixed(2)}s:{" "}
+                                      {evidence.start_seconds.toFixed(2)}–{evidence.end_seconds.toFixed(2)}s · Class {evidence.evidence_class}:{" "}
                                       {evidence.quote_or_observation}
                                     </li>
                                   )) : <li>Evidence is unavailable.</li>}
@@ -1658,7 +1717,7 @@ export default function ReviewReport({
                                     decisionStatuses[finding.id] ??
                                     finding.review_status
                                   }
-                                  disabled={decisionSaving === finding.id}
+                                  disabled={demoMode || decisionSaving === finding.id}
                                   onChange={(event) => {
                                     setDecisionSaved((current) => ({ ...current, [finding.id]: false }));
                                     const status = event.target.value as ReviewFindingStatus;
@@ -1687,7 +1746,7 @@ export default function ReviewReport({
                                       rows={2}
                                       maxLength={2000}
                                       value={decisionComments[finding.id] ?? finding.review_comment ?? ""}
-                                      disabled={decisionSaving === finding.id}
+                                      disabled={demoMode || decisionSaving === finding.id}
                                       onChange={(event) =>
                                         setDecisionComments((current) => ({
                                           ...current,
@@ -1700,6 +1759,7 @@ export default function ReviewReport({
                                       className="btn ghost"
                                       disabled={
                                         decisionSaving === finding.id ||
+                                        demoMode ||
                                         !(decisionComments[finding.id] ?? finding.review_comment ?? "").trim()
                                       }
                                       onClick={() =>
@@ -1838,7 +1898,7 @@ export default function ReviewReport({
         </div>
         <p className="small muted">
           {videoType === "meta_ad"
-            ? `Meta ad · Objective: ${project?.objective ?? "unavailable"} · Section 4.1`
+            ? `Meta ad · Objective: ${project?.objective ?? "unavailable"} · Active profile: ${getMetaObjectiveProfile(project?.objective ?? "")} · Section 4.1`
             : "Brand film · Section 4.6"}
         </p>
         <div className="creative-score-summary">
@@ -1955,6 +2015,7 @@ export default function ReviewReport({
                 )}
                 {isDirectorCriterion && (
                   <div className="creative-director-input">
+                      {demoMode && <p className="small demo-sample-note">Not available in demo.</p>}
                     {criterion.question ? (
                       <p><strong>Creative director question:</strong> {criterion.question}</p>
                     ) : (
@@ -1977,7 +2038,7 @@ export default function ReviewReport({
                       id={`creative-director-${criterion.criterion_id}`}
                       className="select creative-director-select"
                       value={directorDraft?.notApplicable ? "not_applicable" : directorDraft?.rating ?? ""}
-                      disabled={creativeSaving || job?.status !== "completed"}
+                      disabled={demoMode || creativeSaving || job?.status !== "completed"}
                       onChange={(event) => {
                         if (!directorId) return;
                         if (event.target.value === "not_applicable") {
@@ -2050,6 +2111,7 @@ export default function ReviewReport({
               type="button"
               className="btn primary"
               disabled={
+                demoMode ||
                 creativeSaving ||
                 job?.status !== "completed" ||
                 CREATIVE_DIRECTOR_CRITERION_IDS.some((criterionId) =>
@@ -2063,7 +2125,7 @@ export default function ReviewReport({
               }
               onClick={() => void saveCreativeDirectorMarks()}
             >
-              {creativeSaving ? "Saving marks…" : "Save creative director marks"}
+            {demoMode ? "Not available in demo" : creativeSaving ? "Saving marks…" : "Save creative director marks"}
             </button>
           </div>
         )}
@@ -2127,6 +2189,7 @@ export default function ReviewReport({
                 id="ai-generated-content"
                 className="select"
                 value={rights.ai_generated_content}
+                disabled={demoMode}
                 onChange={(event) => setAIGeneratedStatus(event.target.value as AIGeneratedContentStatus)}
               >
                 <option value="not_checked">Not checked</option>
@@ -2143,6 +2206,7 @@ export default function ReviewReport({
                       <input
                         type="checkbox"
                         checked={rights.ai_generated_components.includes(value)}
+                        disabled={demoMode}
                         onChange={(event) => toggleAIComponent(value, event.target.checked)}
                       />
                       {label}
@@ -2158,6 +2222,7 @@ export default function ReviewReport({
                   <select
                     className="select"
                     value={rights[key] as RightsCheckStatus}
+                    disabled={demoMode}
                     onChange={(event) =>
                       updateRights(key, event.target.value as RightsCheckStatus)
                     }
@@ -2179,10 +2244,10 @@ export default function ReviewReport({
             <button
               type="button"
               className="btn ghost"
-              disabled={!rightsDirty || rightsSaving || !rightsValid}
+              disabled={demoMode || !rightsDirty || rightsSaving || !rightsValid}
               onClick={() => void saveRights()}
             >
-              {rightsSaving ? "Saving…" : "Save checklist"}
+              {demoMode ? "Not available in demo" : rightsSaving ? "Saving…" : "Save checklist"}
             </button>
           </>
         )}
@@ -2192,12 +2257,13 @@ export default function ReviewReport({
         <div className="section-heading">
           <h3 className="section-title">Version history</h3>
           <label className="btn ghost upload-version-button">
-            {versionUploadState === "uploading" ? "Uploading…" : "Upload new version"}
+          {demoMode ? "Not available in demo" : versionUploadState === "uploading" ? "Uploading…" : "Upload new version"}
             <input
               className="visually-hidden"
               type="file"
               accept=".mp4,.mov,.webm,.m4v,video/mp4,video/quicktime,video/webm"
               disabled={
+                demoMode ||
                 versionUploadState === "uploading" ||
                 versionUploadState === "validating" ||
                 versionUploadState === "starting" ||
@@ -2211,6 +2277,11 @@ export default function ReviewReport({
             />
           </label>
         </div>
+        {demoMode && (
+          <p className="small demo-sample-note" role="status">
+            Demo mode does not accept uploads or start reviews. Sample version comparisons are invented.
+          </p>
+        )}
         {versionUploadState !== "idle" && (
           <div className="version-upload-progress" role="status">
             <p className="small">
@@ -2266,15 +2337,7 @@ export default function ReviewReport({
                 <div className="version-heading">
                   <strong>v{version.asset.version}</strong>
                   <span>{version.asset.original_filename}</span>
-                  <span className="small muted">
-                    {version.job?.status === "completed"
-                      ? "Checks complete"
-                      : version.job?.status === "failed"
-                        ? "Checks failed"
-                        : version.job?.status === "running" || version.job?.status === "queued"
-                          ? "Checks in progress"
-                          : "Not checked"}
-                  </span>
+                  <span className="small muted">{versionStatusLabel(version.job)}</span>
                 </div>
               </li>
             ))}
@@ -2336,6 +2399,11 @@ export default function ReviewReport({
                 <p className="small muted">
                   Unmatched findings are provisional resolved/new candidates. Confirm suggested same-key matches to mark findings still open; AI wording can change between reviews.
                 </p>
+                <p className="version-score-comparison">
+                  Creative score: {getCreativeScore(comparisonBefore.job) ?? "Not scored"} →{" "}
+                  {getCreativeScore(comparisonAfter.job) ?? "Not scored"}
+                  <span className="small muted"> · A score is not approval.</span>
+                </p>
                 {versionMatchLoading && <p className="small muted" role="status">Loading confirmed matches…</p>}
                 {versionMatchError && <p className="error-message" role="alert">{versionMatchError}</p>}
                 <div className="version-preview-grid">
@@ -2344,15 +2412,7 @@ export default function ReviewReport({
                       <div className="version-heading">
                         <strong>v{version.asset.version}</strong>
                         <span>{version.asset.original_filename}</span>
-                        <span className="small muted">
-                          {version.job?.status === "completed"
-                            ? "Checks complete"
-                            : version.job?.status === "failed"
-                              ? "Checks failed"
-                              : version.job?.status === "running" || version.job?.status === "queued"
-                                ? "Checks in progress"
-                                : "Not checked"}
-                        </span>
+                        <span className="small muted">{versionStatusLabel(version.job)}</span>
                       </div>
                       {versionVideoErrors[version.asset.id] ? (
                         <p className="error-message" role="alert">{versionVideoErrors[version.asset.id]}</p>
@@ -2407,7 +2467,7 @@ export default function ReviewReport({
                                       id={`match-${finding.id}`}
                                       className="select"
                                       value={draftAfterId}
-                                      disabled={versionMatchLoading || versionMatchSaving === finding.id}
+                                      disabled={demoMode || versionMatchLoading || versionMatchSaving === finding.id}
                                       onChange={(event) =>
                                         setVersionMatchDrafts((current) => ({
                                           ...current,
@@ -2438,6 +2498,7 @@ export default function ReviewReport({
                                       className="btn ghost"
                                       disabled={
                                         !draftAfterId ||
+                                        demoMode ||
                                         selectedAfterIsConfirmed ||
                                         versionMatchLoading ||
                                         versionMatchSaving === finding.id
@@ -2446,6 +2507,8 @@ export default function ReviewReport({
                                     >
                                       {versionMatchSaving === finding.id
                                         ? "Saving match…"
+                                        : demoMode
+                                          ? "Not available in demo"
                                         : selectedAfterIsConfirmed
                                           ? "Match confirmed"
                                           : "Confirm match"}
@@ -2458,8 +2521,11 @@ export default function ReviewReport({
                         </ul>
                       ) : (
                         <p className="small muted">
-                          {version.job?.status === "completed"
-                            ? "No findings recorded for this version."
+                          {version.job?.status === "completed" &&
+                          version.job.check_results_json.some((check) => check.status === "incomplete")
+                            ? "No findings recorded; some checks remain incomplete."
+                            : version.job?.status === "completed"
+                              ? "No findings recorded for this version."
                             : "Findings are unavailable until checks complete."}
                         </p>
                       )}
@@ -2610,6 +2676,9 @@ export default function ReviewReport({
           <p className="small muted">Only workspace admins can change retention settings or delete project files.</p>
         )}
       </section>
+      <p className="report-disclaimer">
+        This report is informational only. The tool does not approve a video or provide legal advice. A human reviewer decides; counsel must confirm legal applicability.
+      </p>
     </div>
   );
 }
