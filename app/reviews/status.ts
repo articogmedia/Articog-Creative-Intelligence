@@ -18,6 +18,7 @@ export type ReviewStatusInput = {
   creativeStopHold: boolean;
   notVerifiedChecks: string[];
   labelRightsComplete: boolean;
+  labelRightsFailed: boolean;
 };
 
 const REQUIRED_TECHNICAL_CHECKS = [
@@ -29,6 +30,7 @@ const REQUIRED_TECHNICAL_CHECKS = [
 ];
 
 export function deriveReviewStatus(input: ReviewStatusInput): ReviewStatus {
+  if (input.labelRightsFailed) return "Stop / hold";
   if (!input.jobStatus) return "Not started";
   if (input.jobStatus === "queued" || input.jobStatus === "running") return "In Progress";
   if (input.jobStatus === "failed") return "Checks failed";

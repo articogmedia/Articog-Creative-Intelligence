@@ -18,6 +18,7 @@ import {
   type ReviewFormData,
   type VideoType,
 } from "../reviews/types";
+import { REVIEW_RUBRICS } from "../reviews/rubrics";
 
 type ReviewWizardProps = {
   step: number;
@@ -34,29 +35,19 @@ const VIDEO_TYPE_OPTIONS: {
   name: VideoType;
   description: string;
   purpose: string;
-  criteria: string[];
+  criteria: (typeof REVIEW_RUBRICS)["meta_ad"];
 }[] = [
   {
     name: "Meta Ad",
     description: "Performance-led creative for paid social campaigns across Meta placements.",
     purpose: "Designed to earn attention and move a defined audience toward an action.",
-    criteria: [
-      "Opening hook and attention retention",
-      "Product or offer clarity",
-      "Audience relevance and message fit",
-      "Call-to-action clarity and placement readiness",
-    ],
+    criteria: REVIEW_RUBRICS.meta_ad,
   },
   {
     name: "Brand Film",
     description: "Story-led films that build brand meaning, trust and long-term recall.",
     purpose: "Designed to express a brand point of view and create a memorable emotional connection.",
-    criteria: [
-      "Narrative coherence and emotional progression",
-      "Brand voice and identity alignment",
-      "Authenticity and audience resonance",
-      "Distinctiveness and memorability",
-    ],
+    criteria: REVIEW_RUBRICS.brand_film,
   },
 ];
 
@@ -429,7 +420,11 @@ export default function ReviewWizard({
                   <p>{description}</p>
                   <p className="type-purpose">{purpose}</p>
                   <ul className="criteria-list">
-                    {criteria.map((criterion) => <li key={criterion}>{criterion}</li>)}
+                    {criteria.map((criterion) => (
+                      <li key={criterion.id}>
+                        <strong>{criterion.label}</strong>: {criterion.description}
+                      </li>
+                    ))}
                   </ul>
                   {data.videoType === name && (
                     <div className="small selected-label">Selected</div>

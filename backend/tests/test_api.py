@@ -610,6 +610,22 @@ class ReviewApiTests(unittest.TestCase):
         self.assertTrue(project_row["latest_job_ready_for_review"])
         self.assertEqual(summary["ready_for_review"], 1)
 
+        with SessionLocal() as session:
+            consent = session.scalar(
+                select(ConsentRecord).where(
+                    ConsentRecord.workspace_id == "workspace-a",
+                    ConsentRecord.project_id == project["id"],
+                    ConsentRecord.consent_type == "label_rights_checklist",
+                )
+            )
+            self.assertIsNotNone(consent)
+            consent.details_json = {**consent.details_json, "music_license": "failed"}
+            session.commit()
+        project_row, summary = readiness()
+        self.assertTrue(project_row["latest_job_label_rights_failed"])
+        self.assertFalse(project_row["latest_job_ready_for_review"])
+        self.assertEqual(summary["ready_for_review"], 0)
+
     def test_project_list_and_job_read_support_workspace_scoped_review_details(self) -> None:
         project = self.create_project()
         with SessionLocal() as session:
@@ -1226,6 +1242,22 @@ class ReviewApiTests(unittest.TestCase):
         self.assertTrue(saved.json()["complete"])
         self.assertEqual(saved.json()["checklist"]["ai_generated_components"], ["person", "voice"])
 
+        failed_checklist = {**checklist, "music_license": "failed"}
+        failed = self.client.patch(
+            f"/api/v1/projects/{project['id']}/label-rights-checklist",
+            headers=self.auth,
+            json=failed_checklist,
+        )
+        self.assertEqual(failed.status_code, 200, failed.text)
+        self.assertTrue(failed.json()["complete"])
+        self.assertEqual(failed.json()["checklist"]["music_license"], "failed")
+        project_row = next(
+            row
+            for row in self.client.get("/api/v1/projects", headers=self.auth).json()
+            if row["id"] == project["id"]
+        )
+        self.assertTrue(project_row["latest_job_label_rights_failed"])
+
         with SessionLocal() as session:
             record = session.scalar(
                 select(ConsentRecord).where(
@@ -1237,6 +1269,7 @@ class ReviewApiTests(unittest.TestCase):
             self.assertIsNotNone(record)
             self.assertTrue(record.granted)
             self.assertEqual(record.details_json["client_sign_off"], "confirmed")
+            self.assertEqual(record.details_json["music_license"], "failed")
 
         hidden = self.client.get(
             f"/api/v1/projects/{project['id']}/label-rights-checklist",

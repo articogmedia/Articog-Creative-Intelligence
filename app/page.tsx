@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Image from "next/image";
 import {
   Activity,
@@ -60,6 +60,7 @@ type Review = {
   creativeScoreAvailable: boolean;
   creativeStopHold: boolean;
   labelRightsComplete: boolean;
+  labelRightsFailed: boolean;
   references: number;
 };
 
@@ -125,6 +126,7 @@ function mapProjectStatus(project: ProjectListItem): ReviewStatus {
     creativeStopHold: project.latest_job_creative_has_stop_hold,
     notVerifiedChecks: project.latest_job_not_verified_checks,
     labelRightsComplete: project.latest_job_label_rights_complete,
+    labelRightsFailed: project.latest_job_label_rights_failed,
   });
 }
 
@@ -257,6 +259,11 @@ export default function Home() {
   const [detailJob, setDetailJob] = useState<ReviewJobResponse | null>(null);
   const [detailFindings, setDetailFindings] = useState<FindingResponse[]>([]);
   const [detailRightsComplete, setDetailRightsComplete] = useState(false);
+  const [detailRightsFailed, setDetailRightsFailed] = useState(false);
+  const handleRightsChecklistState = useCallback((complete: boolean, failed: boolean) => {
+    setDetailRightsComplete(complete);
+    setDetailRightsFailed(failed);
+  }, []);
   const [findingsLoaded, setFindingsLoaded] = useState(false);
   const [detailError, setDetailError] = useState("");
   const [detailRetry, setDetailRetry] = useState(0);
@@ -303,6 +310,7 @@ export default function Home() {
             creativeScoreAvailable: project.latest_job_creative_score_available,
             creativeStopHold: project.latest_job_creative_has_stop_hold,
             labelRightsComplete: project.latest_job_label_rights_complete,
+            labelRightsFailed: project.latest_job_label_rights_failed,
             references: project.reference_count,
           })),
         );
@@ -335,6 +343,7 @@ export default function Home() {
       setDetailJob(null);
       setDetailFindings([]);
       setDetailRightsComplete(false);
+      setDetailRightsFailed(false);
       setFindingsLoaded(false);
       setDetailError("");
       setSelectedFindingId(null);
@@ -347,6 +356,7 @@ export default function Home() {
     setDetailJob(null);
     setDetailFindings([]);
     setDetailRightsComplete(false);
+    setDetailRightsFailed(false);
     setFindingsLoaded(false);
     setDetailError("");
     setSelectedFindingId(null);
@@ -462,6 +472,7 @@ export default function Home() {
         creativeStopHold: detailCreativeStopHold,
         notVerifiedChecks: detailNotVerifiedChecks,
         labelRightsComplete: detailRightsComplete,
+        labelRightsFailed: detailRightsFailed,
       });
 
   const pageTitle: Record<Page, string> = {
@@ -618,6 +629,7 @@ export default function Home() {
                 creativeStopHold: review.creativeStopHold,
                 notVerifiedChecks: review.notVerifiedChecks,
                 labelRightsComplete: review.labelRightsComplete,
+                labelRightsFailed: review.labelRightsFailed,
               }),
               mustFixCount: job.status === "completed" ? review.mustFixCount : 0,
               readyForReview: false,
@@ -971,7 +983,7 @@ export default function Home() {
                   onFindingDecisionSaved={onFindingDecisionSaved}
                   onReviewJobStarted={onReviewJobStarted}
                   onCreativeAssessmentUpdated={(updatedJob) => setDetailJob(updatedJob)}
-                  onRightsChecklistState={setDetailRightsComplete}
+                  onRightsChecklistState={handleRightsChecklistState}
                   onRetryFindings={() => setDetailRetry((attempt) => attempt + 1)}
                 />
               </>

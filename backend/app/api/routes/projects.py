@@ -125,6 +125,16 @@ def _label_rights_complete(record: ConsentRecord | None) -> bool:
     )
 
 
+def _label_rights_has_failure(record: ConsentRecord | None) -> bool:
+    if record is None or not isinstance(record.details_json, dict):
+        return False
+    try:
+        checklist = LabelRightsChecklistData.model_validate(record.details_json)
+    except ValidationError:
+        return False
+    return any(value == "failed" for value in checklist.model_dump(mode="json").values())
+
+
 def _latest_check_statuses(check_results: list[dict] | None) -> dict[str, str]:
     return {
         str(result["check_id"]): str(result["status"])
@@ -172,6 +182,7 @@ def list_projects(
             )
         )
         label_rights_complete = _label_rights_complete(rights_record)
+        label_rights_failed = _label_rights_has_failure(rights_record)
         must_fix_count = None
         check_results = latest_job.check_results_json if latest_job is not None else []
         not_verified_checks = _not_verified_checks(check_results)
@@ -213,6 +224,7 @@ def list_projects(
                     and must_fix_count == 0
                     and _all_required_checks_complete(check_results)
                     and label_rights_complete
+                    and not label_rights_failed
                 ),
                 latest_job_check_statuses=check_statuses,
                 latest_job_creative_coverage=coverage,
@@ -220,6 +232,7 @@ def list_projects(
                 latest_job_creative_has_stop_hold=creative_has_stop_hold,
                 latest_job_not_verified_checks=not_verified_checks,
                 latest_job_label_rights_complete=label_rights_complete,
+                latest_job_label_rights_failed=label_rights_failed,
                 reference_count=reference_count or 0,
             )
         )
@@ -339,6 +352,10 @@ def get_project_summary(workspace: WorkspaceDep, session: SessionDep) -> Project
         record.project_id: _label_rights_complete(record)
         for record in rights_records
     }
+    rights_failed_by_project = {
+        record.project_id: _label_rights_has_failure(record)
+        for record in rights_records
+    }
     ready_for_review = sum(
         1
         for project_id, job_status, check_results, has_must_fix in latest_job_rows
@@ -346,6 +363,7 @@ def get_project_summary(workspace: WorkspaceDep, session: SessionDep) -> Project
         and not has_must_fix
         and _all_required_checks_complete(check_results)
         and rights_complete_by_project.get(project_id, False)
+        and not rights_failed_by_project.get(project_id, False)
     )
     return ProjectSummaryRead(
         total_reviews=row.total_reviews,

@@ -66,6 +66,7 @@ class RightsCheckStatus(StrEnum):
     NOT_CHECKED = "not_checked"
     CONFIRMED = "confirmed"
     NOT_APPLICABLE = "not_applicable"
+    FAILED = "failed"
 
 
 class AIGeneratedContentStatus(StrEnum):
@@ -173,6 +174,7 @@ class ProjectListItem(ApiSchema):
     latest_job_creative_has_stop_hold: bool = False
     latest_job_not_verified_checks: list[str] = Field(default_factory=list)
     latest_job_label_rights_complete: bool = False
+    latest_job_label_rights_failed: bool = False
     reference_count: int = Field(ge=0)
 
 

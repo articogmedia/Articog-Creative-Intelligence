@@ -30,6 +30,7 @@ export type ProjectListItem = {
   latest_job_creative_has_stop_hold: boolean;
   latest_job_not_verified_checks: string[];
   latest_job_label_rights_complete: boolean;
+  latest_job_label_rights_failed: boolean;
   reference_count: number;
 };
 
@@ -42,7 +43,7 @@ export type ProjectSummaryResponse = {
   must_fix_findings: number;
 };
 
-export type RightsCheckStatus = "not_checked" | "confirmed" | "not_applicable";
+export type RightsCheckStatus = "not_checked" | "confirmed" | "not_applicable" | "failed";
 export type AIGeneratedContentStatus = "not_checked" | "none" | "present";
 export type AIGeneratedComponent = "person" | "voice" | "place" | "product" | "event";
 

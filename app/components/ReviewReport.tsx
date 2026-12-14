@@ -295,6 +295,7 @@ const STATUS_OPTIONS: { value: RightsCheckStatus; label: string }[] = [
   { value: "not_checked", label: "Not checked" },
   { value: "confirmed", label: "Confirmed" },
   { value: "not_applicable", label: "Not applicable" },
+  { value: "failed", label: "Failed / not cleared" },
 ];
 
 function displayError(error: unknown, fallback: string): string {
@@ -392,7 +393,7 @@ export default function ReviewReport({
   ) => void;
   onReviewJobStarted: (job: ReviewJobResponse) => void;
   onCreativeAssessmentUpdated: (job: ReviewJobResponse) => void;
-  onRightsChecklistState: (complete: boolean) => void;
+  onRightsChecklistState: (complete: boolean, failed: boolean) => void;
   onRetryFindings: () => void;
 }) {
   const [project, setProject] = useState<ProjectResponse | null>(null);
@@ -445,7 +446,7 @@ export default function ReviewReport({
     setRights(EMPTY_CHECKLIST);
     setRightsLoadState("loading");
     setRightsError("");
-    onRightsChecklistState(false);
+    onRightsChecklistState(false, false);
     setRightsDirty(false);
     setRightsSaveMessage("");
     getProject(projectId)
@@ -465,13 +466,16 @@ export default function ReviewReport({
         if (!active) return;
         setRights(response.checklist);
         setRightsLoadState("loaded");
-        onRightsChecklistState(response.complete);
+        onRightsChecklistState(
+          response.complete,
+          RIGHTS_ITEMS.some(({ key }) => response.checklist[key] === "failed"),
+        );
       })
       .catch((error: unknown) => {
         if (!active) return;
         setRightsLoadState("error");
         setRightsError(displayError(error, "Could not load label and rights checks. Try again."));
-        onRightsChecklistState(false);
+        onRightsChecklistState(false, false);
       });
 
     return () => {
@@ -608,6 +612,9 @@ export default function ReviewReport({
     rightsLoadState === "loaded" &&
     rights.ai_generated_content !== "not_checked" &&
     RIGHTS_ITEMS.every(({ key }) => rights[key] !== "not_checked");
+  const rightsFailed =
+    rightsLoadState === "loaded" &&
+    RIGHTS_ITEMS.some(({ key }) => rights[key] === "failed");
   const rightsValid =
     rights.ai_generated_content !== "present" || rights.ai_generated_components.length > 0;
   const hasMustFix = counts.must_fix > 0;
@@ -616,8 +623,9 @@ export default function ReviewReport({
     creativeCheck?.status === "complete" &&
     creativeAssessment?.coverage.percent === 100 &&
     !hasCreativeStopHold &&
+    !rightsFailed &&
     notVerifiedChecks.length === 0;
-  const creativeScoreStatus = hasCreativeStopHold
+  const creativeScoreStatus = rightsFailed || hasCreativeStopHold
     ? "Stop / hold"
     : hasMustFix
       ? "Fix first"
@@ -650,11 +658,14 @@ export default function ReviewReport({
         creativeStopHold: hasCreativeStopHold,
         notVerifiedChecks,
         labelRightsComplete: rightsComplete,
+        labelRightsFailed: rightsFailed,
       });
   const verdictExplanation = job?.status === "failed"
       ? "Checks failed. Resolve the error and run them again."
       : job?.status === "cancelled"
         ? "Checks were cancelled and have not completed."
+        : rightsFailed
+          ? "A label or rights check failed or has not been cleared. Resolve it before human review."
         : hasMustFix
           ? "Must-fix findings block a ready candidate, regardless of the creative score."
           : hasCreativeStopHold
@@ -887,7 +898,10 @@ export default function ReviewReport({
       setRights(response.checklist);
       setRightsDirty(false);
       setRightsSaveMessage("Label and rights checks saved.");
-      onRightsChecklistState(response.complete);
+      onRightsChecklistState(
+        response.complete,
+        RIGHTS_ITEMS.some(({ key }) => response.checklist[key] === "failed"),
+      );
     } catch (error) {
       setRightsError(displayError(error, "Could not save label and rights checks. Try again."));
     } finally {
@@ -1534,6 +1548,12 @@ export default function ReviewReport({
             ))}
           </div>
         ) : null}
+        {rightsFailed && (
+          <div className="creative-stop-hold" role="alert">
+            <strong>Stop / hold</strong>
+            <p>A label or rights check failed or has not been cleared.</p>
+          </div>
+        )}
         <div className="creative-criteria-list">
           {REVIEW_RUBRICS[videoType].map((criterion) => {
             const result = creativeAssessment?.criteria.find(
