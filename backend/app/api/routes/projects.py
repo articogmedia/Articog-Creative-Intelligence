@@ -87,6 +87,7 @@ def list_projects(
                 Asset.workspace_id == workspace.workspace_id,
                 Asset.project_id == project.id,
                 Asset.category != "main_video",
+                Asset.deleted_at.is_(None),
             )
         )
         rights_record = session.scalar(

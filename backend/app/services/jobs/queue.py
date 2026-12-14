@@ -22,6 +22,12 @@ def create_celery_app() -> Celery:
         worker_prefetch_multiplier=1,
         task_track_started=True,
         result_expires=3600,
+        beat_schedule={
+            "purge-expired-project-assets-daily": {
+                "task": "articog.retention.cleanup_expired_assets",
+                "schedule": 60 * 60 * 24,
+            },
+        },
     )
     return app
 

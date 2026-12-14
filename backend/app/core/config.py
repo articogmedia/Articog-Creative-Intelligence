@@ -36,7 +36,6 @@ class Settings(BaseSettings):
     allowed_origins: list[str] = Field(
         default_factory=lambda: ["http://localhost:3000", "http://127.0.0.1:3000"]
     )
-    api_tokens_json: str = Field(default="{}", validation_alias="ARTICOG_API_TOKENS_JSON")
     safe_zone_config_json: str = Field(
         default='{"reels":{"top":14,"bottom":35,"side":6}}',
         validation_alias="ARTICOG_SAFE_ZONE_CONFIG_JSON",
@@ -80,20 +79,6 @@ class Settings(BaseSettings):
             configured_placements.add(key)
             result[key] = SafeZoneMargins.model_validate(margins)
         return result
-
-    @property
-    def api_tokens(self) -> dict[str, str]:
-        try:
-            parsed: Any = json.loads(self.api_tokens_json)
-        except json.JSONDecodeError as error:
-            raise ValueError("ARTICOG_API_TOKENS_JSON must be a JSON object") from error
-        if not isinstance(parsed, dict) or not all(
-            isinstance(token, str) and token and isinstance(workspace, str) and workspace
-            for token, workspace in parsed.items()
-        ):
-            raise ValueError("ARTICOG_API_TOKENS_JSON must map non-empty tokens to workspace IDs")
-        return parsed
-
 
 @lru_cache
 def get_settings() -> Settings:

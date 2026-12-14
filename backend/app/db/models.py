@@ -4,6 +4,7 @@ import uuid
 from sqlalchemy import (
     Boolean,
     BigInteger,
+    CheckConstraint,
     DateTime,
     ForeignKey,
     Index,
@@ -45,6 +46,7 @@ class Project(Base):
     language: Mapped[str] = mapped_column(String(120), nullable=False)
     production_stage: Mapped[str] = mapped_column(String(40), nullable=False)
     creative_brief: Mapped[str | None] = mapped_column(Text, nullable=True)
+    retention_days: Mapped[int] = mapped_column(Integer, default=30, server_default="30", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
     assets: Mapped[list["Asset"]] = relationship(back_populates="project", cascade="all, delete-orphan")
     jobs: Mapped[list["ReviewJob"]] = relationship(back_populates="project", cascade="all, delete-orphan")
@@ -70,6 +72,7 @@ class Asset(Base):
     validated: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     metadata_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     project: Mapped[Project] = relationship(back_populates="assets")
     references: Mapped[list["ProjectReference"]] = relationship(
         back_populates="asset", cascade="all, delete-orphan"
@@ -129,6 +132,11 @@ class ReviewApproval(Base):
     asset_id: Mapped[str] = mapped_column(ForeignKey("assets.id", ondelete="CASCADE"), nullable=False)
     asset_version: Mapped[int] = mapped_column(Integer, nullable=False)
     reviewer_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    reviewer_user_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    reviewer_user: Mapped["User | None"] = relationship(foreign_keys=[reviewer_user_id])
     approved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
 
@@ -197,6 +205,11 @@ class ReviewerDecision(Base):
     workspace_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
     finding_id: Mapped[str] = mapped_column(ForeignKey("findings.id", ondelete="CASCADE"), nullable=False)
     reviewer_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    reviewer_user_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    reviewer_user: Mapped["User | None"] = relationship(foreign_keys=[reviewer_user_id])
     decision: Mapped[str] = mapped_column(String(32), nullable=False)
     comment: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
@@ -257,3 +270,59 @@ class OutcomeRecord(Base):
     metric_name: Mapped[str] = mapped_column(String(120), nullable=False)
     value_json: Mapped[dict] = mapped_column(JSON, nullable=False)
     observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
+class User(Base):
+    __tablename__ = "users"
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "email", name="uq_users_workspace_email"),
+        CheckConstraint("role IN ('admin', 'reviewer', 'editor')", name="ck_users_role"),
+        Index("ix_users_workspace", "workspace_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    workspace_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    email: Mapped[str] = mapped_column(String(320), nullable=False)
+    display_name: Mapped[str] = mapped_column(String(160), nullable=False)
+    password_hash: Mapped[str] = mapped_column(String(512), nullable=False)
+    role: Mapped[str] = mapped_column(String(24), nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
+class LoginSession(Base):
+    __tablename__ = "login_sessions"
+    __table_args__ = (Index("ix_login_sessions_expires_at", "expires_at"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class LoginAttempt(Base):
+    __tablename__ = "login_attempts"
+    __table_args__ = (Index("ix_login_attempts_key_created", "key_hash", "created_at"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    key_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
+class AssetDeletionLog(Base):
+    __tablename__ = "asset_deletion_logs"
+    __table_args__ = (
+        Index("ix_asset_deletion_logs_workspace_project", "workspace_id", "project_id", "deleted_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    workspace_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    project_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    asset_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    asset_category: Mapped[str] = mapped_column(String(48), nullable=False)
+    uploaded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    deleted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    retention_days: Mapped[int] = mapped_column(Integer, nullable=False)
+    reason: Mapped[str] = mapped_column(String(24), nullable=False)
+    deleted_by_user_id: Mapped[str | None] = mapped_column(String(36), nullable=True)

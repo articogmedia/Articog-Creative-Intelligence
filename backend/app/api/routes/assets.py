@@ -5,19 +5,18 @@ from pathlib import Path
 from urllib.parse import urlencode
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, File, Form, Header, HTTPException, Query, UploadFile, status
 from fastapi.responses import FileResponse
-from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy import func, select
 
-from app.api.deps import SessionDep, WorkspaceDep
+from app.api.deps import AdminDep, CurrentUserDep, SessionDep, WorkspaceDep
 from app.core.config import get_settings
-from app.core.security import bearer_scheme, workspace_for_token
 from app.db.models import Asset, ProjectReference
 from app.schemas.reviews import AssetCategory, AssetRead, SignedAssetUrl, VideoValidationRead
 from app.services.approvals import invalidate_project_approval
 from app.services.media.ffmpeg import probe_video
 from app.services.projects import get_project
+from app.services.retention import manually_delete_asset
 from app.services.uploads import delete_storage_file, store_upload
 
 router = APIRouter(tags=["assets"])
@@ -29,6 +28,7 @@ def _read_asset(asset_id: UUID, workspace_id: str, session: SessionDep) -> Asset
         select(Asset).where(
             Asset.id == str(asset_id),
             Asset.workspace_id == workspace_id,
+            Asset.deleted_at.is_(None),
         )
     )
     if asset is None:
@@ -60,6 +60,11 @@ async def upload_asset(
         await upload.close()
         if existing.project_id != project.id or existing.category != category.value:
             raise HTTPException(status_code=409, detail={"code": "IDEMPOTENCY_KEY_CONFLICT"})
+        if existing.deleted_at is not None:
+            raise HTTPException(
+                status_code=410,
+                detail={"code": "ASSET_CONTENT_EXPIRED", "message": "The asset content has been deleted."},
+            )
         return existing
 
     storage_key, size_bytes, filename, media_type = await store_upload(
@@ -142,33 +147,28 @@ def create_signed_asset_url(asset_id: UUID, workspace: WorkspaceDep, session: Se
 @router.get("/assets/{asset_id}/download")
 def download_asset(
     asset_id: UUID,
+    user: CurrentUserDep,
     session: SessionDep,
-    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
     workspace_id: str | None = Query(default=None, alias="workspace"),
     expires: int | None = None,
     signature: str | None = None,
 ) -> FileResponse:
-    if credentials is not None:
-        workspace = workspace_for_token(credentials.credentials)
-        resolved_workspace_id = workspace.workspace_id
-    else:
-        settings = get_settings()
-        if (
-            workspace_id is None
-            or expires is None
-            or signature is None
-            or len(settings.asset_signing_secret) < 32
-            or expires < int(datetime.now(timezone.utc).timestamp())
-            or expires > int(datetime.now(timezone.utc).timestamp()) + SIGNED_URL_TTL_SECONDS
-        ):
-            raise HTTPException(status_code=403, detail={"code": "SIGNED_URL_INVALID"})
-        message = f"{asset_id}.{workspace_id}.{expires}".encode()
-        expected = hmac.new(settings.asset_signing_secret.encode(), message, hashlib.sha256).hexdigest()
-        if not hmac.compare_digest(signature, expected):
-            raise HTTPException(status_code=403, detail={"code": "SIGNED_URL_INVALID"})
-        resolved_workspace_id = workspace_id
+    settings = get_settings()
+    if (
+        workspace_id != user.workspace_id
+        or expires is None
+        or signature is None
+        or len(settings.asset_signing_secret) < 32
+        or expires < int(datetime.now(timezone.utc).timestamp())
+        or expires > int(datetime.now(timezone.utc).timestamp()) + SIGNED_URL_TTL_SECONDS
+    ):
+        raise HTTPException(status_code=403, detail={"code": "SIGNED_URL_INVALID"})
+    message = f"{asset_id}.{workspace_id}.{expires}".encode()
+    expected = hmac.new(settings.asset_signing_secret.encode(), message, hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(signature, expected):
+        raise HTTPException(status_code=403, detail={"code": "SIGNED_URL_INVALID"})
 
-    asset = _read_asset(asset_id, resolved_workspace_id, session)
+    asset = _read_asset(asset_id, user.workspace_id, session)
     root = Path(get_settings().private_storage_dir).resolve()
     path = Path(asset.storage_key).resolve()
     if root not in path.parents:
@@ -184,7 +184,13 @@ def download_asset(
 
 
 @router.delete("/assets/{asset_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_asset(asset_id: UUID, workspace: WorkspaceDep, session: SessionDep) -> None:
+def delete_asset(
+    asset_id: UUID,
+    admin: AdminDep,
+    workspace: WorkspaceDep,
+    session: SessionDep,
+    confirmation: str | None = Header(default=None, alias="X-Confirm-Delete"),
+) -> None:
     asset = _read_asset(asset_id, workspace.workspace_id, session)
     if asset.category == AssetCategory.MAIN_VIDEO.value and asset.version > 1:
         raise HTTPException(status_code=409, detail={"code": "VERSION_IN_USE"})
@@ -199,10 +205,20 @@ def delete_asset(asset_id: UUID, workspace: WorkspaceDep, session: SessionDep) -
         )
         if used_by_job is not None:
             raise HTTPException(status_code=409, detail={"code": "ASSET_IN_USE"})
-    storage_key = asset.storage_key
-    session.delete(asset)
-    session.commit()
-    delete_storage_file(storage_key)
+    if confirmation != "yes":
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "code": "DELETE_CONFIRMATION_REQUIRED",
+                "message": "Confirm this deletion with X-Confirm-Delete: yes.",
+            },
+        )
+    manually_delete_asset(
+        session,
+        asset,
+        asset.project.retention_days,
+        admin.user_id,
+    )
 
 
 @router.post(

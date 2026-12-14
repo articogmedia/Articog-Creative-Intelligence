@@ -6,12 +6,14 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.api.routes.approvals import router as approvals_router
+from app.api.routes.auth import router as auth_router
 from app.api.routes.assets import router as assets_router
 from app.api.routes.findings import router as findings_router
 from app.api.routes.health import router as health_router
 from app.api.routes.jobs import router as jobs_router
 from app.api.routes.label_rights import router as label_rights_router
 from app.api.routes.projects import router as projects_router
+from app.api.routes.retention import router as retention_router
 from app.api.routes.versions import router as versions_router
 from app.core.config import get_settings
 
@@ -22,13 +24,16 @@ app = FastAPI(
     title=settings.app_name,
     version="1.0.0",
     description="Authenticated project, asset, review-job and evidence API.",
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
 )
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.allowed_origins,
-    allow_credentials=False,
+    allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type", "Idempotency-Key"],
+    allow_headers=["Authorization", "Content-Type", "Idempotency-Key", "X-Confirm-Delete"],
 )
 
 
@@ -50,6 +55,7 @@ async def internal_error_handler(request: Request, error: Exception) -> JSONResp
     )
 
 
+app.include_router(auth_router, prefix="/api/v1")
 app.include_router(health_router)
 for router in (
     projects_router,
@@ -59,5 +65,6 @@ for router in (
     findings_router,
     label_rights_router,
     versions_router,
+    retention_router,
 ):
     app.include_router(router, prefix="/api/v1")

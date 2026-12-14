@@ -62,6 +62,12 @@ class FindingReviewStatus(StrEnum):
     INTENTIONAL = "intentional"
 
 
+class UserRole(StrEnum):
+    ADMIN = "admin"
+    REVIEWER = "reviewer"
+    EDITOR = "editor"
+
+
 class RightsCheckStatus(StrEnum):
     NOT_CHECKED = "not_checked"
     CONFIRMED = "confirmed"
@@ -155,6 +161,7 @@ class ProjectCreateRequest(ApiSchema):
     language: str = Field(min_length=1, max_length=120)
     production_stage: str = Field(min_length=1, max_length=40)
     creative_brief: str | None = Field(default=None, max_length=5000)
+    retention_days: int = Field(default=30, ge=1, le=3650)
 
 
 class ProjectContextUpdate(ApiSchema):
@@ -179,6 +186,7 @@ class ProjectRead(ApiSchema):
     language: str
     production_stage: str
     creative_brief: str | None
+    retention_days: int = Field(ge=1, le=3650)
     created_at: datetime
 
 
@@ -221,6 +229,7 @@ class AssetRead(ApiSchema):
     version: int
     validated: bool
     created_at: datetime
+    deleted_at: datetime | None = None
 
 
 class SignedAssetUrl(ApiSchema):
@@ -312,7 +321,54 @@ class ReviewApprovalRead(ApiSchema):
     asset_id: UUID
     asset_version: int = Field(ge=1)
     reviewer_id: str
+    reviewer_name: str | None = None
+    reviewer_email: str | None = None
     approved_at: datetime
+
+
+class AuthLoginRequest(ApiSchema):
+    email: str = Field(min_length=3, max_length=320, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+    password: str = Field(min_length=1, max_length=1024)
+
+
+class AuthUserRead(ApiSchema):
+    id: str
+    email: str
+    display_name: str
+    workspace_id: str
+    role: UserRole
+
+
+class AuthLoginRead(ApiSchema):
+    user: AuthUserRead
+
+
+class ProjectRetentionUpdate(ApiSchema):
+    retention_days: int = Field(ge=1, le=3650)
+
+
+class ManualProjectAssetDeletionRequest(ApiSchema):
+    confirmation: str = Field(min_length=1, max_length=160)
+
+
+class AssetDeletionLogRead(ApiSchema):
+    asset_id: str
+    asset_category: AssetCategory
+    uploaded_at: datetime
+    deleted_at: datetime
+    retention_days: int = Field(ge=1, le=3650)
+    reason: str
+    deleted_by_user_id: str | None
+
+
+class AssetDeletionLogListRead(ApiSchema):
+    project_id: UUID
+    deletions: list[AssetDeletionLogRead] = Field(default_factory=list)
+
+
+class ManualProjectAssetDeletionRead(ApiSchema):
+    project_id: UUID
+    deleted_count: int = Field(ge=0)
 
 
 class Evidence(ApiSchema):
@@ -337,6 +393,9 @@ class FindingRead(ApiSchema):
     comparison_key: str = Field(min_length=1, max_length=64)
     review_status: FindingReviewStatus = FindingReviewStatus.OPEN
     review_comment: str | None = None
+    reviewer_id: str | None = None
+    reviewer_name: str | None = None
+    reviewer_email: str | None = None
     code: str
     category: Literal["technical", "visual", "review"]
     severity: FindingSeverity
@@ -373,6 +432,9 @@ class ReviewerDecisionUpdate(ApiSchema):
 
 class ReviewerDecisionRead(ApiSchema):
     finding_id: UUID
+    reviewer_id: str
+    reviewer_name: str | None = None
+    reviewer_email: str | None = None
     decision: ReviewerDecisionValue
     comment: str | None
     created_at: datetime

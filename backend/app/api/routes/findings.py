@@ -34,6 +34,17 @@ def _read_finding(
         comparison_key=finding.dedupe_key,
         review_status=review_status,
         review_comment=decision.comment if decision is not None else None,
+        reviewer_id=decision.reviewer_id if decision is not None else None,
+        reviewer_name=(
+            decision.reviewer_user.display_name
+            if decision is not None and decision.reviewer_user is not None
+            else None
+        ),
+        reviewer_email=(
+            decision.reviewer_user.email
+            if decision is not None and decision.reviewer_user is not None
+            else None
+        ),
         code=finding.code,
         category=finding.category,
         severity=finding.severity,
@@ -104,7 +115,7 @@ def update_reviewer_decision(
     payload: ReviewerDecisionUpdate,
     workspace: WorkspaceDep,
     session: SessionDep,
-) -> ReviewerDecision:
+) -> ReviewerDecisionRead:
     finding = session.scalar(
         select(Finding).where(
             Finding.id == str(finding_id),
@@ -124,7 +135,8 @@ def update_reviewer_decision(
         decision = ReviewerDecision(
             workspace_id=workspace.workspace_id,
             finding_id=finding.id,
-            reviewer_id=workspace.workspace_id,
+            reviewer_id=workspace.user_id,
+            reviewer_user_id=workspace.user_id,
             decision=payload.decision.value,
             comment=payload.comment,
         )
@@ -133,7 +145,11 @@ def update_reviewer_decision(
         changed = (
             decision.decision != payload.decision.value
             or decision.comment != payload.comment
+            or decision.reviewer_id != workspace.user_id
+            or decision.reviewer_user_id != workspace.user_id
         )
+        decision.reviewer_id = workspace.user_id
+        decision.reviewer_user_id = workspace.user_id
         decision.decision = payload.decision.value
         decision.comment = payload.comment
     if changed:
@@ -142,4 +158,13 @@ def update_reviewer_decision(
             invalidate_project_approval(session, workspace.workspace_id, job.project_id)
     session.commit()
     session.refresh(decision)
-    return decision
+    reviewer = decision.reviewer_user
+    return ReviewerDecisionRead(
+        finding_id=decision.finding_id,
+        reviewer_id=decision.reviewer_id,
+        reviewer_name=reviewer.display_name if reviewer is not None else None,
+        reviewer_email=reviewer.email if reviewer is not None else None,
+        decision=decision.decision,
+        comment=decision.comment,
+        created_at=decision.created_at,
+    )

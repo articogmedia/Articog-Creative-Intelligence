@@ -12,7 +12,6 @@ os.environ["PRIVATE_STORAGE_DIR"] = str(Path(test_root.name) / "private")
 os.environ["REDIS_URL"] = ""
 os.environ["GEMINI_API_KEY"] = ""
 os.environ["ASSET_SIGNING_SECRET"] = "test-only-signing-secret-that-is-long-enough"
-os.environ["ARTICOG_API_TOKENS_JSON"] = '{"test-token-a":"workspace-a","test-token-b":"workspace-b"}'
 
 from fastapi.testclient import TestClient
 import httpx
@@ -20,7 +19,7 @@ from sqlalchemy import select
 
 from app.db.base import Base
 from app.db import models  # noqa: F401
-from app.db.models import Asset, ConsentRecord, EvidenceRecord, Finding, ReviewerDecision, ReviewJob
+from app.db.models import Asset, ConsentRecord, EvidenceRecord, Finding, ReviewerDecision, ReviewJob, User
 from app.db.session import SessionLocal, engine
 from app.main import app
 from app.services.ai.providers import (
@@ -34,6 +33,10 @@ from app.services.ai.providers import (
     ProviderReference,
 )
 from app.services.ai.gemini import GeminiProvider
+from app.services.auth import hash_password
+
+TEST_PASSWORD = "Correct-Horse-Battery"
+TEST_PASSWORD_HASH = hash_password(TEST_PASSWORD)
 
 
 class ReviewApiTests(unittest.TestCase):
@@ -41,11 +44,80 @@ class ReviewApiTests(unittest.TestCase):
         Base.metadata.drop_all(bind=engine)
         Base.metadata.create_all(bind=engine)
         self.assertIn(models.Project.__tablename__, Base.metadata.tables)
+        with SessionLocal() as session:
+            users = [
+                User(
+                    workspace_id="workspace-a",
+                    email="admin@example.test",
+                    display_name="Workspace Admin",
+                    password_hash=TEST_PASSWORD_HASH,
+                    role="admin",
+                ),
+                User(
+                    workspace_id="workspace-a",
+                    email="reviewer@example.test",
+                    display_name="Workspace Reviewer",
+                    password_hash=TEST_PASSWORD_HASH,
+                    role="reviewer",
+                ),
+                User(
+                    workspace_id="workspace-a",
+                    email="editor@example.test",
+                    display_name="Workspace Editor",
+                    password_hash=TEST_PASSWORD_HASH,
+                    role="editor",
+                ),
+                User(
+                    workspace_id="workspace-b",
+                    email="other-admin@example.test",
+                    display_name="Other Workspace Admin",
+                    password_hash=TEST_PASSWORD_HASH,
+                    role="admin",
+                ),
+            ]
+            session.add_all(users)
+            session.flush()
+            self.admin_user_id = users[0].id
+            self.reviewer_user_id = users[1].id
+            self.editor_user_id = users[2].id
+            session.commit()
         self.client = TestClient(app)
-        self.auth = {"Authorization": "Bearer test-token-a"}
+        self.other_client = TestClient(app)
+        self.reviewer_client = TestClient(app)
+        self.editor_client = TestClient(app)
+        login_response = self.client.post(
+            "/api/v1/auth/login",
+            json={"email": "admin@example.test", "password": TEST_PASSWORD},
+        )
+        self.assertEqual(login_response.status_code, 200, login_response.text)
+        self.assertEqual(
+            self.other_client.post(
+                "/api/v1/auth/login",
+                json={"email": "other-admin@example.test", "password": TEST_PASSWORD},
+            ).status_code,
+            200,
+        )
+        self.assertEqual(
+            self.reviewer_client.post(
+                "/api/v1/auth/login",
+                json={"email": "reviewer@example.test", "password": TEST_PASSWORD},
+            ).status_code,
+            200,
+        )
+        self.assertEqual(
+            self.editor_client.post(
+                "/api/v1/auth/login",
+                json={"email": "editor@example.test", "password": TEST_PASSWORD},
+            ).status_code,
+            200,
+        )
+        self.auth: dict[str, str] = {}
 
     def tearDown(self) -> None:
         self.client.close()
+        self.other_client.close()
+        self.reviewer_client.close()
+        self.editor_client.close()
 
     @classmethod
     def tearDownClass(cls) -> None:
@@ -55,11 +127,11 @@ class ReviewApiTests(unittest.TestCase):
     def create_project(
         self,
         idempotency_key: str = "project-key-00000001",
-        auth: dict[str, str] | None = None,
+        client: TestClient | None = None,
     ) -> dict:
-        response = self.client.post(
+        response = (client or self.client).post(
             "/api/v1/projects",
-            headers={**(auth or self.auth), "Idempotency-Key": idempotency_key},
+            headers={"Idempotency-Key": idempotency_key},
             json={
                 "name": "Test review",
                 "video_type": "meta_ad",
@@ -74,10 +146,77 @@ class ReviewApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 201, response.text)
         return response.json()
 
-    def test_health_is_public_and_authenticated_routes_are_not(self) -> None:
+    def test_api_health_and_docs_require_a_user_session(self) -> None:
+        unauthenticated = TestClient(app)
+        try:
+            self.assertEqual(unauthenticated.get("/health").status_code, 401)
+            self.assertEqual(unauthenticated.get("/api/v1/projects").status_code, 401)
+            self.assertEqual(
+                unauthenticated.get(
+                    "/api/v1/projects",
+                    headers={"Authorization": "Bearer test-token-a"},
+                ).status_code,
+                401,
+            )
+            self.assertEqual(unauthenticated.get("/openapi.json").status_code, 404)
+        finally:
+            unauthenticated.close()
         self.assertEqual(self.client.get("/health").json()["status"], "ok")
-        response = self.client.get("/api/v1/projects/00000000-0000-0000-0000-000000000001")
-        self.assertEqual(response.status_code, 401)
+
+    def test_login_cookie_logout_and_login_rate_limit(self) -> None:
+        client = TestClient(app)
+        try:
+            failed_statuses = [
+                client.post(
+                    "/api/v1/auth/login",
+                    json={"email": "editor@example.test", "password": "wrong-password"},
+                ).status_code
+                for _ in range(5)
+            ]
+            self.assertEqual(failed_statuses[:4], [401] * 4)
+            self.assertEqual(failed_statuses[4], 429)
+            self.assertEqual(
+                client.post(
+                    "/api/v1/auth/login",
+                    json={"email": "editor@example.test", "password": TEST_PASSWORD},
+                ).status_code,
+                429,
+            )
+        finally:
+            client.close()
+
+        fresh_client = TestClient(app)
+        login = fresh_client.post(
+            "/api/v1/auth/login",
+            json={"email": "admin@example.test", "password": TEST_PASSWORD},
+        )
+        self.assertEqual(login.status_code, 200, login.text)
+        self.assertEqual(login.json()["user"]["role"], "admin")
+        self.assertTrue(login.headers["set-cookie"].lower().find("httponly") >= 0)
+        self.assertIn("samesite=lax", login.headers["set-cookie"].lower())
+        self.assertEqual(fresh_client.get("/api/v1/auth/me").json()["id"], self.admin_user_id)
+        self.assertEqual(fresh_client.post("/api/v1/auth/logout").status_code, 204)
+        self.assertEqual(fresh_client.get("/api/v1/auth/me").status_code, 401)
+        fresh_client.close()
+
+    def test_login_rejects_duplicate_email_across_workspaces(self) -> None:
+        with SessionLocal() as session:
+            session.add(
+                User(
+                    workspace_id="workspace-b",
+                    email="admin@example.test",
+                    display_name="Duplicate Admin",
+                    password_hash=TEST_PASSWORD_HASH,
+                    role="admin",
+                )
+            )
+            session.commit()
+
+        response = self.client.post(
+            "/api/v1/auth/login",
+            json={"email": "admin@example.test", "password": TEST_PASSWORD},
+        )
+        self.assertEqual(response.status_code, 401, response.text)
 
     def test_project_creation_is_idempotent_and_workspace_scoped(self) -> None:
         project = self.create_project()
@@ -100,9 +239,8 @@ class ReviewApiTests(unittest.TestCase):
         project_list = self.client.get("/api/v1/projects", headers=self.auth)
         self.assertEqual(project_list.status_code, 200)
         self.assertEqual(project_list.json()[0]["reference_count"], 0)
-        other_workspace_list = self.client.get(
+        other_workspace_list = self.other_client.get(
             "/api/v1/projects",
-            headers={"Authorization": "Bearer test-token-b"},
         )
         self.assertEqual(other_workspace_list.json(), [])
         conflict = self.client.post(
@@ -120,9 +258,8 @@ class ReviewApiTests(unittest.TestCase):
             },
         )
         self.assertEqual(conflict.status_code, 409)
-        other_workspace = self.client.get(
+        other_workspace = self.other_client.get(
             f"/api/v1/projects/{project['id']}",
-            headers={"Authorization": "Bearer test-token-b"},
         )
         self.assertEqual(other_workspace.status_code, 404)
 
@@ -137,7 +274,7 @@ class ReviewApiTests(unittest.TestCase):
         blocker_project = self.create_project("summary-project-creative-hold-01")
         other_workspace_project = self.create_project(
             "summary-project-other-workspace",
-            auth={"Authorization": "Bearer test-token-b"},
+            client=self.other_client,
         )
 
         with SessionLocal() as session:
@@ -374,9 +511,8 @@ class ReviewApiTests(unittest.TestCase):
                 "must_fix_findings": 1,
             },
         )
-        other_summary = self.client.get(
+        other_summary = self.other_client.get(
             "/api/v1/projects/summary",
-            headers={"Authorization": "Bearer test-token-b"},
         )
         self.assertEqual(other_summary.status_code, 200, other_summary.text)
         self.assertEqual(
@@ -774,13 +910,25 @@ class ReviewApiTests(unittest.TestCase):
             job_id = job.id
             finding_id = finding.id
 
+        editor_approval = self.editor_client.post(
+            f"/api/v1/jobs/{job_id}/approval",
+        )
+        self.assertEqual(editor_approval.status_code, 403, editor_approval.text)
+        reviewer_approval = self.reviewer_client.post(
+            f"/api/v1/jobs/{job_id}/approval",
+        )
+        self.assertEqual(reviewer_approval.status_code, 200, reviewer_approval.text)
+        self.assertEqual(reviewer_approval.json()["reviewer_id"], self.reviewer_user_id)
+
         approved = self.client.post(
             f"/api/v1/jobs/{job_id}/approval",
             headers=self.auth,
         )
         self.assertEqual(approved.status_code, 200, approved.text)
         approval_data = approved.json()
-        self.assertEqual(approval_data["reviewer_id"], "workspace-a")
+        self.assertEqual(approval_data["reviewer_id"], self.admin_user_id)
+        self.assertEqual(approval_data["reviewer_name"], "Workspace Admin")
+        self.assertEqual(approval_data["reviewer_email"], "admin@example.test")
         self.assertEqual(approval_data["asset_version"], 1)
         self.assertTrue(approval_data["approved_at"])
         persisted_approval = self.client.get(
@@ -789,10 +937,17 @@ class ReviewApiTests(unittest.TestCase):
         )
         self.assertEqual(persisted_approval.status_code, 200, persisted_approval.text)
         self.assertEqual(persisted_approval.json(), approval_data)
+        with SessionLocal() as session:
+            stored_approval = session.scalar(
+                select(models.ReviewApproval).where(
+                    models.ReviewApproval.project_id == project["id"]
+                )
+            )
+            self.assertIsNotNone(stored_approval)
+            self.assertEqual(stored_approval.reviewer_user_id, self.admin_user_id)
         self.assertEqual(
-            self.client.get(
+            self.other_client.get(
                 f"/api/v1/projects/{project['id']}/approval",
-                headers={"Authorization": "Bearer test-token-b"},
             ).status_code,
             404,
         )
@@ -806,6 +961,16 @@ class ReviewApiTests(unittest.TestCase):
             },
         )
         self.assertEqual(changed_finding.status_code, 200, changed_finding.text)
+        self.assertEqual(changed_finding.json()["reviewer_id"], self.admin_user_id)
+        self.assertEqual(changed_finding.json()["reviewer_name"], "Workspace Admin")
+        with SessionLocal() as session:
+            stored_decision = session.scalar(
+                select(ReviewerDecision).where(
+                    ReviewerDecision.finding_id == finding_id
+                )
+            )
+            self.assertIsNotNone(stored_decision)
+            self.assertEqual(stored_decision.reviewer_user_id, self.admin_user_id)
         current_approval = self.client.get(
             f"/api/v1/projects/{project['id']}/approval",
             headers=self.auth,
@@ -868,9 +1033,8 @@ class ReviewApiTests(unittest.TestCase):
         job_response = self.client.get(f"/api/v1/jobs/{job_id}", headers=self.auth)
         self.assertEqual(job_response.status_code, 200, job_response.text)
         self.assertEqual(job_response.json()["main_asset_id"], str(asset_id))
-        hidden_job = self.client.get(
+        hidden_job = self.other_client.get(
             f"/api/v1/jobs/{job_id}",
-            headers={"Authorization": "Bearer test-token-b"},
         )
         self.assertEqual(hidden_job.status_code, 404)
 
@@ -1015,9 +1179,8 @@ class ReviewApiTests(unittest.TestCase):
             },
         )
         self.assertEqual(invalid.status_code, 422)
-        hidden = self.client.patch(
+        hidden = self.other_client.patch(
             f"/api/v1/jobs/{job_id}/creative-effectiveness",
-            headers={"Authorization": "Bearer test-token-b"},
             json={
                 "criteria": [
                     {
@@ -1074,16 +1237,26 @@ class ReviewApiTests(unittest.TestCase):
             files={"upload": ("approved.txt", b"Approved script", "text/plain")},
         )
         self.assertEqual(reference.status_code, 201, reference.text)
+        reference_signed = self.client.get(
+            f"/api/v1/assets/{reference.json()['id']}/signed-url",
+            headers=self.auth,
+        )
+        self.assertEqual(reference_signed.status_code, 200, reference_signed.text)
+        reference_signed_path = urlsplit(reference_signed.json()["url"])
         reference_delete = self.client.delete(
             f"/api/v1/assets/{reference.json()['id']}",
-            headers=self.auth,
+            headers={**self.auth, "X-Confirm-Delete": "yes"},
         )
         self.assertEqual(reference_delete.status_code, 204)
         missing_reference = self.client.get(
-            f"/api/v1/assets/{reference.json()['id']}/download",
+            reference_signed_path.path + "?" + reference_signed_path.query,
             headers=self.auth,
         )
         self.assertEqual(missing_reference.status_code, 404)
+        with SessionLocal() as session:
+            deletion = session.query(models.AssetDeletionLog).one()
+            self.assertEqual(deletion.reason, "manual")
+            self.assertEqual(deletion.deleted_by_user_id, self.admin_user_id)
 
         query = parse_qs(signed_path.query)
         query["signature"] = ["0" * 64]
@@ -1517,9 +1690,8 @@ class ReviewApiTests(unittest.TestCase):
             self.assertEqual(record.details_json["client_sign_off"], "confirmed")
             self.assertEqual(record.details_json["music_license"], "failed")
 
-        hidden = self.client.get(
+        hidden = self.other_client.get(
             f"/api/v1/projects/{project['id']}/label-rights-checklist",
-            headers={"Authorization": "Bearer test-token-b"},
         )
         self.assertEqual(hidden.status_code, 404)
         invalid = self.client.patch(
@@ -1528,6 +1700,65 @@ class ReviewApiTests(unittest.TestCase):
             json={"ai_generated_content": "present"},
         )
         self.assertEqual(invalid.status_code, 422)
+
+    def test_project_retention_and_confirmed_asset_deletion_are_admin_only(self) -> None:
+        project = self.create_project("retention-project-key-0001")
+        denied_update = self.editor_client.patch(
+            f"/api/v1/projects/{project['id']}/retention",
+            json={"retention_days": 7},
+        )
+        self.assertEqual(denied_update.status_code, 403)
+        updated = self.client.patch(
+            f"/api/v1/projects/{project['id']}/retention",
+            json={"retention_days": 7},
+        )
+        self.assertEqual(updated.status_code, 200, updated.text)
+        self.assertEqual(updated.json()["retention_days"], 7)
+
+        video = self.client.post(
+            f"/api/v1/projects/{project['id']}/assets",
+            headers={"Idempotency-Key": "retention-video-asset-001"},
+            data={"category": "main_video"},
+            files={"upload": ("retention.mp4", b"\x00\x00\x00\x18ftypisom0000", "video/mp4")},
+        )
+        reference = self.client.post(
+            f"/api/v1/projects/{project['id']}/assets",
+            headers={"Idempotency-Key": "retention-reference-001"},
+            data={"category": "approved_script"},
+            files={"upload": ("script.txt", b"Approved script", "text/plain")},
+        )
+        self.assertEqual(video.status_code, 201, video.text)
+        self.assertEqual(reference.status_code, 201, reference.text)
+
+        route = f"/api/v1/projects/{project['id']}/delete-assets"
+        mismatch = self.client.post(route, json={"confirmation": "wrong"})
+        self.assertEqual(mismatch.status_code, 400)
+        denied_delete = self.editor_client.post(route, json={"confirmation": project["name"]})
+        self.assertEqual(denied_delete.status_code, 403)
+        deleted = self.client.post(route, json={"confirmation": project["name"]})
+        self.assertEqual(deleted.status_code, 200, deleted.text)
+        self.assertEqual(deleted.json()["deleted_count"], 2)
+
+        with SessionLocal() as session:
+            assets = session.scalars(
+                select(Asset).where(Asset.project_id == project["id"])
+            ).all()
+            self.assertEqual(len(assets), 2)
+            self.assertTrue(all(asset.deleted_at is not None for asset in assets))
+            self.assertTrue(all(not Path(asset.storage_key).exists() for asset in assets))
+            logs = session.scalars(
+                select(models.AssetDeletionLog).where(
+                    models.AssetDeletionLog.project_id == project["id"]
+                )
+            ).all()
+            self.assertEqual(len(logs), 2)
+            self.assertTrue(all(log.reason == "manual" for log in logs))
+            self.assertTrue(all(log.deleted_by_user_id == self.admin_user_id for log in logs))
+
+        history = self.client.get(f"/api/v1/projects/{project['id']}/deletion-log")
+        self.assertEqual(history.status_code, 200, history.text)
+        self.assertEqual(len(history.json()["deletions"]), 2)
+        self.assertEqual(self.editor_client.get(f"/api/v1/projects/{project['id']}/deletion-log").status_code, 403)
 
     def test_version_history_returns_scoped_versions_and_stable_finding_keys(self) -> None:
         project = self.create_project("version-history-project-0001")
@@ -1657,9 +1888,8 @@ class ReviewApiTests(unittest.TestCase):
         )
         self.assertEqual(reversed_comparison.status_code, 422, reversed_comparison.text)
 
-        hidden = self.client.get(
+        hidden = self.other_client.get(
             f"/api/v1/projects/{project['id']}/versions",
-            headers={"Authorization": "Bearer test-token-b"},
         )
         self.assertEqual(hidden.status_code, 404)
 
@@ -1709,9 +1939,8 @@ class ReviewApiTests(unittest.TestCase):
         self.assertEqual(response.json()["status"], "queued")
         self.assertEqual(response.json()["retry_count"], 1)
         self.assertEqual(response.json()["check_results_json"], [])
-        hidden = self.client.post(
+        hidden = self.other_client.post(
             f"/api/v1/jobs/{job_id}/retry",
-            headers={"Authorization": "Bearer test-token-b"},
         )
         self.assertEqual(hidden.status_code, 404)
 

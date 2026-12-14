@@ -22,12 +22,15 @@ import ReviewWizard from "./components/ReviewWizard";
 import ReviewReport from "./components/ReviewReport";
 import FindingThumbnail from "./components/FindingThumbnail";
 import {
+  getCurrentUser,
   getFindings,
   getProjects,
   getProjectSummary,
   getReviewJob,
   getSignedAssetUrl,
+  logoutUser,
   type FindingResponse,
+  type AuthUserResponse,
   type ProjectListItem,
   type ProjectSummaryResponse,
   type ReviewJobResponse,
@@ -243,6 +246,9 @@ function ReviewTable({
 }
 
 export default function Home() {
+  const [currentUser, setCurrentUser] = useState<AuthUserResponse | null>(null);
+  const [accountError, setAccountError] = useState("");
+  const [logoutError, setLogoutError] = useState("");
   const [page, setPage] = useState<Page>("Dashboard");
   const [step, setStep] = useState(1);
   const [reviewForm, setReviewForm] = useState<ReviewFormData>(createInitialReviewFormData);
@@ -273,6 +279,28 @@ export default function Home() {
   const [videoDuration, setVideoDuration] = useState<number | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const pendingSeekRef = useRef<number | null>(null);
+  const handleProjectAssetsDeleted = useCallback(() => {
+    setVideoUrl(null);
+    setVideoDuration(null);
+    setVideoError("Uploaded video content has been deleted.");
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    getCurrentUser()
+      .then((user) => {
+        if (active) setCurrentUser(user);
+      })
+      .catch(() => {
+        if (active) {
+          setCurrentUser(null);
+          setAccountError("Could not load the signed-in account details.");
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     const projectId = window.sessionStorage.getItem(SELECTED_PROJECT_STORAGE_KEY);
@@ -481,6 +509,17 @@ export default function Home() {
     Projects: "Projects",
     "Review Details": "Review details",
   };
+
+  async function signOut() {
+    setLogoutError("");
+    try {
+      await logoutUser();
+      window.location.assign("/login");
+    } catch {
+      setLogoutError("Could not sign out. Please try again.");
+    }
+  }
+
   function navigateTo(nextPage: Page) {
     if (nextPage !== "Review Details") {
       window.sessionStorage.removeItem(SELECTED_PROJECT_STORAGE_KEY);
@@ -693,10 +732,17 @@ export default function Home() {
             ARTICOG <span className="crumb-divider">/</span> {page}
           </div>
           <div className="topbar-profile">
-            <span className="status preview-status">Internal preview</span>
-            <div className="avatar" aria-label="Articog workspace profile">AC</div>
+            <span className="small muted">
+              {currentUser ? `${currentUser.display_name} · ${currentUser.role}` : "Loading account…"}
+            </span>
+            <button type="button" className="btn ghost" onClick={() => void signOut()}>
+              Sign out
+            </button>
           </div>
         </div>
+        {(accountError || logoutError) && (
+          <p className="error-message" role="alert">{accountError || logoutError}</p>
+        )}
 
         {page === "Dashboard" ? (
           <div className="heading-row dashboard-heading-row">
@@ -992,6 +1038,8 @@ export default function Home() {
                   onFindingDecisionSaved={onFindingDecisionSaved}
                   onReviewJobStarted={onReviewJobStarted}
                   onCreativeAssessmentUpdated={(updatedJob) => setDetailJob(updatedJob)}
+                  currentUserRole={currentUser?.role ?? null}
+                  onProjectAssetsDeleted={handleProjectAssetsDeleted}
                   onRightsChecklistState={handleRightsChecklistState}
                   onRetryFindings={() => setDetailRetry((attempt) => attempt + 1)}
                 />

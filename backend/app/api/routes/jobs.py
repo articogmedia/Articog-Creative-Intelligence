@@ -60,6 +60,7 @@ def start_review_job(
             Asset.workspace_id == workspace.workspace_id,
             Asset.project_id == project.id,
             Asset.category == "main_video",
+            Asset.deleted_at.is_(None),
         )
     )
     if asset is None:
@@ -222,6 +223,12 @@ def retry_review_job(job_id: UUID, workspace: WorkspaceDep, session: SessionDep)
         raise HTTPException(status_code=404, detail={"code": "JOB_NOT_FOUND"})
     if job.status != JobStatus.FAILED.value:
         raise HTTPException(status_code=409, detail={"code": "JOB_NOT_RETRYABLE"})
+    asset = session.get(Asset, job.main_asset_id)
+    if asset is None or asset.deleted_at is not None:
+        raise HTTPException(
+            status_code=410,
+            detail={"code": "VIDEO_CONTENT_EXPIRED", "message": "The video content has been deleted."},
+        )
 
     job.status = JobStatus.QUEUED.value
     job.stage = "queued"

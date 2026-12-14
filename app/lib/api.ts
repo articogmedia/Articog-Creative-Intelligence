@@ -11,7 +11,17 @@ export type ProjectResponse = {
   language: string;
   production_stage: string;
   creative_brief: string | null;
+  retention_days: number;
   created_at: string;
+};
+
+export type UserRole = "admin" | "reviewer" | "editor";
+export type AuthUserResponse = {
+  id: string;
+  email: string;
+  display_name: string;
+  workspace_id: string;
+  role: UserRole;
 };
 
 export type ProjectListItem = {
@@ -95,6 +105,18 @@ export type AssetResponse = {
   size_bytes: number;
   version: number;
   validated: boolean;
+  created_at: string;
+  deleted_at: string | null;
+};
+
+export type AssetDeletionLogResponse = {
+  asset_id: string;
+  asset_category: string;
+  uploaded_at: string;
+  deleted_at: string;
+  retention_days: number;
+  reason: "retention" | "manual";
+  deleted_by_user_id: string | null;
 };
 
 export type SignedAssetUrlResponse = {
@@ -119,6 +141,8 @@ export type ReviewApprovalResponse = {
   asset_id: string;
   asset_version: number;
   reviewer_id: string;
+  reviewer_name: string | null;
+  reviewer_email: string | null;
   approved_at: string;
 };
 
@@ -188,6 +212,22 @@ export function getApiHealth(): Promise<{ status: string; service: string; proce
   return fetch("/api/backend/health", { cache: "no-store" }).then((response) =>
     parseResponse<{ status: string; service: string; processing: string }>(response),
   );
+}
+
+export function loginUser(email: string, password: string): Promise<{ user: AuthUserResponse }> {
+  return requestJson("/auth/login", "POST", { email, password });
+}
+
+export function getCurrentUser(): Promise<AuthUserResponse> {
+  return requestJson("/auth/me", "GET");
+}
+
+export async function logoutUser(): Promise<void> {
+  const response = await fetch(`${API_PREFIX}/auth/logout`, {
+    method: "POST",
+    cache: "no-store",
+  });
+  if (!response.ok) await parseResponse<never>(response);
 }
 
 function toApiVideoType(videoType: VideoType): "meta_ad" | "brand_film" {
@@ -418,6 +458,28 @@ export function updateProjectContext(
   return requestJson(`/projects/${projectId}/context`, "PATCH", context);
 }
 
+export function updateProjectRetention(
+  projectId: string,
+  retentionDays: number,
+): Promise<ProjectResponse> {
+  return requestJson(`/projects/${projectId}/retention`, "PATCH", {
+    retention_days: retentionDays,
+  });
+}
+
+export function getAssetDeletionLog(
+  projectId: string,
+): Promise<{ project_id: string; deletions: AssetDeletionLogResponse[] }> {
+  return requestJson(`/projects/${projectId}/deletion-log`, "GET");
+}
+
+export function deleteProjectAssets(
+  projectId: string,
+  confirmation: string,
+): Promise<{ project_id: string; deleted_count: number }> {
+  return requestJson(`/projects/${projectId}/delete-assets`, "POST", { confirmation });
+}
+
 export function getReviewJob(jobId: string): Promise<ReviewJobResponse> {
   return requestJson(`/jobs/${jobId}`, "GET");
 }
@@ -450,6 +512,9 @@ export type FindingResponse = {
   comparison_key: string;
   review_status: "open" | "accepted" | "rejected" | "intentional";
   review_comment: string | null;
+  reviewer_id: string | null;
+  reviewer_name: string | null;
+  reviewer_email: string | null;
   code: string;
   category: "technical" | "visual" | "review";
   severity: "must_fix" | "should_fix" | "can_accept";
@@ -488,6 +553,9 @@ export function updateFindingDecision(
   finding_id: string;
   decision: string;
   comment: string | null;
+  reviewer_id: string;
+  reviewer_name: string | null;
+  reviewer_email: string | null;
   created_at: string;
 }> {
   return requestJson(`/findings/${findingId}/decision`, "PATCH", { decision, comment });

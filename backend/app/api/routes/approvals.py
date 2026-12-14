@@ -1,9 +1,10 @@
+from datetime import timezone
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException
 from sqlalchemy import select
 
-from app.api.deps import SessionDep, WorkspaceDep
+from app.api.deps import ReviewerDep, SessionDep, WorkspaceDep
 from app.services.readiness import (
     LABEL_RIGHTS_CONSENT_TYPE,
     NON_ACTIONABLE_DECISIONS,
@@ -18,6 +19,7 @@ from app.db.models import (
     ReviewApproval,
     ReviewJob,
     ReviewerDecision,
+    User,
     utc_now,
 )
 from app.schemas.reviews import AssetCategory, ReviewApprovalRead
@@ -37,6 +39,7 @@ def _latest_main_asset(
             Asset.workspace_id == workspace_id,
             Asset.project_id == project_id,
             Asset.category == AssetCategory.MAIN_VIDEO.value,
+            Asset.deleted_at.is_(None),
         )
         .order_by(Asset.version.desc())
         .limit(1)
@@ -109,7 +112,7 @@ def get_review_approval(
     project_id: UUID,
     workspace: WorkspaceDep,
     session: SessionDep,
-) -> ReviewApproval | None:
+) -> ReviewApprovalRead | None:
     project = get_project(session, workspace.workspace_id, project_id)
     approval = session.scalar(
         select(ReviewApproval).where(
@@ -141,7 +144,20 @@ def get_review_approval(
         session.delete(approval)
         session.commit()
         return None
-    return approval
+    reviewer = approval.reviewer_user or session.get(User, approval.reviewer_id)
+    approved_at = approval.approved_at
+    if approved_at.tzinfo is None:
+        approved_at = approved_at.replace(tzinfo=timezone.utc)
+    return ReviewApprovalRead(
+        project_id=approval.project_id,
+        job_id=approval.job_id,
+        asset_id=approval.asset_id,
+        asset_version=approval.asset_version,
+        reviewer_id=approval.reviewer_id,
+        reviewer_name=reviewer.display_name if reviewer is not None else None,
+        reviewer_email=reviewer.email if reviewer is not None else None,
+        approved_at=approved_at,
+    )
 
 
 @router.post(
@@ -150,9 +166,10 @@ def get_review_approval(
 )
 def approve_review(
     job_id: UUID,
+    reviewer: ReviewerDep,
     workspace: WorkspaceDep,
     session: SessionDep,
-) -> ReviewApproval:
+) -> ReviewApprovalRead:
     job = session.scalar(
         select(ReviewJob).where(
             ReviewJob.id == str(job_id),
@@ -187,15 +204,25 @@ def approve_review(
             job_id=job.id,
             asset_id=asset.id,
             asset_version=asset.version,
-            reviewer_id=workspace.workspace_id,
+            reviewer_id=reviewer.user_id,
+            reviewer_user_id=reviewer.user_id,
         )
         session.add(approval)
     else:
         approval.job_id = job.id
         approval.asset_id = asset.id
         approval.asset_version = asset.version
-        approval.reviewer_id = workspace.workspace_id
+        approval.reviewer_id = reviewer.user_id
+        approval.reviewer_user_id = reviewer.user_id
         approval.approved_at = utc_now()
     session.commit()
-    session.refresh(approval)
-    return approval
+    return ReviewApprovalRead(
+        project_id=approval.project_id,
+        job_id=approval.job_id,
+        asset_id=approval.asset_id,
+        asset_version=approval.asset_version,
+        reviewer_id=reviewer.user_id,
+        reviewer_name=reviewer.display_name,
+        reviewer_email=reviewer.email,
+        approved_at=approval.approved_at,
+    )

@@ -4,6 +4,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import FindingThumbnail from "./FindingThumbnail";
 import {
   getProject,
+  deleteProjectAssets,
+  getAssetDeletionLog,
   getLabelRightsChecklist,
   getProjectVersionHistory,
   getSignedAssetUrl,
@@ -11,6 +13,7 @@ import {
   confirmVersionFindingMatch,
   approveReview,
   getReviewApproval,
+  updateProjectRetention,
   ReviewApiError,
   retryReviewJob,
   saveCreativeDirectorAssessment,
@@ -21,6 +24,7 @@ import {
   validateVideoAsset,
   saveLabelRightsChecklist,
   type AILabelGuidanceItem,
+  type AssetDeletionLogResponse,
   type AIGeneratedComponent,
   type AIGeneratedContentStatus,
   type FindingResponse,
@@ -31,6 +35,7 @@ import {
   type ReviewApprovalResponse,
   type RightsCheckStatus,
   type VersionSummaryResponse,
+  type UserRole,
 } from "../lib/api";
 import {
   CREATIVE_DIRECTOR_RATING_OPTIONS,
@@ -434,6 +439,8 @@ export default function ReviewReport({
   onFindingDecisionSaved,
   onReviewJobStarted,
   onCreativeAssessmentUpdated,
+  currentUserRole,
+  onProjectAssetsDeleted,
   onRightsChecklistState,
   onRetryFindings,
 }: {
@@ -454,6 +461,8 @@ export default function ReviewReport({
   ) => void;
   onReviewJobStarted: (job: ReviewJobResponse) => void;
   onCreativeAssessmentUpdated: (job: ReviewJobResponse) => void;
+  currentUserRole: UserRole | null;
+  onProjectAssetsDeleted: () => void;
   onRightsChecklistState: (complete: boolean, failed: boolean) => void;
   onRetryFindings: () => void;
 }) {
@@ -504,6 +513,19 @@ export default function ReviewReport({
   const [creativeSaving, setCreativeSaving] = useState(false);
   const [creativeSaveError, setCreativeSaveError] = useState("");
   const [creativeSaveMessage, setCreativeSaveMessage] = useState("");
+  const [retentionDaysDraft, setRetentionDaysDraft] = useState("30");
+  const [retentionSaving, setRetentionSaving] = useState(false);
+  const [retentionError, setRetentionError] = useState("");
+  const [retentionMessage, setRetentionMessage] = useState("");
+  const [deletionLog, setDeletionLog] = useState<AssetDeletionLogResponse[]>([]);
+  const [deletionLogState, setDeletionLogState] = useState<"loading" | "loaded" | "error">("loading");
+  const [deletionLogError, setDeletionLogError] = useState("");
+  const [deletionLogRefresh, setDeletionLogRefresh] = useState(0);
+  const [manualDeleteConfirmOpen, setManualDeleteConfirmOpen] = useState(false);
+  const [manualDeleteConfirmation, setManualDeleteConfirmation] = useState("");
+  const [manualDeleteSaving, setManualDeleteSaving] = useState(false);
+  const [manualDeleteError, setManualDeleteError] = useState("");
+  const [manualDeleteMessage, setManualDeleteMessage] = useState("");
 
   useEffect(() => {
     let active = true;
@@ -521,6 +543,7 @@ export default function ReviewReport({
       .then((response) => {
         if (!active) return;
         setProject(response);
+        setRetentionDaysDraft(String(response.retention_days));
         setProjectState("loaded");
       })
       .catch((error: unknown) => {
@@ -551,6 +574,31 @@ export default function ReviewReport({
       active = false;
     };
   }, [loadAttempt, onRightsChecklistState, projectId]);
+
+  useEffect(() => {
+    if (currentUserRole !== "admin") {
+      setDeletionLog([]);
+      setDeletionLogState("loaded");
+      return;
+    }
+    let active = true;
+    setDeletionLogState("loading");
+    setDeletionLogError("");
+    getAssetDeletionLog(projectId)
+      .then((response) => {
+        if (!active) return;
+        setDeletionLog(response.deletions);
+        setDeletionLogState("loaded");
+      })
+      .catch((error: unknown) => {
+        if (!active) return;
+        setDeletionLogState("error");
+        setDeletionLogError(displayError(error, "Could not load the asset deletion log."));
+      });
+    return () => {
+      active = false;
+    };
+  }, [currentUserRole, deletionLogRefresh, projectId]);
 
   useEffect(() => {
     let active = true;
@@ -1057,7 +1105,11 @@ export default function ReviewReport({
   }
 
   async function approveCurrentReview() {
-    if (!job || reviewState !== "Human review required") return;
+    if (
+      !job ||
+      reviewState !== "Human review required" ||
+      !["admin", "reviewer"].includes(currentUserRole ?? "")
+    ) return;
     setApprovalSaving(true);
     setApprovalError("");
     try {
@@ -1069,6 +1121,55 @@ export default function ReviewReport({
       setApprovalError(displayError(error, "Could not save human approval. Try again."));
     } finally {
       setApprovalSaving(false);
+    }
+  }
+
+  async function saveRetentionSettings() {
+    const retentionDays = Number(retentionDaysDraft);
+    if (!Number.isInteger(retentionDays) || retentionDays < 1 || retentionDays > 3650) {
+      setRetentionError("Choose a retention period from 1 to 3650 days.");
+      return;
+    }
+    setRetentionSaving(true);
+    setRetentionError("");
+    setRetentionMessage("");
+    try {
+      const updatedProject = await updateProjectRetention(projectId, retentionDays);
+      setProject(updatedProject);
+      setRetentionDaysDraft(String(updatedProject.retention_days));
+      setRetentionMessage("Retention period saved.");
+    } catch (error) {
+      setRetentionError(displayError(error, "Could not save the retention period."));
+    } finally {
+      setRetentionSaving(false);
+    }
+  }
+
+  async function deleteProjectFileContent() {
+    if (!project || manualDeleteConfirmation !== project.name) {
+      setManualDeleteError("Enter the exact project name to confirm deletion.");
+      return;
+    }
+    setManualDeleteSaving(true);
+    setManualDeleteError("");
+    setManualDeleteMessage("");
+    try {
+      const result = await deleteProjectAssets(projectId, manualDeleteConfirmation);
+      setManualDeleteMessage(
+        result.deleted_count === 1
+          ? "Deleted content for 1 uploaded file."
+          : `Deleted content for ${result.deleted_count} uploaded files.`,
+      );
+      setManualDeleteConfirmation("");
+      setManualDeleteConfirmOpen(false);
+      setDeletionLogRefresh((current) => current + 1);
+      setVersionsRefresh((current) => current + 1);
+      setVersionVideoUrls({});
+      onProjectAssetsDeleted();
+    } catch (error) {
+      setManualDeleteError(displayError(error, "Could not delete project files."));
+    } finally {
+      setManualDeleteSaving(false);
     }
   }
 
@@ -1284,7 +1385,8 @@ export default function ReviewReport({
           )}
           {approval && (
             <p className="review-approval-status" role="status">
-              Approved by {approval.reviewer_id} on {new Date(approval.approved_at).toLocaleString()}
+              Approved by {approval.reviewer_name ?? approval.reviewer_email ?? approval.reviewer_id} on{" "}
+              {new Date(approval.approved_at).toLocaleString()}
               {" "}for version {approval.asset_version}.
             </p>
           )}
@@ -1300,7 +1402,10 @@ export default function ReviewReport({
               </button>
             </p>
           )}
-          {reviewState === "Human review required" && !approval && approvalState !== "error" && (
+          {reviewState === "Human review required" &&
+            ["admin", "reviewer"].includes(currentUserRole ?? "") &&
+            !approval &&
+            approvalState !== "error" && (
             <button
               type="button"
               className="btn primary"
@@ -2362,6 +2467,143 @@ export default function ReviewReport({
               <p className="small muted">Choose two different versions to preview them side by side.</p>
             )}
           </div>
+        )}
+      </section>
+
+      <section className="report-rubric retention-panel" aria-label="Project data retention">
+        <div className="section-heading">
+          <h3 className="section-title">Project data retention</h3>
+          <span className="small muted">
+            {project?.retention_days ?? 30} days after each upload
+          </span>
+        </div>
+        <p className="small muted">
+          Video and reference file contents are automatically removed after this period. Temporary review extracts are cleaned up when processing ends. Review results and the deletion log remain available.
+        </p>
+        {currentUserRole === "admin" ? (
+          <>
+            <div className="retention-settings">
+              <label htmlFor="project-retention-days">
+                Retain uploaded files for (days)
+                <input
+                  id="project-retention-days"
+                  className="input"
+                  type="number"
+                  min={1}
+                  max={3650}
+                  step={1}
+                  value={retentionDaysDraft}
+                  onChange={(event) => setRetentionDaysDraft(event.target.value)}
+                />
+              </label>
+              <button
+                type="button"
+                className="btn ghost"
+                disabled={
+                  retentionSaving ||
+                  projectState !== "loaded" ||
+                  Number(retentionDaysDraft) === project?.retention_days
+                }
+                onClick={() => void saveRetentionSettings()}
+              >
+                {retentionSaving ? "Saving…" : "Save retention"}
+              </button>
+            </div>
+            {retentionError && <p className="error-message" role="alert">{retentionError}</p>}
+            {retentionMessage && <p className="small muted" role="status">{retentionMessage}</p>}
+
+            <div className="retention-manual-delete">
+              <p className="small muted">
+                Delete all uploaded videos and references now. This cannot be undone; active reviews must be cancelled or finished first.
+              </p>
+              {!manualDeleteConfirmOpen ? (
+                <button
+                  type="button"
+                  className="btn ghost"
+                  onClick={() => {
+                    setManualDeleteError("");
+                    setManualDeleteMessage("");
+                    setManualDeleteConfirmation("");
+                    setManualDeleteConfirmOpen(true);
+                  }}
+                >
+                  Delete project files…
+                </button>
+              ) : (
+                <div className="retention-confirmation">
+                  <label htmlFor="delete-project-confirmation">
+                    Type <strong>{project?.name}</strong> to confirm
+                    <input
+                      id="delete-project-confirmation"
+                      className="input"
+                      value={manualDeleteConfirmation}
+                      onChange={(event) => setManualDeleteConfirmation(event.target.value)}
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    className="btn danger"
+                    disabled={manualDeleteSaving || manualDeleteConfirmation !== project?.name}
+                    onClick={() => void deleteProjectFileContent()}
+                  >
+                    {manualDeleteSaving ? "Deleting…" : "Delete files permanently"}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn ghost"
+                    disabled={manualDeleteSaving}
+                    onClick={() => {
+                      setManualDeleteConfirmOpen(false);
+                      setManualDeleteConfirmation("");
+                    }}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              )}
+              {manualDeleteError && <p className="error-message" role="alert">{manualDeleteError}</p>}
+              {manualDeleteMessage && <p className="small muted" role="status">{manualDeleteMessage}</p>}
+            </div>
+
+            <div className="retention-deletion-log">
+              <div className="section-heading">
+                <h4>Deletion log</h4>
+                {deletionLogState === "error" && (
+                  <button
+                    type="button"
+                    className="btn ghost"
+                    onClick={() => setDeletionLogRefresh((current) => current + 1)}
+                  >
+                    Retry
+                  </button>
+                )}
+              </div>
+              {deletionLogState === "loading" ? (
+                <p className="small muted">Loading deletion history…</p>
+              ) : deletionLogState === "error" ? (
+                <p className="error-message" role="alert">{deletionLogError}</p>
+              ) : deletionLog.length ? (
+                <ul>
+                  {deletionLog.map((entry) => (
+                    <li key={`${entry.asset_id}-${entry.deleted_at}`}>
+                      <strong>{entry.asset_category.replaceAll("_", " ")}</strong>
+                      <span>
+                        {entry.reason === "retention" ? "Automatic retention" : "Manual deletion"} ·{" "}
+                        {new Date(entry.deleted_at).toLocaleString()}
+                      </span>
+                      <span className="small muted">
+                        Uploaded {new Date(entry.uploaded_at).toLocaleString()} · retained for {entry.retention_days} days
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="small muted">No files have been deleted for this project.</p>
+              )}
+            </div>
+          </>
+        ) : (
+          <p className="small muted">Only workspace admins can change retention settings or delete project files.</p>
         )}
       </section>
     </div>

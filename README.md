@@ -18,7 +18,7 @@ The app does not provide legal advice or approve videos. A completed review is n
 
 Requires Node.js 20.9+, Python 3.11+, and FFmpeg/ffprobe. Redis is required for asynchronous Celery jobs.
 
-1. Copy the root `.env.example` to `.env.local`. Set `ARTICOG_API_TOKEN` to the same token mapped to a workspace in `backend/.env`.
+1. Copy the root `.env.example` to `.env.local`. The backend URL is server-side; the app uses the backend session cookie for authentication.
 2. In a backend terminal:
 
 ```powershell
@@ -27,15 +27,25 @@ py -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
 Copy-Item .env.example .env
-# Configure ARTICOG_API_TOKENS_JSON and ASSET_SIGNING_SECRET in backend/.env.
+# Configure ASSET_SIGNING_SECRET in backend/.env.
 python -m app.db.init_db
+# Create the initial admin account (no public signup is available).
+python -m app.cli create-user --workspace-id local-workspace --email admin@example.com --name "Workspace Admin" --role admin
 uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
-For asynchronous checks, set `REDIS_URL` and run the worker from `backend`:
+The `create-user` command prompts for a password and confirmation. Use the same `workspace_id` for users who should share projects. To keep existing local data, create the first user with the workspace ID previously associated with that data.
+
+For asynchronous checks and automatic daily retention cleanup, set `REDIS_URL` and run the worker and Celery Beat from `backend`:
 
 ```powershell
 celery -A app.services.jobs.tasks.celery_app worker --loglevel=INFO --pool=solo
+```
+
+In another backend terminal, start the scheduled cleanup:
+
+```powershell
+celery -A app.services.jobs.tasks.celery_app beat --loglevel=INFO
 ```
 
 Set `GEMINI_API_KEY` in `backend/.env` to enable visual and creative-effectiveness review. The key stays in the backend process. Configure `GEMINI_MODEL`, request timeouts, and Files API upload/processing timeouts as needed.
@@ -47,13 +57,15 @@ npm install
 npm run dev
 ```
 
-Open http://localhost:3000. FastAPI health and OpenAPI docs are at http://127.0.0.1:8000/health and http://127.0.0.1:8000/docs.
+Open http://localhost:3000 and sign in with the account created above. API routes, health, media downloads, and application pages require a session; interactive API documentation is disabled.
 
 ## Configuration and implementation notes
 
-- The Next.js server-side proxy holds `ARTICOG_API_TOKEN`; do not expose it through a `NEXT_PUBLIC_` variable.
-- Backend uploads are stored privately under `PRIVATE_STORAGE_DIR`. The API uses workspace-scoped bearer tokens and signed asset URLs.
-- `python -m app.db.init_db` preserves existing local SQLite project/job data and applies the local technical-findings migration. It is not a substitute for reviewed production migrations.
-- Technical-check thresholds are pilot values. Production identity/OIDC, object storage, malware scanning, retention automation, and deployment migrations need further work.
+- Accounts use scrypt-hashed passwords and opaque, server-stored session tokens in HttpOnly cookies. Failed logins are limited to five per email over 15 minutes. There is no public signup; provision accounts with `python -m app.cli create-user`.
+- Roles are `admin`, `reviewer`, and `editor`. Only reviewers and admins can approve; admins manage retention and deletion.
+- Backend uploads are stored privately under `PRIVATE_STORAGE_DIR`. Asset routes require a user session; signed URLs remain short-lived.
+- Project media defaults to 30-day retention. Admins can configure 1–3650 days per project. Run `python -m app.cli purge-expired-assets` to preview expired files and add `--apply` to delete them. The daily Celery Beat task applies configured retention automatically; active reviews are skipped. Admin manual deletion requires the exact project name and writes an audit log.
+- `python -m app.db.init_db` preserves existing local SQLite project/job data and applies additive migrations. To retain access to old workspace data, provision a user with the same workspace ID previously used by that data. This is not a substitute for reviewed production migrations.
+- Technical-check thresholds are pilot values. Production object storage, malware scanning, and deployment migrations need further work.
 
 Backend setup, API routes, environment variables, and integration limitations are documented in [backend/README.md](./backend/README.md). UI tokens and interaction guidance are in [docs/DESIGN_SYSTEM.md](./docs/DESIGN_SYSTEM.md).

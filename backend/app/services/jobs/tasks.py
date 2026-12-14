@@ -31,6 +31,7 @@ from app.services.media.checks import (
     run_technical_checks,
     serialize_check_results,
 )
+from app.services.retention import cleanup_expired_assets
 
 
 logger = logging.getLogger("articog.jobs")
@@ -45,6 +46,22 @@ class ReviewJobProcessingError(RuntimeError):
     def __init__(self, error_code: str, message: str) -> None:
         super().__init__(message)
         self.error_code = error_code
+
+
+@celery_app.task(name="articog.retention.cleanup_expired_assets", max_retries=0)
+def cleanup_expired_project_assets() -> dict[str, int | bool]:
+    with SessionLocal() as session:
+        result = cleanup_expired_assets(session, dry_run=False)
+    logger.info(
+        "Retention cleanup deleted %d of %d expired project assets.",
+        result.deleted_count,
+        len(result.candidates),
+    )
+    return {
+        "dry_run": result.dry_run,
+        "candidate_count": len(result.candidates),
+        "deleted_count": result.deleted_count,
+    }
 
 
 @celery_app.task(name="articog.process_review", max_retries=0)
@@ -83,6 +100,7 @@ def process_review_job(job_id: str) -> None:
                     Asset.project_id == job.project_id,
                     Asset.workspace_id == job.workspace_id,
                     Asset.category == AssetCategory.MAIN_VIDEO.value,
+                    Asset.deleted_at.is_(None),
                 )
             )
             if project is None:

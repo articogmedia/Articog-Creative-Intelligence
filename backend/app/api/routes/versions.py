@@ -204,7 +204,7 @@ def confirm_version_finding_match(
         after_version=payload.after_version,
         before_finding_id=before_finding.id,
         after_finding_id=after_finding.id,
-        reviewer_id=workspace.workspace_id,
+        reviewer_id=workspace.user_id,
     )
     session.add(match)
     session.commit()

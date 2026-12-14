@@ -13,8 +13,7 @@ async function proxy(request: NextRequest, path: string[]) {
   }
 
   const apiUrl = process.env.ARTICOG_API_URL;
-  const apiToken = process.env.ARTICOG_API_TOKEN;
-  if (!apiUrl || !apiToken) {
+  if (!apiUrl) {
     return Response.json(
       { detail: { code: "BACKEND_NOT_CONFIGURED", message: "The review API is not configured." } },
       { status: 503 },
@@ -35,8 +34,7 @@ async function proxy(request: NextRequest, path: string[]) {
   }
 
   const headers = new Headers();
-  headers.set("Authorization", `Bearer ${apiToken}`);
-  for (const headerName of ["accept", "content-type", "idempotency-key", "range"]) {
+  for (const headerName of ["accept", "content-type", "cookie", "idempotency-key", "origin", "range"]) {
     const value = request.headers.get(headerName);
     if (value) headers.set(headerName, value);
   }
@@ -61,6 +59,7 @@ async function proxy(request: NextRequest, path: string[]) {
       "content-range",
       "accept-ranges",
       "content-length",
+      "set-cookie",
     ]) {
       const value = upstream.headers.get(headerName);
       if (value) responseHeaders.set(headerName, value);
