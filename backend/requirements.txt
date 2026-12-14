@@ -8,3 +8,7 @@ python-multipart>=0.0.12,<1
 httpx>=0.27,<1
 celery[redis]>=5.4,<6
 pypdf>=5.0,<7
+scenedetect==0.7.4
+faster-whisper==1.2.1
+paddleocr==3.8.0
+paddlepaddle==3.3.1

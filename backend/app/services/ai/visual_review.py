@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 import math
@@ -13,9 +14,15 @@ from typing import Sequence
 from pypdf import PdfReader
 from pypdf.errors import PdfReadError
 
-from app.core.config import Settings, get_settings
+from app.core.config import SafeZoneMargins, Settings, get_settings
 from app.db.models import Project
-from app.schemas.reviews import AssetCategory, Evidence, EvidenceClass, TechnicalCheckStatus
+from app.schemas.reviews import (
+    AssetCategory,
+    Evidence,
+    EvidenceClass,
+    FindingSeverity,
+    TechnicalCheckStatus,
+)
 from app.services.ai.gemini import GeminiProvider
 from app.services.ai.providers import (
     AIProvider,
@@ -29,6 +36,8 @@ from app.services.ai.providers import (
     ProviderReference,
 )
 from app.services.media.ffmpeg import TimestampedFrame, extract_timestamped_frames
+from app.services.media.ocr import OCRTextBlock, PaddleOCRService, polygon_bounds
+from app.services.media.scenes import select_scene_frame_times
 
 
 logger = logging.getLogger("articog.ai.visual_review")
@@ -180,6 +189,7 @@ class VisualCheckOutcome:
     error_code: str | None
     finding_count: int
     verification_status: str
+    measured_values: dict[str, object] = field(default_factory=dict)
 
     def as_check_result(self) -> dict[str, object]:
         return {
@@ -189,6 +199,7 @@ class VisualCheckOutcome:
             "measured_values": {
                 "finding_count": self.finding_count,
                 "verification_status": self.verification_status,
+                **self.measured_values,
             },
             "error_code": self.error_code,
         }
@@ -279,13 +290,16 @@ def build_visual_review_prompt(
 
 
 def _review_focuses(project: Project, settings: Settings) -> tuple[VisualFocus, ...]:
+    return _FOCUSED_CHECKS
+
+
+def _safe_zone_margins(project: Project, settings: Settings) -> SafeZoneMargins | None:
     if project.video_type != "meta_ad" or not re.search(
         r"\breels?\b",
         project.platform_placement,
         flags=re.IGNORECASE,
     ):
-        return _FOCUSED_CHECKS
-
+        return None
     safe_zones = settings.safe_zone_by_placement
     placement_key = re.sub(
         r"[^a-z0-9]+",
@@ -300,20 +314,7 @@ def _review_focuses(project: Project, settings: Settings) -> tuple[VisualFocus, 
             reverse=True,
         )
         margins = safe_zones[matching_keys[0]] if matching_keys else safe_zones["reels"]
-
-    safe_zone_focus = VisualFocus(
-        "visual_safe_zone",
-        "Reels safe zone",
-        "VISUAL_SAFE_ZONE_",
-        (
-            "Check the visible bounding boxes of essential on-screen text against the configured "
-            f"Reels margins: top {margins.top}%, bottom {margins.bottom}%, and each side "
-            f"{margins.side}% of the frame. Flag essential text when any part overlaps one of "
-            "these margins. Ignore decorative or non-essential text and ground each finding in "
-            "a supplied frame."
-        ),
-    )
-    return (*_FOCUSED_CHECKS, safe_zone_focus)
+    return margins
 
 
 async def run_visual_review(
@@ -325,30 +326,22 @@ async def run_visual_review(
 ) -> VisualReviewOutcome:
     settings = get_settings()
     focuses = _review_focuses(project, settings)
-    if provider is None:
-        if not settings.gemini_api_key:
-            return _incomplete(
-                "GEMINI_NOT_CONFIGURED",
-                "Visual review was not run because Gemini is not configured.",
-                focuses,
-                project,
-            )
-        provider = GeminiProvider()
-
+    scene_check: VisualCheckOutcome
+    local_checks: list[VisualCheckOutcome] = []
+    local_findings: list[FindingOutput] = []
     try:
+        scene_plan = select_scene_frame_times(video_path, duration_seconds)
         with tempfile.TemporaryDirectory(prefix="articog-visual-review-") as directory:
             frames = extract_timestamped_frames(
                 video_path,
                 Path(directory),
                 duration_seconds,
+                timestamps_seconds=scene_plan.timestamps_seconds,
             )
             if not frames:
-                return _incomplete(
-                    "VISUAL_FRAMES_NOT_AVAILABLE",
-                    "FFmpeg did not extract any review frames.",
-                    focuses,
-                    project,
-                )
+                raise RuntimeError("FFmpeg did not extract any scene-selected frames.")
+            if len(frames) != len(scene_plan.timestamps_seconds):
+                raise RuntimeError("FFmpeg returned an incomplete set of scene-selected frames.")
             images = [
                 ProviderImage(
                     timestamp_seconds=round(frame.timestamp_seconds, 3),
@@ -357,17 +350,76 @@ async def run_visual_review(
                 )
                 for frame in frames
             ]
+            local_checks, local_findings = await _run_local_text_checks(
+                frames,
+                project,
+                settings,
+            )
     except (OSError, RuntimeError, ValueError) as error:
-        logger.warning("Could not prepare visual review frames: %s", error)
-        return _incomplete(
-            "VISUAL_FRAME_EXTRACTION_FAILED",
-            "FFmpeg could not prepare frames for visual review.",
-            focuses,
-            project,
+        logger.exception("Could not detect scene cuts or prepare scene-selected frames.")
+        scene_check = _failed_check(
+            VisualFocus(
+                "scene_detection",
+                "Scene detection",
+                "SCENE_DETECTION_",
+                "Detect scene boundaries and select representative frames.",
+            ),
+            "SCENE_DETECTION_FAILED",
+            "PySceneDetect or FFmpeg could not select scene-based review frames.",
+            "",
         )
+        failed_checks = [
+            scene_check,
+            *[
+                _failed_check(
+                    focus,
+                    "SCENE_FRAMES_UNAVAILABLE",
+                    "This check could not run because scene-selected frames are unavailable.",
+                    _missing_reference_note(focus, references, project),
+                )
+                for focus in focuses
+            ],
+        ]
+        failed_checks.extend(_incomplete_local_text_checks(project, settings, str(error)))
+        return _review_outcome(failed_checks, [])
 
-    check_outcomes: list[VisualCheckOutcome] = []
-    all_findings: list[FindingOutput] = []
+    scene_check = VisualCheckOutcome(
+        check_id="scene_detection",
+        status=TechnicalCheckStatus.COMPLETE,
+        message=(
+            f"PySceneDetect found {scene_plan.scene_count} scene(s); "
+            f"{len(frames)} representative frame(s) were selected from scene midpoints."
+        ),
+        error_code=None,
+        finding_count=0,
+        verification_status="not_required",
+        measured_values={
+            "scene_count": scene_plan.scene_count,
+            "sampled_frame_count": len(frames),
+            "sampled_timestamps_seconds": [
+                round(frame.timestamp_seconds, 3) for frame in frames
+            ],
+        },
+    )
+    if provider is None and not settings.gemini_api_key:
+        ai_checks = [
+            _failed_check(
+                focus,
+                "GEMINI_NOT_CONFIGURED",
+                "This focused visual check requires Gemini, which is not configured.",
+                _missing_reference_note(focus, references, project),
+            )
+            for focus in focuses
+        ]
+        return _review_outcome(
+            [scene_check, *local_checks, *ai_checks],
+            local_findings,
+        )
+    if provider is None:
+        provider = GeminiProvider()
+
+    check_outcomes: list[VisualCheckOutcome] = [scene_check, *local_checks]
+    all_findings: list[FindingOutput] = list(local_findings)
     for focus in focuses:
         missing_note = _missing_reference_note(focus, references, project)
         if focus.requires_project_territory and (
@@ -462,6 +514,270 @@ async def run_visual_review(
         all_findings.extend(findings)
 
     return _review_outcome(check_outcomes, all_findings)
+
+
+def _is_reels_project(project: Project) -> bool:
+    return project.video_type == "meta_ad" and re.search(
+        r"\breels?\b",
+        project.platform_placement,
+        flags=re.IGNORECASE,
+    ) is not None
+
+
+def _incomplete_local_text_checks(
+    project: Project,
+    settings: Settings,
+    error_message: str,
+) -> list[VisualCheckOutcome]:
+    results = [
+        VisualCheckOutcome(
+            check_id="on_screen_text",
+            status=TechnicalCheckStatus.INCOMPLETE,
+            message=f"On-screen text OCR incomplete: {error_message}",
+            error_code="SCENE_FRAMES_UNAVAILABLE",
+            finding_count=0,
+            verification_status="incomplete",
+        )
+    ]
+    if _is_reels_project(project):
+        results.append(
+            VisualCheckOutcome(
+                check_id="visual_safe_zone",
+                status=TechnicalCheckStatus.INCOMPLETE,
+                message=f"Reels safe-zone check incomplete: {error_message}",
+                error_code="SCENE_FRAMES_UNAVAILABLE",
+                finding_count=0,
+                verification_status="incomplete",
+                measured_values={
+                    "margins_percent": _safe_zone_summary(project, settings),
+                },
+            )
+        )
+    return results
+
+
+async def _run_local_text_checks(
+    frames: Sequence[TimestampedFrame],
+    project: Project,
+    settings: Settings,
+) -> tuple[list[VisualCheckOutcome], list[FindingOutput]]:
+    reels_project = _is_reels_project(project)
+    margins: SafeZoneMargins | None = None
+    margins_error: Exception | None = None
+    if reels_project:
+        try:
+            margins = _safe_zone_margins(project, settings)
+        except (ValueError, KeyError) as error:
+            margins_error = error
+
+    text_blocks: list[dict[str, object]] = []
+    safe_zone_findings: list[FindingOutput] = []
+    service = PaddleOCRService()
+    ocr_error: Exception | None = None
+    processed_frame_count = 0
+    try:
+        for frame in frames:
+            frame_width, frame_height = _image_dimensions(frame.path)
+            detections = await service.extract_text(frame.path, project.language)
+            processed_frame_count += 1
+            for detection in detections:
+                _validate_ocr_block(detection)
+                left, top, right, bottom = polygon_bounds(detection.polygon)
+                block = {
+                    "timestamp_seconds": round(frame.timestamp_seconds, 3),
+                    "text": detection.text[:500],
+                    "confidence": round(detection.confidence, 4),
+                    "bounding_box_px": {
+                        "left": round(left, 2),
+                        "top": round(top, 2),
+                        "right": round(right, 2),
+                        "bottom": round(bottom, 2),
+                    },
+                    "frame_width_px": frame_width,
+                    "frame_height_px": frame_height,
+                }
+                text_blocks.append(block)
+                if len(text_blocks) > 500:
+                    raise RuntimeError("PaddleOCR returned more than 500 text blocks.")
+                if margins is not None and _overlaps_safe_zone(
+                    left,
+                    top,
+                    right,
+                    bottom,
+                    frame_width,
+                    frame_height,
+                    margins,
+                ):
+                    safe_zone_findings.append(
+                        _safe_zone_finding(
+                            detection,
+                            frame.timestamp_seconds,
+                            (left, top, right, bottom),
+                            frame_width,
+                            frame_height,
+                            margins,
+                        )
+                    )
+    except Exception as error:
+        ocr_error = error
+        logger.exception("Local PaddleOCR failed while reading scene-selected frames.")
+
+    text_check = VisualCheckOutcome(
+        check_id="on_screen_text",
+        status=(
+            TechnicalCheckStatus.INCOMPLETE
+            if ocr_error is not None
+            else TechnicalCheckStatus.COMPLETE
+        ),
+        message=(
+            "On-screen text OCR incomplete; see server logs for the local model error."
+            if ocr_error is not None
+            else f"PaddleOCR read {len(text_blocks)} text block(s) from {len(frames)} scene-selected frame(s)."
+        ),
+        error_code="PADDLE_OCR_FAILED" if ocr_error is not None else None,
+        finding_count=len(text_blocks),
+        verification_status="local_model",
+        measured_values={
+            "text_blocks": text_blocks,
+            "processed_frame_count": processed_frame_count,
+            "language_hint": project.language,
+        },
+    )
+    checks = [text_check]
+    if reels_project:
+        if margins_error is not None:
+            safe_zone_check = VisualCheckOutcome(
+                check_id="visual_safe_zone",
+                status=TechnicalCheckStatus.INCOMPLETE,
+                message="Reels safe-zone check incomplete because its configured margins are invalid.",
+                error_code="SAFE_ZONE_CONFIG_INVALID",
+                finding_count=len(safe_zone_findings),
+                verification_status="local_model",
+            )
+        elif ocr_error is not None:
+            safe_zone_check = VisualCheckOutcome(
+                check_id="visual_safe_zone",
+                status=TechnicalCheckStatus.INCOMPLETE,
+                message="Reels safe-zone check incomplete because OCR did not finish.",
+                error_code="PADDLE_OCR_FAILED",
+                finding_count=len(safe_zone_findings),
+                verification_status="local_model",
+                measured_values={"margins_percent": _safe_zone_summary(project, settings)},
+            )
+        else:
+            safe_zone_check = VisualCheckOutcome(
+                check_id="visual_safe_zone",
+                status=TechnicalCheckStatus.COMPLETE,
+                message=(
+                    f"Reels safe-zone check reviewed {len(text_blocks)} OCR text block(s); "
+                    f"{len(safe_zone_findings)} overlap(s) were found."
+                ),
+                error_code=None,
+                finding_count=len(safe_zone_findings),
+                verification_status="local_model",
+                measured_values={
+                    "margins_percent": _safe_zone_summary(project, settings),
+                    "reviewed_text_blocks": len(text_blocks),
+                },
+            )
+        checks.append(safe_zone_check)
+    return checks, safe_zone_findings
+
+
+def _image_dimensions(path: Path) -> tuple[int, int]:
+    try:
+        from PIL import Image
+    except ImportError as error:
+        raise RuntimeError("Pillow is not installed with PaddleOCR.") from error
+    with Image.open(path) as image:
+        width, height = image.size
+    if width <= 0 or height <= 0:
+        raise ValueError("PaddleOCR received a frame with invalid dimensions.")
+    return width, height
+
+
+def _validate_ocr_block(block: OCRTextBlock) -> None:
+    if not block.text.strip() or not math.isfinite(block.confidence):
+        raise ValueError("PaddleOCR returned invalid text or confidence.")
+    if not 0 <= block.confidence <= 1:
+        raise ValueError("PaddleOCR returned a confidence score outside [0, 1].")
+    if any(not math.isfinite(value) for point in block.polygon for value in point):
+        raise ValueError("PaddleOCR returned non-finite text coordinates.")
+
+
+def _overlaps_safe_zone(
+    left: float,
+    top: float,
+    right: float,
+    bottom: float,
+    frame_width: int,
+    frame_height: int,
+    margins: SafeZoneMargins,
+) -> bool:
+    return (
+        left < frame_width * margins.side / 100
+        or right > frame_width * (100 - margins.side) / 100
+        or top < frame_height * margins.top / 100
+        or bottom > frame_height * (100 - margins.bottom) / 100
+    )
+
+
+def _safe_zone_summary(
+    project: Project,
+    settings: Settings,
+) -> dict[str, int] | None:
+    try:
+        margins = _safe_zone_margins(project, settings)
+    except (ValueError, KeyError):
+        return None
+    if margins is None:
+        return None
+    return {
+        "top": margins.top,
+        "bottom": margins.bottom,
+        "side": margins.side,
+    }
+
+
+def _safe_zone_finding(
+    block: OCRTextBlock,
+    timestamp: float,
+    bounds: tuple[float, float, float, float],
+    frame_width: int,
+    frame_height: int,
+    margins: SafeZoneMargins,
+) -> FindingOutput:
+    left, top, right, bottom = bounds
+    observed_text = block.text[:500]
+    return FindingOutput(
+        code="VISUAL_SAFE_ZONE_TEXT_OVERLAP",
+        severity=FindingSeverity.SHOULD_FIX,
+        title="OCR-detected text overlaps the configured Reels safe zone",
+        description=(
+            f"PaddleOCR read {observed_text!r} at bounding box "
+            f"({left:.1f}, {top:.1f})–({right:.1f}, {bottom:.1f}) in a "
+            f"{frame_width}×{frame_height} frame. The box overlaps the configured "
+            f"top {margins.top}%, bottom {margins.bottom}%, or side {margins.side}% margin. "
+            "Confirm whether this text is essential."
+        ),
+        suggested_fix=(
+            "If the detected text is essential, move it fully inside the configured central safe area."
+        ),
+        confidence=block.confidence,
+        human_verification_required=True,
+        evidence=[
+            Evidence(
+                start_seconds=timestamp,
+                end_seconds=timestamp,
+                evidence_type="paddle_ocr_text_position",
+                evidence_class=EvidenceClass.MODEL_OBSERVATION,
+                quote_or_observation=(
+                    f"OCR read {observed_text!r}; pixel bounds "
+                    f"({left:.1f}, {top:.1f})–({right:.1f}, {bottom:.1f})."
+                ),
+            )
+        ],
+    )
 
 
 def load_approved_script(

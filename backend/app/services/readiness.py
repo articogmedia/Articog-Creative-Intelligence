@@ -14,6 +14,7 @@ REQUIRED_AI_REVIEW_CHECKS = {
     "visual_country_details",
     "order_of_events",
     "speech_lip_sync",
+    "speech_transcription",
     "attention_risk",
 }
 NON_ACTIONABLE_DECISIONS = ("rejected", "intentional", "dismissed")

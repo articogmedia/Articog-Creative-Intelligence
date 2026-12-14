@@ -3,7 +3,7 @@ import shutil
 import tempfile
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 from celery import Celery
@@ -35,6 +35,7 @@ from app.services.ai.visual_review import (
     VisualReviewReference,
 )
 from app.services.media.ffmpeg import extract_timestamped_frames
+from app.services.media.scenes import SceneFramePlan
 from video_fixtures import generate_video_fixtures
 
 
@@ -131,6 +132,22 @@ class ReviewJobProcessingTests(unittest.TestCase):
             patch("app.services.ai.visual_review.get_settings", return_value=self.settings),
             patch("app.services.ai.creative_effectiveness.get_settings", return_value=self.settings),
             patch("app.services.ai.full_video_review.get_settings", return_value=self.settings),
+            patch(
+                "app.services.ai.full_video_review.extract_audio",
+                side_effect=RuntimeError("local transcription is mocked as unavailable"),
+            ),
+            patch(
+                "app.services.ai.visual_review.select_scene_frame_times",
+                return_value=SceneFramePlan(1, [0.5]),
+            ),
+            patch(
+                "app.services.ai.visual_review.PaddleOCRService",
+                return_value=SimpleNamespace(extract_text=AsyncMock(return_value=[])),
+            ),
+            patch(
+                "app.services.ai.visual_review._image_dimensions",
+                return_value=(960, 540),
+            ),
             patch("app.services.media.checks.get_settings", return_value=self.settings),
             patch("app.services.media.ffmpeg.get_settings", return_value=self.settings),
         ):
@@ -162,7 +179,13 @@ class ReviewJobProcessingTests(unittest.TestCase):
                 result for result in job.check_results_json if result["check_id"] == "visual_review"
             )
             self.assertEqual(visual_check["status"], "incomplete")
-            self.assertEqual(visual_check["error_code"], "GEMINI_NOT_CONFIGURED")
+            self.assertEqual(visual_check["error_code"], "VISUAL_CHECKS_INCOMPLETE")
+            transcription_check = next(
+                result for result in job.check_results_json
+                if result["check_id"] == "speech_transcription"
+            )
+            self.assertEqual(transcription_check["status"], "incomplete")
+            self.assertEqual(transcription_check["error_code"], "APPROVED_SCRIPT_MISSING")
             creative_check = next(
                 result for result in job.check_results_json if result["check_id"] == "creative_effectiveness"
             )

@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 import zipfile
 
 from app.core.config import Settings
@@ -24,6 +24,8 @@ from app.services.ai.visual_review import (
     run_visual_review,
 )
 from app.services.media.ffmpeg import TimestampedFrame
+from app.services.media.ocr import OCRTextBlock
+from app.services.media.scenes import SceneFramePlan
 
 
 class VisualReviewTests(unittest.IsolatedAsyncioTestCase):
@@ -54,6 +56,22 @@ class VisualReviewTests(unittest.IsolatedAsyncioTestCase):
         self.first_frame_path = self.root / "frame-1.jpg"
         self.first_frame_path.write_bytes(b"jpeg-frame-one")
         self.frames = [TimestampedFrame(timestamp_seconds=2.5002, path=self.first_frame_path)]
+        self.ocr_service = SimpleNamespace(extract_text=AsyncMock(return_value=[]))
+        self.scene_patch = patch(
+            "app.services.ai.visual_review.select_scene_frame_times",
+            return_value=SceneFramePlan(1, [2.5]),
+        )
+        self.ocr_patch = patch(
+            "app.services.ai.visual_review.PaddleOCRService",
+            return_value=self.ocr_service,
+        )
+        self.dimension_patch = patch(
+            "app.services.ai.visual_review._image_dimensions",
+            return_value=(960, 1706),
+        )
+        self.scene_patch.start()
+        self.ocr_patch.start()
+        self.dimension_patch.start()
         self.project = SimpleNamespace(
             video_type="brand_film",
             name="Sample project",
@@ -67,6 +85,9 @@ class VisualReviewTests(unittest.IsolatedAsyncioTestCase):
         )
 
     def tearDown(self) -> None:
+        self.dimension_patch.stop()
+        self.ocr_patch.stop()
+        self.scene_patch.stop()
         self.temp_dir.cleanup()
 
     def finding_batch(
@@ -144,6 +165,31 @@ class VisualReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(reference.label, result.findings[0].description)
 
     @patch("app.services.ai.visual_review.extract_timestamped_frames")
+    async def test_scene_midpoints_are_used_as_the_frame_extraction_times(self, extract_frames) -> None:
+        second_frame_path = self.root / "frame-2.jpg"
+        second_frame_path.write_bytes(b"jpeg-frame-two")
+        extract_frames.return_value = [
+            TimestampedFrame(timestamp_seconds=1.0, path=self.first_frame_path),
+            TimestampedFrame(timestamp_seconds=5.0, path=second_frame_path),
+        ]
+        with patch(
+            "app.services.ai.visual_review.select_scene_frame_times",
+            return_value=SceneFramePlan(2, [1.0, 5.0]),
+        ):
+            result = await run_visual_review(
+                Path("video.mp4"),
+                10.0,
+                self.project,
+                self.Provider(),
+            )
+
+        self.assertEqual(result.status, TechnicalCheckStatus.COMPLETE)
+        self.assertEqual(
+            extract_frames.call_args.kwargs["timestamps_seconds"],
+            [1.0, 5.0],
+        )
+
+    @patch("app.services.ai.visual_review.extract_timestamped_frames")
     async def test_meta_ad_prompt_uses_its_own_criteria(self, extract_frames) -> None:
         extract_frames.return_value = self.frames
         self.project.video_type = "meta_ad"
@@ -198,31 +244,14 @@ class VisualReviewTests(unittest.IsolatedAsyncioTestCase):
         extract_frames.return_value = self.frames
         self.project.video_type = "meta_ad"
         self.project.platform_placement = "Instagram Reels"
-        provider = self.Provider(
-            responses={
-                "visual_safe_zone": FindingBatch(
-                    findings=[
-                        FindingOutput(
-                            code="VISUAL_SAFE_ZONE_ESSENTIAL_TEXT_IN_MARGIN",
-                            severity=FindingSeverity.SHOULD_FIX,
-                            title="Essential text enters the Reels safe-zone margin",
-                            description="The essential offer text overlaps the configured top margin.",
-                            suggested_fix="Move the offer text into the central safe area.",
-                            confidence=0.8,
-                            evidence=[
-                                Evidence(
-                                    start_seconds=2.5002,
-                                    end_seconds=2.5002,
-                                    evidence_type="gemini_frame_observation",
-                                    evidence_class=EvidenceClass.MODEL_OBSERVATION,
-                                    quote_or_observation="Essential offer text is visible near the top edge.",
-                                )
-                            ],
-                        )
-                    ]
-                )
-            }
-        )
+        self.ocr_service.extract_text.return_value = [
+            OCRTextBlock(
+                "Essential offer",
+                0.8,
+                ((100, 50), (300, 50), (300, 100), (100, 100)),
+            )
+        ]
+        provider = self.Provider()
         settings = Settings(
             safe_zone_config_json='{"instagram_reels":{"top":10,"bottom":30,"side":4}}'
         )
@@ -237,19 +266,31 @@ class VisualReviewTests(unittest.IsolatedAsyncioTestCase):
 
         reels_checks = {check.check_id for check in reels_result.checks}
         self.assertIn("visual_safe_zone", reels_checks)
-        safe_zone_prompt = next(
-            prompt for prompt, _, _ in provider.calls
-            if "Focused check ID: visual_safe_zone" in prompt
+        safe_zone_check = next(
+            check for check in reels_result.checks if check.check_id == "visual_safe_zone"
         )
-        self.assertIn("top 10%", safe_zone_prompt)
-        self.assertIn("bottom 30%", safe_zone_prompt)
-        self.assertIn("each side 4%", safe_zone_prompt)
+        self.assertEqual(safe_zone_check.status, TechnicalCheckStatus.COMPLETE)
+        self.assertEqual(safe_zone_check.measured_values["margins_percent"], {
+            "top": 10,
+            "bottom": 30,
+            "side": 4,
+        })
+        self.assertFalse(any("visual_safe_zone" in prompt for prompt, _, _ in provider.calls))
         self.assertEqual(
             reels_result.findings[0].code,
-            "VISUAL_SAFE_ZONE_ESSENTIAL_TEXT_IN_MARGIN",
+            "VISUAL_SAFE_ZONE_TEXT_OVERLAP",
         )
+        self.assertEqual(reels_result.findings[0].evidence[0].start_seconds, 2.5002)
+        self.assertIn("Essential offer", reels_result.findings[0].description)
 
         self.project.platform_placement = "Instagram Feed"
+        self.ocr_service.extract_text.return_value = [
+            OCRTextBlock(
+                "Essential offer",
+                0.8,
+                ((100, 50), (300, 50), (300, 100), (100, 100)),
+            )
+        ]
         feed_provider = self.Provider()
         with patch("app.services.ai.visual_review.get_settings", return_value=settings):
             feed_result = await run_visual_review(
@@ -263,6 +304,7 @@ class VisualReviewTests(unittest.IsolatedAsyncioTestCase):
 
         self.project.video_type = "brand_film"
         self.project.platform_placement = "Instagram Reels"
+        self.ocr_service.extract_text.return_value = []
         film_provider = self.Provider()
         with patch("app.services.ai.visual_review.get_settings", return_value=settings):
             film_result = await run_visual_review(
@@ -272,6 +314,26 @@ class VisualReviewTests(unittest.IsolatedAsyncioTestCase):
                 film_provider,
             )
         self.assertNotIn("visual_safe_zone", {check.check_id for check in film_result.checks})
+
+    @patch("app.services.ai.visual_review.extract_timestamped_frames")
+    async def test_ocr_failure_marks_text_and_reels_safe_zone_incomplete(self, extract_frames) -> None:
+        extract_frames.return_value = self.frames
+        self.project.video_type = "meta_ad"
+        self.project.platform_placement = "Instagram Reels"
+        self.ocr_service.extract_text.side_effect = RuntimeError("model unavailable")
+
+        result = await run_visual_review(
+            Path("video.mp4"),
+            10.0,
+            self.project,
+            self.Provider(),
+        )
+
+        checks = {check.check_id: check for check in result.checks}
+        self.assertEqual(checks["on_screen_text"].status, TechnicalCheckStatus.INCOMPLETE)
+        self.assertEqual(checks["on_screen_text"].error_code, "PADDLE_OCR_FAILED")
+        self.assertEqual(checks["visual_safe_zone"].status, TechnicalCheckStatus.INCOMPLETE)
+        self.assertEqual(checks["visual_safe_zone"].error_code, "PADDLE_OCR_FAILED")
 
     def test_safe_zone_configuration_rejects_margins_without_visible_area(self) -> None:
         defaults = Settings().safe_zone_by_placement["reels"]
@@ -301,8 +363,13 @@ class VisualReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.status, TechnicalCheckStatus.INCOMPLETE)
         self.assertEqual(result.error_code, "VISUAL_CHECKS_INCOMPLETE")
         self.assertEqual(result.findings, [])
-        self.assertEqual(result.checks[0].error_code, "GEMINI_UNVERIFIABLE_EVIDENCE")
-        self.assertTrue(all(check.status == TechnicalCheckStatus.COMPLETE for check in result.checks[1:]))
+        checks = {check.check_id: check for check in result.checks}
+        self.assertEqual(checks["visual_characters"].error_code, "GEMINI_UNVERIFIABLE_EVIDENCE")
+        self.assertTrue(all(
+            check.status == TechnicalCheckStatus.COMPLETE
+            for check in result.checks
+            if check.check_id != "visual_characters"
+        ))
 
     @patch("app.services.ai.visual_review.extract_timestamped_frames")
     async def test_a_failed_focused_check_does_not_discard_successful_findings(self, extract_frames) -> None:
@@ -317,10 +384,14 @@ class VisualReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.status, TechnicalCheckStatus.INCOMPLETE)
         self.assertEqual(len(result.findings), 1)
         self.assertEqual(result.findings[0].code, "VISUAL_CHARACTERS_APPEARANCE")
-        self.assertEqual(result.checks[2].status, TechnicalCheckStatus.INCOMPLETE)
-        self.assertEqual(result.checks[2].error_code, "GEMINI_TIMEOUT")
-        self.assertTrue(all(check.status == TechnicalCheckStatus.COMPLETE for check in result.checks[:2]))
-        self.assertTrue(all(check.status == TechnicalCheckStatus.COMPLETE for check in result.checks[3:]))
+        checks = {check.check_id: check for check in result.checks}
+        self.assertEqual(checks["visual_objects"].status, TechnicalCheckStatus.INCOMPLETE)
+        self.assertEqual(checks["visual_objects"].error_code, "GEMINI_TIMEOUT")
+        self.assertTrue(all(
+            check.status == TechnicalCheckStatus.COMPLETE
+            for check in result.checks
+            if check.check_id != "visual_objects"
+        ))
 
     @patch("app.services.ai.visual_review.extract_timestamped_frames")
     async def test_missing_references_are_reported_as_not_verified(self, extract_frames) -> None:
@@ -453,24 +524,37 @@ class VisualReviewTests(unittest.IsolatedAsyncioTestCase):
                     self.Provider(error=error),
                 )
                 self.assertEqual(result.status, TechnicalCheckStatus.INCOMPLETE)
-                self.assertEqual(result.error_code, expected_code)
+                self.assertEqual(result.error_code, "VISUAL_CHECKS_INCOMPLETE")
                 self.assertEqual(result.findings, [])
-                self.assertTrue(all(check.error_code == expected_code for check in result.checks))
+                focused_checks = [
+                    check for check in result.checks
+                    if check.check_id.startswith("visual_")
+                    and check.check_id != "visual_safe_zone"
+                ]
+                self.assertTrue(focused_checks)
+                self.assertTrue(all(check.error_code == expected_code for check in focused_checks))
 
     @patch("app.services.ai.visual_review.extract_timestamped_frames")
     @patch("app.services.ai.visual_review.get_settings")
-    async def test_missing_api_key_skips_frame_extraction(self, settings_factory, extract_frames) -> None:
+    async def test_missing_api_key_keeps_local_visual_checks_running(self, settings_factory, extract_frames) -> None:
         settings_factory.return_value = Settings(gemini_api_key="")
+        extract_frames.return_value = self.frames
         self.project.video_type = "meta_ad"
         self.project.platform_placement = "Instagram Reels"
 
         result = await run_visual_review(Path("video.mp4"), 10.0, self.project)
 
         self.assertEqual(result.status, TechnicalCheckStatus.INCOMPLETE)
-        self.assertEqual(result.error_code, "GEMINI_NOT_CONFIGURED")
-        self.assertTrue(all(check.status == TechnicalCheckStatus.INCOMPLETE for check in result.checks))
-        self.assertIn("visual_safe_zone", {check.check_id for check in result.checks})
-        extract_frames.assert_not_called()
+        checks = {check.check_id: check for check in result.checks}
+        self.assertEqual(checks["scene_detection"].status, TechnicalCheckStatus.COMPLETE)
+        self.assertEqual(checks["on_screen_text"].status, TechnicalCheckStatus.COMPLETE)
+        self.assertEqual(checks["visual_safe_zone"].status, TechnicalCheckStatus.COMPLETE)
+        self.assertTrue(all(
+            check.status == TechnicalCheckStatus.INCOMPLETE
+            for check in result.checks
+            if check.check_id.startswith("visual_") and check.check_id != "visual_safe_zone"
+        ))
+        extract_frames.assert_called_once()
 
     @patch("app.services.ai.visual_review.extract_timestamped_frames")
     async def test_frame_extraction_failure_is_incomplete(self, extract_frames) -> None:
@@ -484,9 +568,11 @@ class VisualReviewTests(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertEqual(result.status, TechnicalCheckStatus.INCOMPLETE)
-        self.assertEqual(result.error_code, "VISUAL_FRAME_EXTRACTION_FAILED")
+        self.assertEqual(result.error_code, "VISUAL_CHECKS_INCOMPLETE")
         self.assertEqual(result.findings, [])
-        self.assertTrue(all(check.error_code == "VISUAL_FRAME_EXTRACTION_FAILED" for check in result.checks))
+        checks = {check.check_id: check for check in result.checks}
+        self.assertEqual(checks["scene_detection"].error_code, "SCENE_DETECTION_FAILED")
+        self.assertEqual(checks["on_screen_text"].status, TechnicalCheckStatus.INCOMPLETE)
 
 
 if __name__ == "__main__":

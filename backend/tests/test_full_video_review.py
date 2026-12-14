@@ -10,8 +10,10 @@ from app.services.ai.full_video_review import (
     run_full_video_assessments,
     run_order_of_events,
     run_speech_lip_sync,
+    run_speech_transcription,
 )
 from app.services.ai.gemini import UploadedGeminiVideo
+from app.services.media.transcription import SpeechTranscript, TranscriptSegment
 from app.services.ai.providers import (
     AIProviderTimeout,
     FindingBatch,
@@ -146,6 +148,10 @@ class FullVideoReviewTests(unittest.IsolatedAsyncioTestCase):
         with (
             patch("app.services.ai.full_video_review.get_settings", return_value=SimpleNamespace(gemini_api_key="key")),
             patch("app.services.ai.full_video_review.GeminiProvider", FakeGeminiProvider),
+            patch(
+                "app.services.ai.full_video_review.extract_audio",
+                side_effect=RuntimeError("ffmpeg unavailable"),
+            ),
         ):
             result = await run_full_video_assessments(
                 Path("video.mp4"),
@@ -168,6 +174,14 @@ class FullVideoReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.reviewers.order_of_events.status, TechnicalCheckStatus.INCOMPLETE)
         self.assertEqual(result.reviewers.speech_lip_sync.status, TechnicalCheckStatus.COMPLETE)
         self.assertTrue(result.reviewers.speech_lip_sync.findings[0].human_verification_required)
+        self.assertEqual(
+            result.reviewers.speech_transcription.status,
+            TechnicalCheckStatus.INCOMPLETE,
+        )
+        self.assertEqual(
+            result.reviewers.speech_transcription.error_code,
+            "LOCAL_TRANSCRIPTION_FAILED",
+        )
         self.assertEqual(result.attention_risk.status, TechnicalCheckStatus.COMPLETE)
 
     async def test_missing_script_marks_both_script_based_checks_not_verified(self) -> None:
@@ -255,6 +269,94 @@ class FullVideoReviewTests(unittest.IsolatedAsyncioTestCase):
             )
 
             self.assertTrue(result.findings[0].human_verification_required, language)
+
+    async def test_local_transcription_records_timestamps_and_compares_against_script(self) -> None:
+        class FakeTranscriber:
+            async def transcribe(self, audio_path: Path, language_hint: str | None = None) -> SpeechTranscript:
+                assert audio_path.name == "audio.wav"
+                assert language_hint == "en"
+                return SpeechTranscript(
+                    [TranscriptSegment(1.25, 2.5, "Buy great tea today")],
+                    "en",
+                )
+
+        with (
+            patch("app.services.ai.full_video_review.extract_audio", return_value=Path("audio.wav")),
+            patch(
+                "app.services.ai.full_video_review.WhisperTranscriber",
+                return_value=FakeTranscriber(),
+            ),
+        ):
+            result = await run_speech_transcription(
+                Path("video.mp4"),
+                10.0,
+                self.project,
+                "Buy great tea today.",
+            )
+
+        self.assertEqual(result.status, TechnicalCheckStatus.COMPLETE)
+        self.assertEqual(result.findings, [])
+        self.assertEqual(
+            result.measured_values["segments"],
+            [{"start_seconds": 1.25, "end_seconds": 2.5, "text": "Buy great tea today"}],
+        )
+
+    async def test_hindi_transcript_mismatch_requires_human_verification(self) -> None:
+        class FakeTranscriber:
+            async def transcribe(self, audio_path: Path, language_hint: str | None = None) -> SpeechTranscript:
+                del audio_path
+                assert language_hint == "hi"
+                return SpeechTranscript(
+                    [TranscriptSegment(0.5, 2.0, "यह अलग बोला गया संवाद है")],
+                    "hi",
+                )
+
+        self.project.language = "Hindi"
+        with (
+            patch("app.services.ai.full_video_review.extract_audio", return_value=Path("audio.wav")),
+            patch(
+                "app.services.ai.full_video_review.WhisperTranscriber",
+                return_value=FakeTranscriber(),
+            ),
+        ):
+            result = await run_speech_transcription(
+                Path("video.mp4"),
+                10.0,
+                self.project,
+                "The approved English dialogue",
+            )
+
+        self.assertEqual(result.status, TechnicalCheckStatus.COMPLETE)
+        self.assertEqual(result.verification_status, "human_review_required")
+        self.assertEqual(len(result.findings), 1)
+        self.assertTrue(result.findings[0].human_verification_required)
+        self.assertEqual(result.findings[0].speech_language, "hindi")
+        self.assertEqual(result.findings[0].evidence[0].start_seconds, 0.5)
+        self.assertEqual(result.findings[0].evidence[0].end_seconds, 2.0)
+
+    async def test_local_transcription_is_not_verified_without_script_and_incomplete_on_failure(self) -> None:
+        missing_script = await run_speech_transcription(
+            Path("video.mp4"),
+            10.0,
+            self.project,
+            None,
+        )
+        self.assertEqual(missing_script.status, TechnicalCheckStatus.INCOMPLETE)
+        self.assertEqual(missing_script.verification_status, "not_verified")
+        self.assertEqual(missing_script.error_code, "APPROVED_SCRIPT_MISSING")
+
+        with patch(
+            "app.services.ai.full_video_review.extract_audio",
+            side_effect=RuntimeError("ffmpeg unavailable"),
+        ):
+            failed = await run_speech_transcription(
+                Path("video.mp4"),
+                10.0,
+                self.project,
+                "Approved words.",
+            )
+        self.assertEqual(failed.status, TechnicalCheckStatus.INCOMPLETE)
+        self.assertEqual(failed.error_code, "LOCAL_TRANSCRIPTION_FAILED")
 
 
 if __name__ == "__main__":

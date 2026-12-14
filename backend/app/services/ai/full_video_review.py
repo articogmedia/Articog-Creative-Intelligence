@@ -1,14 +1,17 @@
+import asyncio
+from collections import Counter
 import json
 import logging
 import math
 import re
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
 from app.core.config import get_settings
 from app.db.models import Project
-from app.schemas.reviews import EvidenceClass, TechnicalCheckStatus
+from app.schemas.reviews import Evidence, EvidenceClass, FindingSeverity, TechnicalCheckStatus
 from app.services.ai.attention_risk import (
     AttentionRiskOutcome,
     AttentionRiskProvider,
@@ -32,6 +35,8 @@ from app.services.ai.providers import (
     FindingBatch,
     FindingOutput,
 )
+from app.services.media.ffmpeg import extract_audio
+from app.services.media.transcription import SpeechTranscript, WhisperTranscriber
 
 
 logger = logging.getLogger("articog.ai.full_video_review")
@@ -111,6 +116,7 @@ class FullVideoCheckOutcome:
     error_code: str | None
     verification_status: str
     findings: list[FindingOutput]
+    measured_values: dict[str, object] | None = None
 
     def as_check_result(self) -> dict[str, object]:
         return {
@@ -118,6 +124,7 @@ class FullVideoCheckOutcome:
             "status": self.status.value,
             "message": self.message,
             "measured_values": {
+                **(self.measured_values or {}),
                 "finding_count": len(self.findings),
                 "verification_status": self.verification_status,
             },
@@ -129,16 +136,23 @@ class FullVideoCheckOutcome:
 class FullVideoReviewOutcome:
     order_of_events: FullVideoCheckOutcome
     speech_lip_sync: FullVideoCheckOutcome
+    speech_transcription: FullVideoCheckOutcome | None = None
 
     def as_check_results(self) -> list[dict[str, object]]:
-        return [
+        results = [
             self.order_of_events.as_check_result(),
             self.speech_lip_sync.as_check_result(),
         ]
+        if self.speech_transcription is not None:
+            results.append(self.speech_transcription.as_check_result())
+        return results
 
     @property
     def findings(self) -> list[FindingOutput]:
-        return [*self.order_of_events.findings, *self.speech_lip_sync.findings]
+        findings = [*self.order_of_events.findings, *self.speech_lip_sync.findings]
+        if self.speech_transcription is not None:
+            findings.extend(self.speech_transcription.findings)
+        return findings
 
 
 @dataclass(frozen=True)
@@ -226,7 +240,7 @@ async def run_full_video_assessments(
         except AIProviderError as error:
             logger.warning("Full-video upload failed; individual full-video checks will be incomplete: %s", error)
             provider = _FailedGeminiVideoProvider(error)
-        except Exception as error:
+        except Exception:
             logger.exception("Unexpected full-video upload failure.")
             provider = _FailedGeminiVideoProvider(
                 AIProviderUnavailable("Gemini could not upload the video for full-video review.")
@@ -285,6 +299,23 @@ async def run_full_video_assessments(
             )
 
         try:
+            speech_transcription = await run_speech_transcription(
+                video_path,
+                duration_seconds,
+                project,
+                approved_script,
+                script_error_code,
+            )
+        except Exception:
+            logger.exception("Local speech-transcription review failed independently.")
+            speech_transcription = _incomplete(
+                "speech_transcription",
+                "LOCAL_TRANSCRIPTION_FAILED",
+                "Local speech transcription failed; see server logs for details.",
+                "reference_backed" if approved_script else "not_verified",
+            )
+
+        try:
             attention_risk = await run_attention_risk(
                 video_path,
                 duration_seconds,
@@ -302,7 +333,11 @@ async def run_full_video_assessments(
 
         return FullVideoAssessmentOutcome(
             creative_effectiveness=creative,
-            reviewers=FullVideoReviewOutcome(order_of_events, speech_lip_sync),
+            reviewers=FullVideoReviewOutcome(
+                order_of_events,
+                speech_lip_sync,
+                speech_transcription,
+            ),
             attention_risk=attention_risk,
         )
     finally:
@@ -502,6 +537,185 @@ async def run_speech_lip_sync(
         "reference_backed",
         findings,
     )
+
+
+async def run_speech_transcription(
+    video_path: Path,
+    duration_seconds: float,
+    project: Project,
+    approved_script: str | None,
+    script_error_code: str | None = None,
+) -> FullVideoCheckOutcome:
+    if not approved_script:
+        return _incomplete(
+            "speech_transcription",
+            script_error_code or "APPROVED_SCRIPT_MISSING",
+            "Speech transcription not verified because an approved script is unavailable.",
+            "not_verified",
+        )
+    if not _normalized_words(approved_script):
+        return _incomplete(
+            "speech_transcription",
+            "APPROVED_SCRIPT_UNREADABLE",
+            "Speech transcription not verified because the approved script contains no readable words.",
+            "not_verified",
+        )
+    if not isinstance(project.language, str) or not project.language.strip():
+        return _incomplete(
+            "speech_transcription",
+            "PROJECT_LANGUAGE_MISSING",
+            "Speech transcription not verified because the project language is missing.",
+            "not_verified",
+        )
+
+    try:
+        with tempfile.TemporaryDirectory(prefix="articog-transcription-") as directory:
+            audio_path = Path(directory) / "audio.wav"
+            await asyncio.to_thread(extract_audio, video_path, audio_path)
+            transcript = await WhisperTranscriber().transcribe(
+                audio_path,
+                _whisper_language_hint(project.language),
+            )
+        _validate_transcript(transcript, duration_seconds)
+        findings = _compare_transcript_to_script(transcript, approved_script, project.language)
+    except Exception:
+        logger.exception("Local speech transcription or script comparison failed.")
+        return _incomplete(
+            "speech_transcription",
+            "LOCAL_TRANSCRIPTION_FAILED",
+            "Local speech transcription was incomplete; see server logs for the extraction or model error.",
+            "reference_backed",
+        )
+
+    detected_language = transcript.detected_language
+    language_label = _speech_language_label(detected_language, project.language)
+    requires_human_review = language_label in _HUMAN_REVIEW_LANGUAGES
+    return FullVideoCheckOutcome(
+        check_id="speech_transcription",
+        status=TechnicalCheckStatus.COMPLETE,
+        message=(
+            f"Local speech transcription completed with {len(transcript.segments)} timestamped segment(s); "
+            f"{len(findings)} script comparison finding(s) returned."
+        ),
+        error_code=None,
+        verification_status="human_review_required" if requires_human_review else "local_model",
+        findings=findings,
+        measured_values={
+            "detected_language": detected_language,
+            "human_verification_required": requires_human_review,
+            "segments": [
+                {
+                    "start_seconds": segment.start_seconds,
+                    "end_seconds": segment.end_seconds,
+                    "text": segment.text,
+                }
+                for segment in transcript.segments
+            ],
+        },
+    )
+
+
+def _validate_transcript(transcript: SpeechTranscript, duration_seconds: float) -> None:
+    if not math.isfinite(duration_seconds) or duration_seconds <= 0:
+        raise ValueError("The video duration is invalid for transcript validation.")
+    previous_start = -1.0
+    for segment in transcript.segments:
+        if (
+            not math.isfinite(segment.start_seconds)
+            or not math.isfinite(segment.end_seconds)
+            or segment.start_seconds < 0
+            or segment.start_seconds < previous_start
+            or segment.end_seconds < segment.start_seconds
+            or segment.end_seconds > duration_seconds
+            or not segment.text.strip()
+        ):
+            raise ValueError("Faster Whisper returned an invalid timestamped segment.")
+        previous_start = segment.start_seconds
+
+
+def _compare_transcript_to_script(
+    transcript: SpeechTranscript,
+    approved_script: str,
+    project_language: str,
+) -> list[FindingOutput]:
+    spoken_segments = [segment for segment in transcript.segments if segment.text.strip()]
+    script_words = _normalized_words(approved_script)
+    spoken_words = _normalized_words(" ".join(segment.text for segment in spoken_segments))
+    if not spoken_words or not script_words:
+        return []
+    script_counts = Counter(script_words)
+    spoken_counts = Counter(spoken_words)
+    common_word_count = sum((script_counts & spoken_counts).values())
+    similarity = (2 * common_word_count) / (len(script_words) + len(spoken_words))
+    if similarity >= 0.6:
+        return []
+
+    start = spoken_segments[0].start_seconds
+    end = spoken_segments[-1].end_seconds
+    spoken_text = " ".join(segment.text.strip() for segment in spoken_segments)[:1200]
+    speech_language = _speech_language_label(
+        transcript.detected_language,
+        project_language,
+    )
+    return [
+        FindingOutput(
+            code="SPEECH_TRANSCRIPTION_SCRIPT_MISMATCH",
+            severity=FindingSeverity.SHOULD_FIX,
+            title="Transcribed speech differs from the approved script",
+            description=(
+                f"Faster Whisper transcribed: {spoken_text!r}. Compare the timestamped speech against "
+                "the approved script; this automated text comparison does not assess lip-sync, accent, "
+                "or intended paraphrasing."
+            ),
+            suggested_fix="Have a reviewer compare the audio with the approved script and confirm any intentional changes.",
+            confidence=round(max(0.0, min(1.0, 1 - similarity)), 2),
+            human_verification_required=speech_language in _HUMAN_REVIEW_LANGUAGES,
+            speech_language=speech_language,
+            evidence=[
+                Evidence(
+                    start_seconds=start,
+                    end_seconds=end,
+                    evidence_type="faster_whisper_transcript_comparison",
+                    evidence_class=EvidenceClass.MODEL_OBSERVATION,
+                    quote_or_observation=(
+                        f"Local transcript: {spoken_text}; token similarity to approved script: "
+                        f"{similarity:.2f}."
+                    ),
+                )
+            ],
+        )
+    ]
+
+
+def _normalized_words(text: str) -> list[str]:
+    return [word.casefold() for word in re.findall(r"[^\W_]+", text, flags=re.UNICODE)]
+
+
+def _whisper_language_hint(language: str) -> str | None:
+    normalized = language.strip().casefold()
+    language_codes = {
+        "english": "en",
+        "hindi": "hi",
+        "telugu": "te",
+    }
+    return language_codes.get(normalized)
+
+
+def _speech_language_label(
+    detected_language: str | None,
+    project_language: str,
+) -> str:
+    for language in (detected_language, project_language):
+        if language is None:
+            continue
+        normalized = language.strip().casefold()
+        if normalized in {"hi", "hindi"}:
+            return "hindi"
+        if normalized in {"te", "telugu"}:
+            return "telugu"
+        if normalized == "hinglish":
+            return "hinglish"
+    return "other"
 
 
 def _bind_findings(

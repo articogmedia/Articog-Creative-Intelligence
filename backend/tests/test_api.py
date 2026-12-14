@@ -436,6 +436,7 @@ class ReviewApiTests(unittest.TestCase):
                         "visual_country_details",
                         "order_of_events",
                         "speech_lip_sync",
+                        "speech_transcription",
                         "attention_risk",
                     )
                 )
@@ -581,6 +582,7 @@ class ReviewApiTests(unittest.TestCase):
                 "visual_country_details",
                 "order_of_events",
                 "speech_lip_sync",
+                "speech_transcription",
                 "attention_risk",
             )
         ]
@@ -830,6 +832,7 @@ class ReviewApiTests(unittest.TestCase):
                 "visual_country_details",
                 "order_of_events",
                 "speech_lip_sync",
+                "speech_transcription",
                 "attention_risk",
             )
         ]
