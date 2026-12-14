@@ -288,6 +288,14 @@ async def run_creative_effectiveness(
     return _outcome(project.video_type, values, issues)
 
 
+def incomplete_creative_effectiveness(
+    project: Project,
+    error_code: str,
+    message: str,
+) -> CreativeEffectivenessOutcome:
+    return _incomplete(project.video_type, error_code, message, project.objective)
+
+
 def apply_creative_director_marks(
     measured_values: dict[str, object],
     marks: Sequence[dict[str, object]],

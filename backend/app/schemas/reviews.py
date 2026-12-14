@@ -314,12 +314,13 @@ class FindingRead(ApiSchema):
     review_status: FindingReviewStatus = FindingReviewStatus.OPEN
     review_comment: str | None = None
     code: str
-    category: Literal["technical", "visual"]
+    category: Literal["technical", "visual", "review"]
     severity: FindingSeverity
     title: str
     description: str
     suggested_fix: str = Field(min_length=1)
     confidence: float = Field(ge=0, le=1)
+    human_verification_required: bool = False
     evidence: list[Evidence]
 
 

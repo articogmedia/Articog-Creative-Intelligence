@@ -287,6 +287,20 @@ class ReviewApiTests(unittest.TestCase):
                         "error_code": None,
                     }
                 )
+                check_results.extend(
+                    {
+                        "check_id": check_id,
+                        "status": "complete",
+                        "message": "Test full-video check result.",
+                        "measured_values": {"verification_status": "reference_backed"},
+                        "error_code": None,
+                    }
+                    for check_id in (
+                        "visual_country_details",
+                        "order_of_events",
+                        "speech_lip_sync",
+                    )
+                )
                 if include_creative:
                     check_results.append(
                         {
@@ -427,6 +441,9 @@ class ReviewApiTests(unittest.TestCase):
                 "silence",
                 "loudness",
                 "visual_review",
+                "visual_country_details",
+                "order_of_events",
+                "speech_lip_sync",
             )
         ]
         check_results.extend(
@@ -672,6 +689,9 @@ class ReviewApiTests(unittest.TestCase):
                 "loudness",
                 "visual_review",
                 "visual_safe_zone",
+                "visual_country_details",
+                "order_of_events",
+                "speech_lip_sync",
             )
         ]
         check_results.append(
@@ -1312,6 +1332,33 @@ class ReviewApiTests(unittest.TestCase):
                     quote_or_observation="The product is partly behind a foreground object.",
                 )
             )
+            speech_finding = Finding(
+                workspace_id="workspace-a",
+                job_id=job.id,
+                dedupe_key="speech-review-key-000000000000000000000000000",
+                code="SPEECH_LIPSYNC_DIALOGUE_MISMATCH",
+                category="review",
+                severity="should_fix",
+                title="Dialogue needs verification",
+                description="The spoken line may differ from the approved script.",
+                suggested_fix="Confirm the spoken line with a human reviewer.",
+                confidence=0.82,
+                human_verification_required=True,
+            )
+            session.add(speech_finding)
+            session.flush()
+            session.add(
+                EvidenceRecord(
+                    workspace_id="workspace-a",
+                    finding_id=speech_finding.id,
+                    asset_id=asset.id,
+                    start_seconds=1.0,
+                    end_seconds=2.0,
+                    evidence_type="gemini_video_observation",
+                    evidence_class="B",
+                    quote_or_observation="Dialogue is audible during this interval.",
+                )
+            )
             job_id = job.id
             session.commit()
 
@@ -1322,6 +1369,11 @@ class ReviewApiTests(unittest.TestCase):
         )
         visual_read = next(
             item for item in response.json()["findings"] if item["code"] == "VISUAL_PRODUCT_OBSCURED"
+        )
+        speech_read = next(
+            item
+            for item in response.json()["findings"]
+            if item["code"] == "SPEECH_LIPSYNC_DIALOGUE_MISMATCH"
         )
         self.assertEqual(finding_read["severity"], "must_fix")
         self.assertEqual(finding_read["review_status"], "open")
@@ -1338,6 +1390,8 @@ class ReviewApiTests(unittest.TestCase):
         self.assertIn("Measured silence interval", evidence["quote_or_observation"])
         self.assertEqual(visual_read["category"], "visual")
         self.assertEqual(visual_read["evidence"][0]["evidence_class"], "B")
+        self.assertEqual(speech_read["category"], "review")
+        self.assertTrue(speech_read["human_verification_required"])
         self.assertEqual(visual_read["evidence"][0]["start_seconds"], 2.5)
         project_summary = self.client.get("/api/v1/projects", headers=self.auth).json()[0]
         self.assertEqual(project_summary["latest_job_id"], str(job_id))
@@ -1918,6 +1972,58 @@ class GeminiAdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(client.calls[1][2]["headers"]["X-Goog-Upload-Command"], "upload, finalize")
         self.assertEqual(client.calls[-1][1], "https://generativelanguage.googleapis.com/v1beta/files/test-video")
         sleep.assert_awaited_once()
+
+    @patch("app.services.ai.gemini.get_settings")
+    @patch("app.services.ai.gemini.httpx.AsyncClient")
+    async def test_full_video_reviewers_reuse_the_uploaded_file(self, client_factory, settings_factory) -> None:
+        settings_factory.return_value = self.settings()
+        client = self.FilesClient(
+            [
+                self.Response(
+                    200,
+                    headers={"x-goog-upload-url": "https://generativelanguage.googleapis.com/upload/test"},
+                ),
+                self.Response(
+                    200,
+                    {
+                        "file": {
+                            "name": "files/shared-video",
+                            "uri": "https://generativelanguage.googleapis.com/v1beta/files/shared-video",
+                            "state": "ACTIVE",
+                        }
+                    },
+                ),
+                self.Response(200, {"candidates": [{"content": {"parts": [{"text": '{"criteria":[],"stop_hold_flags":[]}'}]}}]}),
+                self.Response(200, {"candidates": [{"content": {"parts": [{"text": '{"findings":[]}'}]}}]}),
+                self.Response(200, {"candidates": [{"content": {"parts": [{"text": '{"findings":[]}'}]}}]}),
+            ],
+        )
+        client_factory.return_value = client
+        provider = GeminiProvider()
+        with tempfile.TemporaryDirectory(prefix="articog-gemini-shared-video-") as directory:
+            video_path = Path(directory) / "creative.mp4"
+            video_path.write_bytes(b"whole-video-with-audio")
+            uploaded_video = await provider.upload_video(video_path)
+            await provider.generate_creative_assessment_with_video("creative prompt", uploaded_video)
+            await provider.generate_full_video_findings_with_video("order prompt", uploaded_video)
+            await provider.generate_full_video_findings_with_video("speech prompt", uploaded_video)
+            await provider.delete_uploaded_video(uploaded_video)
+
+        self.assertEqual(bytes(client.uploaded_bytes), b"whole-video-with-audio")
+        self.assertEqual([call[0] for call in client.calls], ["POST", "POST", "POST", "POST", "POST", "DELETE"])
+        requests = [
+            call[2]["json"]
+            for call in client.calls
+            if call[0] == "POST"
+            and "json" in call[2]
+            and "generationConfig" in call[2]["json"]
+        ]
+        self.assertEqual(len(requests), 3)
+        for request in requests:
+            file_part = request["contents"][0]["parts"][1]["file_data"]
+            self.assertEqual(file_part["file_uri"], uploaded_video.file_uri)
+            self.assertEqual(file_part["mime_type"], "video/mp4")
+        self.assertEqual(client.calls[-1][1], "https://generativelanguage.googleapis.com/v1beta/files/shared-video")
 
 
 if __name__ == "__main__":

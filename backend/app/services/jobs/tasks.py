@@ -12,14 +12,16 @@ from app.db.models import Asset, EvidenceRecord, Finding, Project, ReviewJob
 from app.db.session import SessionLocal
 from app.schemas.reviews import AssetCategory, JobStatus
 from app.services.ai.providers import FindingOutput
-from app.services.ai.creative_effectiveness import (
-    CreativeEffectivenessOutcome,
-    run_creative_effectiveness,
+from app.services.ai.creative_effectiveness import CreativeEffectivenessOutcome
+from app.services.ai.full_video_review import (
+    FullVideoReviewOutcome,
+    run_full_video_assessments,
 )
 from app.services.ai.visual_review import (
     VISUAL_ASSET_CATEGORIES,
     VisualReviewOutcome,
     VisualReviewReference,
+    load_approved_script,
     run_visual_review,
 )
 from app.services.approvals import invalidate_project_approval
@@ -180,12 +182,18 @@ def process_review_job(job_id: str) -> None:
                     references=visual_references,
                 )
             )
-            update_stage("creative_effectiveness", 90)
-            creative_effectiveness = asyncio.run(
-                run_creative_effectiveness(
+            approved_script, script_error_code = load_approved_script(
+                visual_references,
+                get_settings(),
+            )
+            update_stage("full_video_review", 88)
+            full_video_assessment = asyncio.run(
+                run_full_video_assessments(
                     video_path,
                     float(report.metadata["duration_seconds"]),
                     project,
+                    approved_script,
+                    script_error_code,
                 )
             )
             _save_report(
@@ -194,7 +202,8 @@ def process_review_job(job_id: str) -> None:
                 asset,
                 report,
                 visual_review,
-                creative_effectiveness,
+                full_video_assessment.creative_effectiveness,
+                full_video_assessment.reviewers,
             )
         except ReviewCancelled:
             session.refresh(job)
@@ -229,6 +238,7 @@ def _save_report(
     report: TechnicalChecksReport,
     visual_review: VisualReviewOutcome,
     creative_effectiveness: CreativeEffectivenessOutcome,
+    full_video_review: FullVideoReviewOutcome,
 ) -> None:
     session.refresh(job)
     if job.status == JobStatus.CANCELLED.value:
@@ -236,6 +246,7 @@ def _save_report(
     job.check_results_json = (
         serialize_check_results(report.checks)
         + visual_review.as_check_results()
+        + full_video_review.as_check_results()
         + [creative_effectiveness.as_check_result()]
     )
     asset.metadata_json = report.metadata or None
@@ -285,6 +296,14 @@ def _save_report(
         existing_keys.add(dedupe_key)
 
     _save_visual_findings(session, job, asset, visual_review.findings, existing_keys)
+    _save_visual_findings(
+        session,
+        job,
+        asset,
+        full_video_review.findings,
+        existing_keys,
+        category="review",
+    )
     if len(existing_keys) > initial_finding_count:
         invalidate_project_approval(session, job.workspace_id, job.project_id)
 
@@ -301,6 +320,7 @@ def _save_visual_findings(
     asset: Asset,
     findings: list[FindingOutput],
     existing_keys: set[str],
+    category: str = "visual",
 ) -> None:
     for draft in findings:
         first_evidence = draft.evidence[0]
@@ -316,12 +336,13 @@ def _save_visual_findings(
             job_id=job.id,
             dedupe_key=dedupe_key,
             code=draft.code,
-            category="visual",
+            category=category,
             severity=draft.severity.value,
             title=draft.title,
             description=draft.description,
             suggested_fix=draft.suggested_fix,
             confidence=draft.confidence,
+            human_verification_required=draft.human_verification_required,
         )
         session.add(finding)
         session.flush()

@@ -17,6 +17,8 @@ class FindingOutput(BaseModel):
     confidence: float = Field(ge=0, le=1)
     evidence: list[Evidence] = Field(min_length=1)
     reference_files: list[str] = Field(default_factory=list, max_length=10)
+    human_verification_required: bool = Field(default=False, strict=True)
+    speech_language: Literal["telugu", "hindi", "hinglish", "other", "unknown"] | None = None
 
 
 class FindingBatch(BaseModel):

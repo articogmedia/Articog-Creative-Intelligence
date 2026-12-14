@@ -167,6 +167,7 @@ class Finding(Base):
     description: Mapped[str] = mapped_column(Text, nullable=False)
     suggested_fix: Mapped[str] = mapped_column("recommendation", Text, nullable=False)
     confidence: Mapped[float] = mapped_column(nullable=False)
+    human_verification_required: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
     evidence: Mapped[list["EvidenceRecord"]] = relationship(
         back_populates="finding", cascade="all, delete-orphan"

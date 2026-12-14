@@ -1,0 +1,228 @@
+from pathlib import Path
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+from app.schemas.reviews import Evidence, EvidenceClass, FindingSeverity, TechnicalCheckStatus
+from app.services.ai.creative_effectiveness import CreativeAssessmentBatch
+from app.services.ai.full_video_review import (
+    run_full_video_assessments,
+    run_order_of_events,
+    run_speech_lip_sync,
+)
+from app.services.ai.gemini import UploadedGeminiVideo
+from app.services.ai.providers import (
+    AIProviderTimeout,
+    FindingBatch,
+    FindingOutput,
+)
+
+
+class FullVideoReviewTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        self.project = SimpleNamespace(
+            video_type="meta_ad",
+            name="Sample project",
+            objective="Awareness",
+            audience="New customers",
+            platform_placement="Instagram Reels",
+            territory="India",
+            language="English",
+            production_stage="rough_cut",
+            creative_brief="Show the product clearly.",
+        )
+
+    def speech_finding(self) -> FindingOutput:
+        return FindingOutput(
+            code="SPEECH_LIPSYNC_DIALOGUE_MISMATCH",
+            severity=FindingSeverity.SHOULD_FIX,
+            title="Dialogue differs from the approved script",
+            description="The spoken line is in Hindi while the script specifies English.",
+            suggested_fix="Confirm the intended line and language with the reviewer.",
+            confidence=0.82,
+            speech_language="hindi",
+            evidence=[
+                Evidence(
+                    start_seconds=1.0,
+                    end_seconds=2.0,
+                    evidence_type="gemini_video_observation",
+                    evidence_class=EvidenceClass.MODEL_OBSERVATION,
+                    quote_or_observation="Hindi dialogue is audible between 1 and 2 seconds.",
+                )
+            ],
+        )
+
+    async def test_one_upload_is_reused_and_one_failed_check_preserves_other_results(self) -> None:
+        calls: list[tuple[str, str]] = []
+        video = UploadedGeminiVideo(
+            "files/shared-video",
+            "https://generativelanguage.googleapis.com/v1beta/files/shared-video",
+            "video/mp4",
+        )
+
+        class FakeGeminiProvider:
+            async def upload_video(self, video_path: Path) -> UploadedGeminiVideo:
+                calls.append(("upload", str(video_path)))
+                return video
+
+            async def delete_uploaded_video(self, uploaded: UploadedGeminiVideo) -> None:
+                calls.append(("delete", uploaded.file_name))
+
+            async def generate_creative_assessment_with_video(
+                self,
+                prompt: str,
+                uploaded: UploadedGeminiVideo,
+            ) -> CreativeAssessmentBatch:
+                del prompt
+                calls.append(("creative", uploaded.file_name))
+                criteria = [
+                    {
+                        "criterion_id": criterion_id,
+                        "applicable": True,
+                        "rating": 3,
+                        "evidence": [
+                            {
+                                "start_seconds": 1.0,
+                                "end_seconds": 1.5,
+                                "observation": "The video supports this rating.",
+                            }
+                        ],
+                        "suggested_fix": "Keep the message focused.",
+                    }
+                    for criterion_id in (
+                        "hook",
+                        "offer_and_benefit",
+                        "proof",
+                        "call_to_action",
+                        "early_branding",
+                        "pace",
+                        "sound_on_and_sound_off",
+                    )
+                ]
+                return CreativeAssessmentBatch(criteria=criteria, stop_hold_flags=[])
+
+            async def generate_full_video_findings_with_video(
+                self,
+                prompt: str,
+                uploaded: UploadedGeminiVideo,
+            ) -> FindingBatch:
+                check_id = "order_of_events" if "ORDER_OF_EVENTS_" in prompt else "speech_lip_sync"
+                calls.append((check_id, uploaded.file_name))
+                if check_id == "order_of_events":
+                    raise AIProviderTimeout("Timed out.")
+                return FindingBatch(findings=[self.speech_finding()])
+
+            def speech_finding(self) -> FindingOutput:
+                return FullVideoReviewTests.speech_finding(self)
+
+        with (
+            patch("app.services.ai.full_video_review.get_settings", return_value=SimpleNamespace(gemini_api_key="key")),
+            patch("app.services.ai.full_video_review.GeminiProvider", FakeGeminiProvider),
+        ):
+            result = await run_full_video_assessments(
+                Path("video.mp4"),
+                10.0,
+                self.project,
+                "Approved spoken line.",
+            )
+
+        self.assertEqual([name for name, _ in calls if name == "upload"], ["upload"])
+        self.assertEqual([name for name, _ in calls if name == "delete"], ["delete"])
+        self.assertEqual(
+            [file_name for name, file_name in calls if name in {"creative", "order_of_events", "speech_lip_sync"}],
+            ["files/shared-video", "files/shared-video", "files/shared-video"],
+        )
+        self.assertEqual(result.creative_effectiveness.status, TechnicalCheckStatus.COMPLETE)
+        self.assertEqual(result.reviewers.order_of_events.status, TechnicalCheckStatus.INCOMPLETE)
+        self.assertEqual(result.reviewers.speech_lip_sync.status, TechnicalCheckStatus.COMPLETE)
+        self.assertTrue(result.reviewers.speech_lip_sync.findings[0].human_verification_required)
+
+    async def test_missing_script_marks_both_script_based_checks_not_verified(self) -> None:
+        class Provider:
+            calls = 0
+
+            async def generate_full_video_findings(self, prompt: str, video_path: Path) -> FindingBatch:
+                del prompt, video_path
+                self.calls += 1
+                return FindingBatch(findings=[])
+
+        provider = Provider()
+        order = await run_order_of_events(
+            Path("video.mp4"),
+            10.0,
+            self.project,
+            None,
+            provider=provider,
+        )
+        speech = await run_speech_lip_sync(
+            Path("video.mp4"),
+            10.0,
+            self.project,
+            None,
+            provider=provider,
+        )
+
+        self.assertEqual(order.status, TechnicalCheckStatus.INCOMPLETE)
+        self.assertEqual(order.verification_status, "not_verified")
+        self.assertEqual(speech.status, TechnicalCheckStatus.INCOMPLETE)
+        self.assertEqual(speech.verification_status, "not_verified")
+        self.assertEqual(provider.calls, 0)
+
+    async def test_full_video_prompts_cover_continuity_dialogue_and_lip_sync(self) -> None:
+        prompts: list[str] = []
+
+        class Provider:
+            async def generate_full_video_findings(self, prompt: str, video_path: Path) -> FindingBatch:
+                del video_path
+                prompts.append(prompt)
+                return FindingBatch(findings=[])
+
+        provider = Provider()
+        await run_order_of_events(
+            Path("video.mp4"),
+            10.0,
+            self.project,
+            "The character enters, then drops the glass.",
+            provider=provider,
+        )
+        await run_speech_lip_sync(
+            Path("video.mp4"),
+            10.0,
+            self.project,
+            "The character enters, then drops the glass.",
+            provider=provider,
+        )
+
+        self.assertIn("complete supplied video with its audio", prompts[0])
+        self.assertIn("effects appear before their causes", prompts[0])
+        self.assertIn("action incorrectly restarts or changes after an edit cut", prompts[0])
+        self.assertIn("visible lip-sync mismatch", prompts[1])
+        self.assertIn("approved script", prompts[1])
+        self.assertIn("speech_language", prompts[1])
+
+    async def test_telugu_hindi_and_hinglish_findings_require_human_verification(self) -> None:
+        class Provider:
+            def __init__(self, finding: FindingOutput) -> None:
+                self.finding = finding
+
+            async def generate_full_video_findings(self, prompt: str, video_path: Path) -> FindingBatch:
+                del prompt, video_path
+                return FindingBatch(findings=[self.finding])
+
+        for language in ("telugu", "hindi", "hinglish"):
+            finding = self.speech_finding().model_copy(
+                update={"speech_language": language, "human_verification_required": False}
+            )
+            result = await run_speech_lip_sync(
+                Path("video.mp4"),
+                10.0,
+                self.project,
+                "Approved spoken line.",
+                provider=Provider(finding),
+            )
+
+            self.assertTrue(result.findings[0].human_verification_required, language)
+
+
+if __name__ == "__main__":
+    unittest.main()

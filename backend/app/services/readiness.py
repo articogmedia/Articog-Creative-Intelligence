@@ -10,6 +10,11 @@ REQUIRED_TECHNICAL_CHECKS = {
     "silence",
     "loudness",
 }
+REQUIRED_AI_REVIEW_CHECKS = {
+    "visual_country_details",
+    "order_of_events",
+    "speech_lip_sync",
+}
 NON_ACTIONABLE_DECISIONS = ("rejected", "intentional", "dismissed")
 LABEL_RIGHTS_CONSENT_TYPE = "label_rights_checklist"
 
@@ -23,6 +28,8 @@ def all_required_checks_complete(check_results: list[dict] | None) -> bool:
     if not all(statuses.get(check_id) == "complete" for check_id in REQUIRED_TECHNICAL_CHECKS):
         return False
     if statuses.get("visual_review") != "complete":
+        return False
+    if not all(statuses.get(check_id) == "complete" for check_id in REQUIRED_AI_REVIEW_CHECKS):
         return False
     creative_check = next(
         (
@@ -60,7 +67,10 @@ def not_verified_checks(check_results: list[dict] | None) -> list[str]:
         str(result.get("check_id"))
         for result in check_results or []
         if isinstance(result, dict)
-        and str(result.get("check_id", "")).startswith("visual_")
+        and (
+            str(result.get("check_id", "")).startswith("visual_")
+            or result.get("check_id") in REQUIRED_AI_REVIEW_CHECKS
+        )
         and isinstance(result.get("measured_values"), dict)
         and result["measured_values"].get("verification_status") == "not_verified"
     ]

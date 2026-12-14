@@ -44,7 +44,7 @@ import {
 type VideoType = "meta_ad" | "brand_film";
 type ReviewFindingStatus = FindingResponse["review_status"];
 type CheckDisplayState = "Checked" | "Failed" | "Incomplete" | "In progress" | "Not checked";
-type AnalysisGroup = "technical" | "visual" | "creative";
+type AnalysisGroup = "technical" | "visual" | "full_video" | "creative";
 type CreativeAssessmentStatus =
   | "scored"
   | "not_applicable"
@@ -629,12 +629,25 @@ export default function ReviewReport({
   };
   const technicalState = getAnalysisState(job, REQUIRED_CHECKS);
   const visualState = getAnalysisState(job, ["visual_review"]);
+  const fullVideoState = getAnalysisState(job, ["order_of_events", "speech_lip_sync"]);
+  const requiredAiReviewIds = [
+    "visual_country_details",
+    "order_of_events",
+    "speech_lip_sync",
+  ];
+  const aiReviewChecksComplete = requiredAiReviewIds.every(
+    (checkId) => getCheck(job, checkId)?.status === "complete",
+  );
+  const incompleteAiReviewCheck = requiredAiReviewIds
+    .map((checkId) => getCheck(job, checkId))
+    .find((check) => check?.status !== "complete");
   const creativeState = getAnalysisState(job, ["creative_effectiveness"]);
   const technicalChecksComplete = allRequiredChecksComplete(job);
   const visualCheck = job ? getCheck(job, "visual_review") : null;
   const notVerifiedChecks = (job?.check_results_json ?? [])
     .filter((check) =>
-      check.check_id.startsWith("visual_") &&
+      (check.check_id.startsWith("visual_") ||
+        ["order_of_events", "speech_lip_sync"].includes(check.check_id)) &&
       check.measured_values.verification_status === "not_verified",
     )
     .map((check) => check.check_id);
@@ -654,7 +667,8 @@ export default function ReviewReport({
     creativeAssessment?.coverage.percent === 100 &&
     !hasCreativeStopHold &&
     !rightsFailed &&
-    notVerifiedChecks.length === 0;
+    notVerifiedChecks.length === 0 &&
+    aiReviewChecksComplete;
   const creativeScoreStatus = rightsFailed || hasCreativeStopHold
     ? "Stop / hold"
     : hasMustFix
@@ -701,11 +715,13 @@ export default function ReviewReport({
           : hasCreativeStopHold
             ? "A Meta Ad stop/hold condition was identified. Resolve it before human review."
             : notVerifiedChecks.length > 0
-              ? "Required visual references are missing; these checks are not verified and block ready status."
+              ? "Required scripts or project-territory details are missing; the related checks are not verified and block ready status."
             : !technicalChecksComplete
               ? "One or more technical checks are incomplete."
               : visualCheck?.status !== "complete"
                 ? visualCheck?.message || "Visual review is incomplete."
+                : !aiReviewChecksComplete
+                  ? incompleteAiReviewCheck?.message || "A required AI review is incomplete."
                 : !creativeReady
                   ? creativeCheck?.message || "Creative effectiveness is incomplete; unassessed criteria block a ready candidate."
                   : !rightsComplete
@@ -728,6 +744,12 @@ export default function ReviewReport({
       title: "Visual Consistency",
       state: visualState,
       findings: filteredFindings.filter((finding) => finding.category === "visual"),
+    },
+    {
+      id: "full_video",
+      title: "Full-video Review",
+      state: fullVideoState,
+      findings: filteredFindings.filter((finding) => finding.category === "review"),
     },
     { id: "creative", title: "Creative Effectiveness", state: creativeState, findings: [] },
   ];
@@ -1430,6 +1452,9 @@ export default function ReviewReport({
                                   {finding.title}
                                 </button>
                                 <p>{finding.description}</p>
+                                {finding.human_verification_required && (
+                                  <p className="small muted">Human verification required for this speech finding.</p>
+                                )}
                                 {finding.confidence !== null && finding.confidence !== undefined && (
                                   <p className="small muted">Confidence: {Math.round(finding.confidence * 100)}%</p>
                                 )}
@@ -1545,6 +1570,13 @@ export default function ReviewReport({
               title: "Visual Consistency",
               state: visualState,
               detail: visualCheck?.message ?? "Visual frame review is not available.",
+            },
+            {
+              title: "Full-video Review",
+              state: fullVideoState,
+              detail:
+                getCheck(job, "order_of_events")?.message ??
+                "Order-of-events review has not run.",
             },
             {
               title: "Creative Effectiveness",

@@ -437,12 +437,13 @@ export type FindingResponse = {
   review_status: "open" | "accepted" | "rejected" | "intentional";
   review_comment: string | null;
   code: string;
-  category: "technical" | "visual";
+  category: "technical" | "visual" | "review";
   severity: "must_fix" | "should_fix" | "can_accept";
   title: string;
   description: string;
   suggested_fix: string;
   confidence: number;
+  human_verification_required: boolean;
   evidence: Array<{
     id: string | null;
     asset_id: string | null;

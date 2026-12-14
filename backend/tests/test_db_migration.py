@@ -58,7 +58,8 @@ class TechnicalChecksMigrationTests(unittest.TestCase):
                 finding = connection.execute(
                     text(
                         """
-                        SELECT category, severity, dedupe_key, recommendation
+                        SELECT category, severity, dedupe_key, recommendation,
+                               human_verification_required
                         FROM findings WHERE id = 'finding-1'
                         """
                     )
@@ -80,6 +81,7 @@ class TechnicalChecksMigrationTests(unittest.TestCase):
             self.assertEqual(finding.severity, "must_fix")
             self.assertEqual(finding.dedupe_key, "finding-1")
             self.assertTrue(finding.recommendation)
+            self.assertFalse(finding.human_verification_required)
             self.assertEqual(evidence.end_seconds, evidence.start_seconds)
             self.assertEqual(evidence.evidence_class, "A")
             self.assertEqual(job.check_results_json, "[]")

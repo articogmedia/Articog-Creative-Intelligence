@@ -158,6 +158,42 @@ class VisualReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('"Emotion"', character_prompt)
 
     @patch("app.services.ai.visual_review.extract_timestamped_frames")
+    async def test_country_details_are_not_verified_without_project_territory(self, extract_frames) -> None:
+        extract_frames.return_value = self.frames
+        self.project.territory = ""
+        provider = self.Provider()
+
+        result = await run_visual_review(Path("video.mp4"), 10.0, self.project, provider)
+
+        country_check = next(
+            check for check in result.checks if check.check_id == "visual_country_details"
+        )
+        self.assertEqual(country_check.status, TechnicalCheckStatus.INCOMPLETE)
+        self.assertEqual(country_check.verification_status, "not_verified")
+        self.assertEqual(country_check.error_code, "PROJECT_TERRITORY_MISSING")
+        called_checks = [
+            call[0].split("Focused check ID: ", 1)[1].splitlines()[0]
+            for call in provider.calls
+        ]
+        self.assertNotIn("visual_country_details", called_checks)
+
+    @patch("app.services.ai.visual_review.extract_timestamped_frames")
+    async def test_country_details_prompt_checks_territory_specific_visual_cues(self, extract_frames) -> None:
+        extract_frames.return_value = self.frames
+        provider = self.Provider()
+
+        await run_visual_review(Path("video.mp4"), 10.0, self.project, provider)
+
+        country_prompt = next(
+            prompt
+            for prompt, _, _ in provider.calls
+            if "Focused check ID: visual_country_details" in prompt
+        )
+        self.assertIn('"territory": "India"', country_prompt)
+        for cue in ("steering-wheel side", "number plates", "currency", "plugs", "uniforms", "signs", "festivals"):
+            self.assertIn(cue, country_prompt)
+
+    @patch("app.services.ai.visual_review.extract_timestamped_frames")
     async def test_safe_zone_is_configurable_and_only_added_for_reels_meta_ads(self, extract_frames) -> None:
         extract_frames.return_value = self.frames
         self.project.video_type = "meta_ad"

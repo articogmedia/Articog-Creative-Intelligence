@@ -28,6 +28,11 @@ const REQUIRED_TECHNICAL_CHECKS = [
   "silence",
   "loudness",
 ];
+const REQUIRED_AI_REVIEW_CHECKS = [
+  "visual_country_details",
+  "order_of_events",
+  "speech_lip_sync",
+];
 
 export function deriveReviewStatus(input: ReviewStatusInput): ReviewStatus {
   if (input.labelRightsFailed) return "Stop / hold";
@@ -42,6 +47,9 @@ export function deriveReviewStatus(input: ReviewStatusInput): ReviewStatus {
     return "Review incomplete";
   }
   if (input.checkStatuses.visual_review !== "complete") return "Review incomplete";
+  if (!REQUIRED_AI_REVIEW_CHECKS.every((checkId) => input.checkStatuses[checkId] === "complete")) {
+    return "Review incomplete";
+  }
   if (
     input.checkStatuses.creative_effectiveness !== "complete" ||
     input.creativeCoverage !== 100 ||

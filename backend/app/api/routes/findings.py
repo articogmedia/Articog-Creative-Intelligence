@@ -41,6 +41,7 @@ def _read_finding(
         description=finding.description,
         suggested_fix=finding.suggested_fix,
         confidence=finding.confidence,
+        human_verification_required=finding.human_verification_required,
         evidence=[
             {
                 "id": item.id,

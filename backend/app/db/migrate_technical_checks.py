@@ -22,6 +22,13 @@ def migrate_technical_checks(database_engine: Engine = engine) -> None:
             connection.execute(
                 text("ALTER TABLE findings ADD COLUMN category VARCHAR(32) NOT NULL DEFAULT 'technical'")
             )
+        if "human_verification_required" not in finding_columns:
+            connection.execute(
+                text(
+                    "ALTER TABLE findings ADD COLUMN human_verification_required "
+                    "BOOLEAN NOT NULL DEFAULT FALSE"
+                )
+            )
         if "dedupe_key" not in finding_columns:
             connection.execute(text("ALTER TABLE findings ADD COLUMN dedupe_key VARCHAR(64)"))
             connection.execute(text("UPDATE findings SET dedupe_key = id WHERE dedupe_key IS NULL"))

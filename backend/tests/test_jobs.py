@@ -23,6 +23,11 @@ from app.schemas.reviews import (
 )
 from app.services.ai.providers import FindingOutput
 from app.services.ai.creative_effectiveness import CreativeEffectivenessOutcome
+from app.services.ai.full_video_review import (
+    FullVideoAssessmentOutcome,
+    FullVideoCheckOutcome,
+    FullVideoReviewOutcome,
+)
 from app.services.ai.visual_review import (
     VisualCheckOutcome,
     VisualReviewOutcome,
@@ -124,6 +129,7 @@ class ReviewJobProcessingTests(unittest.TestCase):
             patch.object(tasks, "get_settings", return_value=self.settings),
             patch("app.services.ai.visual_review.get_settings", return_value=self.settings),
             patch("app.services.ai.creative_effectiveness.get_settings", return_value=self.settings),
+            patch("app.services.ai.full_video_review.get_settings", return_value=self.settings),
             patch("app.services.media.checks.get_settings", return_value=self.settings),
             patch("app.services.media.ffmpeg.get_settings", return_value=self.settings),
         ):
@@ -236,14 +242,39 @@ class ReviewJobProcessingTests(unittest.TestCase):
                 "stop_hold_flags": [],
             },
         )
+        full_video_outcome = FullVideoAssessmentOutcome(
+            creative_effectiveness=creative_outcome,
+            reviewers=FullVideoReviewOutcome(
+                order_of_events=FullVideoCheckOutcome(
+                    "order_of_events",
+                    TechnicalCheckStatus.COMPLETE,
+                    "Order-of-events review complete.",
+                    None,
+                    "reference_backed",
+                    [],
+                ),
+                speech_lip_sync=FullVideoCheckOutcome(
+                    "speech_lip_sync",
+                    TechnicalCheckStatus.COMPLETE,
+                    "Speech and lip-sync review complete.",
+                    None,
+                    "reference_backed",
+                    [],
+                ),
+            ),
+        )
 
         async def return_visual_review(*args, **kwargs):
             del args, kwargs
             return outcome
 
+        async def return_full_video_assessment(*args, **kwargs):
+            del args, kwargs
+            return full_video_outcome
+
         with (
             patch.object(tasks, "run_visual_review", side_effect=return_visual_review),
-            patch.object(tasks, "run_creative_effectiveness", return_value=creative_outcome),
+            patch.object(tasks, "run_full_video_assessments", side_effect=return_full_video_assessment),
         ):
             self._run_task(job_id)
 
@@ -283,7 +314,7 @@ class ReviewJobProcessingTests(unittest.TestCase):
 
         with (
             patch.object(tasks, "run_visual_review", side_effect=return_visual_review),
-            patch.object(tasks, "run_creative_effectiveness", return_value=creative_outcome),
+            patch.object(tasks, "run_full_video_assessments", side_effect=return_full_video_assessment),
         ):
             self._run_task(job_id)
 

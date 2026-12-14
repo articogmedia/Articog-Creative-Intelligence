@@ -4,6 +4,7 @@ import json
 import logging
 import re
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import AsyncIterator, Sequence
 from urllib.parse import urlsplit
@@ -124,6 +125,11 @@ _FINDING_RESPONSE_SCHEMA = {
                     "description": {"type": "STRING"},
                     "suggested_fix": {"type": "STRING"},
                     "confidence": {"type": "NUMBER"},
+                    "human_verification_required": {"type": "BOOLEAN"},
+                    "speech_language": {
+                        "type": "STRING",
+                        "enum": ["telugu", "hindi", "hinglish", "other", "unknown"],
+                    },
                     "reference_files": {
                         "type": "ARRAY",
                         "items": {"type": "STRING"},
@@ -153,6 +159,13 @@ _FINDING_RESPONSE_SCHEMA = {
         }
     },
 }
+
+
+@dataclass(frozen=True)
+class UploadedGeminiVideo:
+    file_name: str
+    file_uri: str
+    mime_type: str
 
 
 class GeminiProvider:
@@ -251,18 +264,26 @@ class GeminiProvider:
         prompt: str,
         video_path: Path,
     ) -> CreativeAssessmentBatch:
+        uploaded_video = await self.upload_video(video_path)
+        try:
+            return await self.generate_creative_assessment_with_video(prompt, uploaded_video)
+        finally:
+            await self.delete_uploaded_video(uploaded_video)
+
+    async def upload_video(self, video_path: Path) -> UploadedGeminiVideo:
         settings = get_settings()
         if not settings.gemini_api_key:
-            raise AIProviderUnavailable("Gemini is not configured; no creative assessment was generated.")
+            raise AIProviderUnavailable("Gemini is not configured; no full-video review was generated.")
         mime_type = _video_mime_type(video_path.suffix.lower())
         try:
             file_size = video_path.stat().st_size
         except OSError as error:
-            raise AIProviderUnavailable("The video file is unavailable for creative assessment.") from error
+            raise AIProviderUnavailable("The video file is unavailable for full-video review.") from error
         if file_size <= 0 or file_size > settings.max_video_bytes:
             raise AIProviderUnavailable("The video file size is outside the configured upload limit.")
 
         uploaded_file_name: str | None = None
+        uploaded_video: UploadedGeminiVideo | None = None
         try:
             async with httpx.AsyncClient(timeout=settings.gemini_creative_timeout_seconds) as client:
                 upload_start = await client.post(
@@ -309,10 +330,91 @@ class GeminiProvider:
                     settings,
                 )
                 file_uri = file_metadata.get("uri")
-                if not isinstance(file_uri, str):
+                if not isinstance(file_uri, str) or not file_uri.startswith(
+                    f"{_GEMINI_API_BASE}/v1beta/files/"
+                ):
                     raise AIProviderInvalidResponse("Gemini did not return an active video URI.")
+                uploaded_video = UploadedGeminiVideo(
+                    file_name=uploaded_file_name,
+                    file_uri=file_uri,
+                    mime_type=mime_type,
+                )
+                return uploaded_video
+        except httpx.TimeoutException as error:
+            raise AIProviderTimeout("Gemini full-video upload timed out.") from error
+        except httpx.RequestError as error:
+            raise AIProviderUnavailable("Gemini could not be reached for full-video upload.") from error
+        finally:
+            if uploaded_file_name is not None and uploaded_video is None:
+                await self._delete_uploaded_file(uploaded_file_name, settings)
 
-                generated = await client.post(
+    async def generate_creative_assessment_with_video(
+        self,
+        prompt: str,
+        uploaded_video: UploadedGeminiVideo,
+    ) -> CreativeAssessmentBatch:
+        settings = get_settings()
+        if not settings.gemini_api_key:
+            raise AIProviderUnavailable("Gemini is not configured; no creative assessment was generated.")
+        response_body = await self._generate_video_content(
+            prompt,
+            uploaded_video,
+            _CREATIVE_ASSESSMENT_SCHEMA,
+            settings.gemini_creative_timeout_seconds,
+            "Gemini could not assess the video.",
+        )
+        return _creative_response_batch(response_body)
+
+    async def generate_full_video_findings_with_video(
+        self,
+        prompt: str,
+        uploaded_video: UploadedGeminiVideo,
+    ) -> FindingBatch:
+        settings = get_settings()
+        if not settings.gemini_api_key:
+            raise AIProviderUnavailable("Gemini is not configured; no full-video findings were generated.")
+        response_body = await self._generate_video_content(
+            prompt,
+            uploaded_video,
+            _FINDING_RESPONSE_SCHEMA,
+            settings.gemini_creative_timeout_seconds,
+            "Gemini could not review the video.",
+        )
+        try:
+            response_text = "".join(
+                part["text"]
+                for part in response_body["candidates"][0]["content"]["parts"]
+                if isinstance(part.get("text"), str)
+            )
+            return FindingBatch.model_validate(json.loads(response_text))
+        except (ValueError, KeyError, IndexError, TypeError) as error:
+            raise AIProviderInvalidResponse(
+                "Gemini returned a response that did not match the full-video findings schema."
+            ) from error
+
+    async def generate_full_video_findings(
+        self,
+        prompt: str,
+        video_path: Path,
+    ) -> FindingBatch:
+        uploaded_video = await self.upload_video(video_path)
+        try:
+            return await self.generate_full_video_findings_with_video(prompt, uploaded_video)
+        finally:
+            await self.delete_uploaded_video(uploaded_video)
+
+    async def _generate_video_content(
+        self,
+        prompt: str,
+        uploaded_video: UploadedGeminiVideo,
+        response_schema: dict,
+        timeout_seconds: float,
+        failure_message: str,
+    ) -> dict:
+        settings = get_settings()
+        try:
+            async with httpx.AsyncClient(timeout=timeout_seconds) as client:
+                response = await client.post(
                     f"{_GEMINI_API_BASE}/v1beta/models/{settings.gemini_model}:generateContent",
                     headers={"x-goog-api-key": settings.gemini_api_key},
                     json={
@@ -320,26 +422,30 @@ class GeminiProvider:
                             {
                                 "parts": [
                                     {"text": prompt},
-                                    {"file_data": {"mime_type": mime_type, "file_uri": file_uri}},
+                                    {
+                                        "file_data": {
+                                            "mime_type": uploaded_video.mime_type,
+                                            "file_uri": uploaded_video.file_uri,
+                                        }
+                                    },
                                 ]
                             }
                         ],
                         "generationConfig": {
                             "responseMimeType": "application/json",
-                            "responseSchema": _CREATIVE_ASSESSMENT_SCHEMA,
+                            "responseSchema": response_schema,
                         },
                     },
-                    timeout=settings.gemini_creative_timeout_seconds,
                 )
-                _raise_for_response(generated, "Gemini could not assess the video.")
-                return _creative_response_batch(_response_json(generated))
         except httpx.TimeoutException as error:
-            raise AIProviderTimeout("Gemini creative assessment timed out.") from error
+            raise AIProviderTimeout("Gemini full-video review timed out.") from error
         except httpx.RequestError as error:
-            raise AIProviderUnavailable("Gemini could not be reached for creative assessment.") from error
-        finally:
-            if uploaded_file_name is not None:
-                await self._delete_uploaded_file(uploaded_file_name, settings)
+            raise AIProviderUnavailable("Gemini could not be reached for full-video review.") from error
+        _raise_for_response(response, failure_message)
+        return _response_json(response)
+
+    async def delete_uploaded_video(self, uploaded_video: UploadedGeminiVideo) -> None:
+        await self._delete_uploaded_file(uploaded_video.file_name, get_settings())
 
     async def _delete_uploaded_file(self, file_name: str, settings: Settings) -> None:
         try:

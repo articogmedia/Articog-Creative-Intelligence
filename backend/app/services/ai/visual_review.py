@@ -89,6 +89,7 @@ class VisualFocus:
     reference_categories: tuple[str, ...] = ()
     required_categories: tuple[str, ...] = ()
     requires_approved_script: bool = False
+    requires_project_territory: bool = False
 
 
 _FOCUSED_CHECKS = (
@@ -155,6 +156,18 @@ _FOCUSED_CHECKS = (
         "Check visible text for legibility and, when supplied, consistency with the approved script.",
         (AssetCategory.BRAND_GUIDELINES.value,),
         requires_approved_script=True,
+    ),
+    VisualFocus(
+        "visual_country_details",
+        "Country details",
+        "VISUAL_COUNTRY_DETAILS_",
+        (
+            "Compare visible steering-wheel side, number plates, currency, plugs, uniforms, signs, "
+            "and festivals with the supplied project territory. Report only clear, observable "
+            "conflicts; do not infer identity or culture from people, and do not treat absent details "
+            "as errors."
+        ),
+        requires_project_territory=True,
     ),
 )
 
@@ -318,6 +331,7 @@ async def run_visual_review(
                 "GEMINI_NOT_CONFIGURED",
                 "Visual review was not run because Gemini is not configured.",
                 focuses,
+                project,
             )
         provider = GeminiProvider()
 
@@ -333,6 +347,7 @@ async def run_visual_review(
                     "VISUAL_FRAMES_NOT_AVAILABLE",
                     "FFmpeg did not extract any review frames.",
                     focuses,
+                    project,
                 )
             images = [
                 ProviderImage(
@@ -348,12 +363,26 @@ async def run_visual_review(
             "VISUAL_FRAME_EXTRACTION_FAILED",
             "FFmpeg could not prepare frames for visual review.",
             focuses,
+            project,
         )
 
     check_outcomes: list[VisualCheckOutcome] = []
     all_findings: list[FindingOutput] = []
     for focus in focuses:
-        missing_note = _missing_reference_note(focus, references)
+        missing_note = _missing_reference_note(focus, references, project)
+        if focus.requires_project_territory and (
+            not isinstance(project.territory, str) or not project.territory.strip()
+        ):
+            check_outcomes.append(
+                _failed_check(
+                    focus,
+                    "PROJECT_TERRITORY_MISSING",
+                    "Project territory is missing; country details were not verified.",
+                    missing_note,
+                    verification_status="not_verified",
+                )
+            )
+            continue
         try:
             provider_references = _prepare_provider_references(focus, references, settings)
             prompt = build_visual_review_prompt(
@@ -427,12 +456,43 @@ async def run_visual_review(
                 message=message,
                 error_code=None,
                 finding_count=len(findings),
-                verification_status=_verification_status(focus, references),
+                verification_status=_verification_status(focus, references, project),
             )
         )
         all_findings.extend(findings)
 
     return _review_outcome(check_outcomes, all_findings)
+
+
+def load_approved_script(
+    references: Sequence[VisualReviewReference],
+    settings: Settings | None = None,
+) -> tuple[str | None, str | None]:
+    focus = VisualFocus(
+        "approved_script",
+        "Approved script",
+        "VISUAL_SCRIPT_",
+        "Extract approved script text for reference-backed full-video checks.",
+        requires_approved_script=True,
+    )
+    if _missing_reference_note(focus, references):
+        return None, "APPROVED_SCRIPT_MISSING"
+    try:
+        supplied = _prepare_provider_references(
+            focus,
+            references,
+            settings or get_settings(),
+        )
+    except VisualReviewInputError as error:
+        return None, error.error_code
+    script_parts = [
+        f"{reference.label}\n{reference.text}"
+        for reference in supplied
+        if reference.text and reference.text.strip()
+    ]
+    if not script_parts:
+        return None, "APPROVED_SCRIPT_EMPTY"
+    return "\n\n".join(script_parts), None
 
 
 def _prepare_provider_references(
@@ -557,6 +617,7 @@ def _reference_mime_type(extension: str) -> str | None:
 def _missing_reference_note(
     focus: VisualFocus,
     references: Sequence[VisualReviewReference],
+    project: Project | None = None,
 ) -> str:
     present_categories = {reference.category for reference in references}
     missing = [
@@ -572,16 +633,21 @@ def _missing_reference_note(
         and AssetCategory.APPROVED_SCRIPT.value not in present_categories
     ):
         return "Not verified against the approved script: no approved script was supplied."
+    if focus.requires_project_territory and project is not None and (
+        not isinstance(project.territory, str) or not project.territory.strip()
+    ):
+        return "Not verified against the project territory: no territory was supplied."
     return ""
 
 
 def _verification_status(
     focus: VisualFocus,
     references: Sequence[VisualReviewReference],
+    project: Project | None = None,
 ) -> str:
-    if _missing_reference_note(focus, references):
+    if _missing_reference_note(focus, references, project):
         return "not_verified"
-    if focus.required_categories or focus.requires_approved_script:
+    if focus.required_categories or focus.requires_approved_script or focus.requires_project_territory:
         return "reference_backed"
     return "not_required"
 
@@ -591,6 +657,7 @@ def _failed_check(
     error_code: str,
     error_message: str,
     missing_reference_note: str,
+    verification_status: str | None = None,
 ) -> VisualCheckOutcome:
     message = f"{focus.label} check incomplete: {error_message}"
     if missing_reference_note:
@@ -601,9 +668,8 @@ def _failed_check(
         message=message,
         error_code=error_code,
         finding_count=0,
-        verification_status="not_verified"
-        if missing_reference_note
-        else "incomplete",
+        verification_status=verification_status
+        or ("not_verified" if missing_reference_note else "incomplete"),
     )
 
 
@@ -637,9 +703,18 @@ def _incomplete(
     error_code: str,
     message: str,
     focuses: Sequence[VisualFocus] = _FOCUSED_CHECKS,
+    project: Project | None = None,
 ) -> VisualReviewOutcome:
     checks = [
-        _failed_check(focus, error_code, message, _missing_reference_note(focus, ()))
+        _failed_check(
+            focus,
+            error_code,
+            message,
+            _missing_reference_note(focus, (), project),
+            "not_verified"
+            if _missing_reference_note(focus, (), project)
+            else None,
+        )
         for focus in focuses
     ]
     outcome = _review_outcome(checks, [])
