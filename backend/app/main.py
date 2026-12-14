@@ -5,6 +5,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from app.api.routes.approvals import router as approvals_router
 from app.api.routes.assets import router as assets_router
 from app.api.routes.findings import router as findings_router
 from app.api.routes.health import router as health_router
@@ -52,6 +53,7 @@ async def internal_error_handler(request: Request, error: Exception) -> JSONResp
 app.include_router(health_router)
 for router in (
     projects_router,
+    approvals_router,
     assets_router,
     jobs_router,
     findings_router,

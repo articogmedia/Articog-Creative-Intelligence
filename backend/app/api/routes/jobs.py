@@ -12,6 +12,7 @@ from app.schemas.reviews import (
     ReviewJobRead,
 )
 from app.services.ai.creative_effectiveness import apply_creative_director_marks
+from app.services.approvals import invalidate_project_approval
 from app.services.jobs.queue import QueueUnavailable, cancel_review, enqueue_review
 from app.services.projects import get_project
 
@@ -174,6 +175,8 @@ def update_creative_effectiveness(
         ) from error
 
     replacement = outcome.as_check_result()
+    if creative_check["measured_values"] != replacement["measured_values"]:
+        invalidate_project_approval(session, workspace.workspace_id, job.project_id)
     job.check_results_json = [
         replacement if check is creative_check else check
         for check in check_results

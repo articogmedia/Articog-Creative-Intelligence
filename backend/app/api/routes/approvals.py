@@ -1,0 +1,201 @@
+from uuid import UUID
+
+from fastapi import APIRouter, HTTPException
+from sqlalchemy import select
+
+from app.api.deps import SessionDep, WorkspaceDep
+from app.services.readiness import (
+    LABEL_RIGHTS_CONSENT_TYPE,
+    NON_ACTIONABLE_DECISIONS,
+    all_required_checks_complete,
+    label_rights_complete,
+    label_rights_has_failure,
+)
+from app.db.models import (
+    Asset,
+    ConsentRecord,
+    Finding,
+    ReviewApproval,
+    ReviewJob,
+    ReviewerDecision,
+    utc_now,
+)
+from app.schemas.reviews import AssetCategory, ReviewApprovalRead
+from app.services.projects import get_project
+
+router = APIRouter(tags=["human approval"])
+
+
+def _latest_main_asset(
+    workspace_id: str,
+    project_id: str,
+    session: SessionDep,
+) -> Asset | None:
+    return session.scalar(
+        select(Asset)
+        .where(
+            Asset.workspace_id == workspace_id,
+            Asset.project_id == project_id,
+            Asset.category == AssetCategory.MAIN_VIDEO.value,
+        )
+        .order_by(Asset.version.desc())
+        .limit(1)
+    )
+
+
+def _job_is_ready_for_approval(
+    job: ReviewJob,
+    workspace_id: str,
+    session: SessionDep,
+) -> bool:
+    if job.status != "completed" or not all_required_checks_complete(job.check_results_json):
+        return False
+
+    latest_job = session.scalar(
+        select(ReviewJob)
+        .where(
+            ReviewJob.workspace_id == workspace_id,
+            ReviewJob.project_id == job.project_id,
+        )
+        .order_by(ReviewJob.created_at.desc(), ReviewJob.id.desc())
+        .limit(1)
+    )
+    latest_asset = _latest_main_asset(workspace_id, job.project_id, session)
+    if latest_job is None or latest_job.id != job.id or latest_asset is None:
+        return False
+    if job.main_asset_id != latest_asset.id:
+        return False
+
+    rights_record = session.scalar(
+        select(ConsentRecord).where(
+            ConsentRecord.workspace_id == workspace_id,
+            ConsentRecord.project_id == job.project_id,
+            ConsentRecord.consent_type == LABEL_RIGHTS_CONSENT_TYPE,
+        )
+    )
+    if (
+        not label_rights_complete(rights_record)
+        or label_rights_has_failure(rights_record)
+    ):
+        return False
+
+    excluded_decision = (
+        select(ReviewerDecision.id)
+        .where(
+            ReviewerDecision.workspace_id == workspace_id,
+            ReviewerDecision.finding_id == Finding.id,
+            ReviewerDecision.decision.in_(NON_ACTIONABLE_DECISIONS),
+        )
+        .exists()
+    )
+    unresolved_must_fix = session.scalar(
+        select(Finding.id)
+        .where(
+            Finding.workspace_id == workspace_id,
+            Finding.job_id == job.id,
+            Finding.severity == "must_fix",
+            ~excluded_decision,
+        )
+        .limit(1)
+    )
+    return unresolved_must_fix is None
+
+
+@router.get(
+    "/projects/{project_id}/approval",
+    response_model=ReviewApprovalRead | None,
+)
+def get_review_approval(
+    project_id: UUID,
+    workspace: WorkspaceDep,
+    session: SessionDep,
+) -> ReviewApproval | None:
+    project = get_project(session, workspace.workspace_id, project_id)
+    approval = session.scalar(
+        select(ReviewApproval).where(
+            ReviewApproval.workspace_id == workspace.workspace_id,
+            ReviewApproval.project_id == project.id,
+        )
+    )
+    if approval is None:
+        return None
+
+    latest_asset = _latest_main_asset(workspace.workspace_id, project.id, session)
+    latest_job = session.scalar(
+        select(ReviewJob)
+        .where(
+            ReviewJob.workspace_id == workspace.workspace_id,
+            ReviewJob.project_id == project.id,
+        )
+        .order_by(ReviewJob.created_at.desc(), ReviewJob.id.desc())
+        .limit(1)
+    )
+    if (
+        latest_asset is None
+        or approval.asset_id != latest_asset.id
+        or approval.asset_version != latest_asset.version
+        or latest_job is None
+        or approval.job_id != latest_job.id
+        or not _job_is_ready_for_approval(latest_job, workspace.workspace_id, session)
+    ):
+        session.delete(approval)
+        session.commit()
+        return None
+    return approval
+
+
+@router.post(
+    "/jobs/{job_id}/approval",
+    response_model=ReviewApprovalRead,
+)
+def approve_review(
+    job_id: UUID,
+    workspace: WorkspaceDep,
+    session: SessionDep,
+) -> ReviewApproval:
+    job = session.scalar(
+        select(ReviewJob).where(
+            ReviewJob.id == str(job_id),
+            ReviewJob.workspace_id == workspace.workspace_id,
+        )
+    )
+    if job is None:
+        raise HTTPException(status_code=404, detail={"code": "JOB_NOT_FOUND"})
+    get_project(session, workspace.workspace_id, UUID(job.project_id))
+    if not _job_is_ready_for_approval(job, workspace.workspace_id, session):
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "HUMAN_REVIEW_NOT_REQUIRED",
+                "message": "Approval is available only when the current review requires human review.",
+            },
+        )
+
+    asset = session.get(Asset, job.main_asset_id)
+    if asset is None:
+        raise HTTPException(status_code=409, detail={"code": "CURRENT_VIDEO_UNAVAILABLE"})
+    approval = session.scalar(
+        select(ReviewApproval).where(
+            ReviewApproval.workspace_id == workspace.workspace_id,
+            ReviewApproval.project_id == job.project_id,
+        )
+    )
+    if approval is None:
+        approval = ReviewApproval(
+            workspace_id=workspace.workspace_id,
+            project_id=job.project_id,
+            job_id=job.id,
+            asset_id=asset.id,
+            asset_version=asset.version,
+            reviewer_id=workspace.workspace_id,
+        )
+        session.add(approval)
+    else:
+        approval.job_id = job.id
+        approval.asset_id = asset.id
+        approval.asset_version = asset.version
+        approval.reviewer_id = workspace.workspace_id
+        approval.approved_at = utc_now()
+    session.commit()
+    session.refresh(approval)
+    return approval

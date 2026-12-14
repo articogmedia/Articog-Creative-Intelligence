@@ -3,12 +3,10 @@ from uuid import UUID
 from fastapi import APIRouter, Header, HTTPException, Query, Response, status
 from sqlalchemy import and_, case, func, select
 from sqlalchemy.exc import IntegrityError
-from pydantic import ValidationError
 
 from app.api.deps import SessionDep, WorkspaceDep
 from app.db.models import Asset, ConsentRecord, Finding, Project, ReviewerDecision, ReviewJob
 from app.schemas.reviews import (
-    LabelRightsChecklistData,
     ProjectContextUpdate,
     ProjectCreateRequest,
     ProjectListItem,
@@ -16,71 +14,16 @@ from app.schemas.reviews import (
     ProjectSummaryRead,
 )
 from app.services.projects import get_project
+from app.services.readiness import (
+    LABEL_RIGHTS_CONSENT_TYPE,
+    NON_ACTIONABLE_DECISIONS,
+    all_required_checks_complete as _all_required_checks_complete,
+    label_rights_complete as _label_rights_complete,
+    label_rights_has_failure as _label_rights_has_failure,
+    not_verified_checks as _not_verified_checks,
+)
 
 router = APIRouter(prefix="/projects", tags=["projects"])
-REQUIRED_TECHNICAL_CHECKS = {
-    "metadata",
-    "black_frames",
-    "frozen_frames",
-    "silence",
-    "loudness",
-}
-NON_ACTIONABLE_DECISIONS = ("rejected", "intentional", "dismissed")
-LABEL_RIGHTS_CONSENT_TYPE = "label_rights_checklist"
-
-
-def _all_required_checks_complete(check_results: list[dict] | None) -> bool:
-    statuses = {
-        result.get("check_id"): result.get("status")
-        for result in check_results or []
-        if isinstance(result, dict)
-    }
-    if not all(statuses.get(check_id) == "complete" for check_id in REQUIRED_TECHNICAL_CHECKS):
-        return False
-    if statuses.get("visual_review") != "complete":
-        return False
-    creative_check = next(
-        (
-            result
-            for result in check_results or []
-            if isinstance(result, dict) and result.get("check_id") == "creative_effectiveness"
-        ),
-        None,
-    )
-    if creative_check is None or creative_check.get("status") != "complete":
-        return False
-    measured_values = creative_check.get("measured_values")
-    if not isinstance(measured_values, dict):
-        return False
-    coverage = measured_values.get("coverage")
-    if not isinstance(coverage, dict):
-        return False
-    coverage_percent = coverage.get("percent")
-    scored_weight = coverage.get("scored_weight")
-    score = measured_values.get("score")
-    return (
-        coverage_percent == 100
-        and isinstance(scored_weight, (int, float))
-        and not isinstance(scored_weight, bool)
-        and scored_weight > 0
-        and isinstance(score, (int, float))
-        and not isinstance(score, bool)
-        and not measured_values.get("stop_hold_flags")
-        and not _not_verified_checks(check_results)
-    )
-
-
-def _not_verified_checks(check_results: list[dict] | None) -> list[str]:
-    return [
-        str(result.get("check_id"))
-        for result in check_results or []
-        if isinstance(result, dict)
-        and str(result.get("check_id", "")).startswith("visual_")
-        and isinstance(result.get("measured_values"), dict)
-        and result["measured_values"].get("verification_status") == "not_verified"
-    ]
-
-
 def _creative_assessment_values(
     check_results: list[dict] | None,
 ) -> tuple[float | None, bool, bool]:
@@ -105,34 +48,6 @@ def _creative_assessment_values(
     score = measured_values.get("score")
     score_available = isinstance(score, (int, float)) and not isinstance(score, bool)
     return coverage_percent, bool(measured_values.get("stop_hold_flags")), score_available
-
-
-def _label_rights_complete(record: ConsentRecord | None) -> bool:
-    if record is None or not isinstance(record.details_json, dict):
-        return False
-    try:
-        checklist = LabelRightsChecklistData.model_validate(record.details_json)
-    except ValidationError:
-        return False
-    values = checklist.model_dump(mode="json")
-    return (
-        values["ai_generated_content"] != "not_checked"
-        and all(
-            value != "not_checked"
-            for value in values.values()
-            if isinstance(value, str)
-        )
-    )
-
-
-def _label_rights_has_failure(record: ConsentRecord | None) -> bool:
-    if record is None or not isinstance(record.details_json, dict):
-        return False
-    try:
-        checklist = LabelRightsChecklistData.model_validate(record.details_json)
-    except ValidationError:
-        return False
-    return any(value == "failed" for value in checklist.model_dump(mode="json").values())
 
 
 def _latest_check_statuses(check_results: list[dict] | None) -> dict[str, str]:

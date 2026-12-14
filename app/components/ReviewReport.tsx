@@ -9,6 +9,8 @@ import {
   getSignedAssetUrl,
   compareReviewVersions,
   confirmVersionFindingMatch,
+  approveReview,
+  getReviewApproval,
   ReviewApiError,
   retryReviewJob,
   saveCreativeDirectorAssessment,
@@ -25,12 +27,13 @@ import {
   type LabelRightsChecklistData,
   type ProjectResponse,
   type ReviewJobResponse,
+  type ReviewApprovalResponse,
   type RightsCheckStatus,
   type VersionSummaryResponse,
 } from "../lib/api";
 import {
   CREATIVE_DIRECTOR_RATING_OPTIONS,
-  REVIEW_RUBRICS,
+  getReviewRubric,
 } from "../reviews/rubrics";
 import {
   deriveReviewStatus,
@@ -410,6 +413,11 @@ export default function ReviewReport({
   const [versionsError, setVersionsError] = useState("");
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [versionsRefresh, setVersionsRefresh] = useState(0);
+  const [approvalRefresh, setApprovalRefresh] = useState(0);
+  const [approval, setApproval] = useState<ReviewApprovalResponse | null>(null);
+  const [approvalState, setApprovalState] = useState<"loading" | "loaded" | "error">("loading");
+  const [approvalError, setApprovalError] = useState("");
+  const [approvalSaving, setApprovalSaving] = useState(false);
   const [decisionSaving, setDecisionSaving] = useState<string | null>(null);
   const [decisionError, setDecisionError] = useState("");
   const [decisionStatuses, setDecisionStatuses] = useState<Record<string, ReviewFindingStatus>>({});
@@ -510,6 +518,28 @@ export default function ReviewReport({
       active = false;
     };
   }, [projectId, versionsRefresh]);
+
+  useEffect(() => {
+    let active = true;
+    setApproval(null);
+    setApprovalState("loading");
+    setApprovalError("");
+    getReviewApproval(projectId)
+      .then((response) => {
+        if (!active) return;
+        setApproval(response);
+        setApprovalState("loaded");
+      })
+      .catch((error: unknown) => {
+        if (!active) return;
+        setApprovalState("error");
+        setApprovalError(displayError(error, "Could not load human approval."));
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [approvalRefresh, findings, job?.id, projectId, versionsRefresh]);
 
   useEffect(() => {
     let active = true;
@@ -834,6 +864,7 @@ export default function ReviewReport({
     try {
       const updatedJob = await saveCreativeDirectorAssessment(job.id, marks);
       onCreativeAssessmentUpdated(updatedJob);
+      setApprovalRefresh((current) => current + 1);
       setCreativeSaveMessage("Creative director marks saved. Human review remains required.");
     } catch (error) {
       setCreativeSaveError(displayError(error, "Could not save creative director marks. Try again."));
@@ -896,6 +927,7 @@ export default function ReviewReport({
     try {
       const response = await saveLabelRightsChecklist(projectId, rights);
       setRights(response.checklist);
+      setApprovalRefresh((current) => current + 1);
       setRightsDirty(false);
       setRightsSaveMessage("Label and rights checks saved.");
       onRightsChecklistState(
@@ -922,11 +954,29 @@ export default function ReviewReport({
       setDecisionDraftStatuses((current) => ({ ...current, [findingId]: status }));
       setDecisionComments((current) => ({ ...current, [findingId]: saved.comment ?? "" }));
       setDecisionSaved((current) => ({ ...current, [findingId]: true }));
+      setApproval(null);
+      setApprovalRefresh((current) => current + 1);
       onFindingDecisionSaved(findingId, status, saved.comment);
     } catch (error) {
       setDecisionError(displayError(error, "Could not save this finding status. Try again."));
     } finally {
       setDecisionSaving(null);
+    }
+  }
+
+  async function approveCurrentReview() {
+    if (!job || reviewState !== "Human review required") return;
+    setApprovalSaving(true);
+    setApprovalError("");
+    try {
+      const saved = await approveReview(job.id);
+      setApproval(saved);
+      setApprovalState("loaded");
+    } catch (error) {
+      setApprovalState("error");
+      setApprovalError(displayError(error, "Could not save human approval. Try again."));
+    } finally {
+      setApprovalSaving(false);
     }
   }
 
@@ -1035,6 +1085,13 @@ export default function ReviewReport({
               }
             : null,
           job_status: job?.status ?? null,
+          approval: approval
+            ? {
+                reviewer_id: approval.reviewer_id,
+                approved_at: approval.approved_at,
+                asset_version: approval.asset_version,
+              }
+            : null,
           checks: job?.check_results_json ?? [],
           findings: findings.map((finding) => ({
             ...finding,
@@ -1121,12 +1178,44 @@ export default function ReviewReport({
       <section className="report-verdict" aria-label="Review status">
         <div>
           <span className="small muted">Review status</span>
-          <h3>{reviewState}</h3>
-          <p>{verdictExplanation}</p>
+          <h3>{approval ? "Approved" : reviewState}</h3>
+          <p>
+            {approval
+              ? "Human approval is recorded for this video version."
+              : verdictExplanation}
+          </p>
           {notVerifiedChecks.length > 0 && (
             <p className="not-verified-status" role="note">
               {formatNotVerifiedChecks(notVerifiedChecks)}
             </p>
+          )}
+          {approval && (
+            <p className="review-approval-status" role="status">
+              Approved by {approval.reviewer_id} on {new Date(approval.approved_at).toLocaleString()}
+              {" "}for version {approval.asset_version}.
+            </p>
+          )}
+          {approvalState === "error" && (
+            <p className="error-message" role="alert">
+              {approvalError}{" "}
+              <button
+                type="button"
+                className="btn ghost"
+                onClick={() => setApprovalRefresh((value) => value + 1)}
+              >
+                Retry
+              </button>
+            </p>
+          )}
+          {reviewState === "Human review required" && !approval && approvalState !== "error" && (
+            <button
+              type="button"
+              className="btn primary"
+              disabled={approvalSaving || approvalState !== "loaded"}
+              onClick={approveCurrentReview}
+            >
+              {approvalSaving ? "Saving approval…" : "Approve"}
+            </button>
           )}
         </div>
         <dl className="finding-counts" aria-label="Finding counts">
@@ -1499,7 +1588,9 @@ export default function ReviewReport({
           <span className={`check-state ${checkStateClass(creativeState)}`}>{creativeState}</span>
         </div>
         <p className="small muted">
-          {videoType === "meta_ad" ? "Meta ad · Section 4.1" : "Brand film · Section 4.6"}
+          {videoType === "meta_ad"
+            ? `Meta ad · Objective: ${project?.objective ?? "unavailable"} · Section 4.1`
+            : "Brand film · Section 4.6"}
         </p>
         <div className="creative-score-summary">
           <div>
@@ -1555,7 +1646,7 @@ export default function ReviewReport({
           </div>
         )}
         <div className="creative-criteria-list">
-          {REVIEW_RUBRICS[videoType].map((criterion) => {
+          {getReviewRubric(videoType, project?.objective ?? "").map((criterion) => {
             const result = creativeAssessment?.criteria.find(
               (item) => item.criterion_id === criterion.id,
             );
@@ -1581,7 +1672,7 @@ export default function ReviewReport({
                     <p>{result?.description ?? criterion.description}</p>
                   </div>
                   <div className="creative-criterion-meta">
-                    <span>{criterion.weight}%</span>
+                    <span>{result?.weight ?? criterion.weight}%</span>
                     <span className={`check-state ${result?.assessment_status === "scored" || result?.assessment_status === "not_applicable" ? "checked" : "incomplete"}`}>
                       {statusText}
                     </span>

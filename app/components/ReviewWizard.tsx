@@ -18,7 +18,7 @@ import {
   type ReviewFormData,
   type VideoType,
 } from "../reviews/types";
-import { REVIEW_RUBRICS } from "../reviews/rubrics";
+import { getReviewRubric, REVIEW_RUBRICS } from "../reviews/rubrics";
 
 type ReviewWizardProps = {
   step: number;
@@ -35,19 +35,16 @@ const VIDEO_TYPE_OPTIONS: {
   name: VideoType;
   description: string;
   purpose: string;
-  criteria: (typeof REVIEW_RUBRICS)["meta_ad"];
 }[] = [
   {
     name: "Meta Ad",
     description: "Performance-led creative for paid social campaigns across Meta placements.",
     purpose: "Designed to earn attention and move a defined audience toward an action.",
-    criteria: REVIEW_RUBRICS.meta_ad,
   },
   {
     name: "Brand Film",
     description: "Story-led films that build brand meaning, trust and long-term recall.",
     purpose: "Designed to express a brand point of view and create a memorable emotional connection.",
-    criteria: REVIEW_RUBRICS.brand_film,
   },
 ];
 
@@ -401,7 +398,7 @@ export default function ReviewWizard({
               Choose the format that best describes this video.
             </p>
             <div className="grid type-grid wizard-options">
-              {VIDEO_TYPE_OPTIONS.map(({ name, description, purpose, criteria }) => (
+              {VIDEO_TYPE_OPTIONS.map(({ name, description, purpose }) => (
                 <button
                   type="button"
                   key={name}
@@ -420,9 +417,12 @@ export default function ReviewWizard({
                   <p>{description}</p>
                   <p className="type-purpose">{purpose}</p>
                   <ul className="criteria-list">
-                    {criteria.map((criterion) => (
+                    {(name === "Meta Ad"
+                      ? getReviewRubric("meta_ad", data.objective)
+                      : REVIEW_RUBRICS.brand_film
+                    ).map((criterion) => (
                       <li key={criterion.id}>
-                        <strong>{criterion.label}</strong>: {criterion.description}
+                        <strong>{criterion.label} ({criterion.weight}%)</strong>: {criterion.description}
                       </li>
                     ))}
                   </ul>

@@ -83,11 +83,11 @@ class CreativeEffectivenessTests(unittest.IsolatedAsyncioTestCase):
             "offer_and_benefit",
             "proof",
             "call_to_action",
-            "sound_on_and_sound_off",
-            "pace",
             "early_branding",
+            "pace",
+            "sound_on_and_sound_off",
         )
-        ratings = (4, 3, 2, 1, 0, 3, 4)
+        ratings = (4, 3, 2, 1, 4, 3, 0)
         provider = MockCreativeProvider(
             CreativeAssessmentBatch(
                 criteria=[
@@ -179,7 +179,7 @@ class CreativeEffectivenessTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(updated.measured_values["score"], 82.8125)
 
     async def test_missing_criterion_is_unassessed_and_excluded_from_score(self) -> None:
-        ids = ("hook", "offer_and_benefit", "proof", "call_to_action", "sound_on_and_sound_off", "pace")
+        ids = ("hook", "offer_and_benefit", "proof", "call_to_action", "pace", "sound_on_and_sound_off")
         provider = MockCreativeProvider(
             CreativeAssessmentBatch(criteria=[self.criterion(criterion_id, 4) for criterion_id in ids])
         )
@@ -197,9 +197,9 @@ class CreativeEffectivenessTests(unittest.IsolatedAsyncioTestCase):
             "offer_and_benefit",
             "proof",
             "call_to_action",
-            "sound_on_and_sound_off",
-            "pace",
             "early_branding",
+            "pace",
+            "sound_on_and_sound_off",
         )
         items = [
             self.criterion(
@@ -225,9 +225,9 @@ class CreativeEffectivenessTests(unittest.IsolatedAsyncioTestCase):
             "offer_and_benefit",
             "proof",
             "call_to_action",
-            "sound_on_and_sound_off",
-            "pace",
             "early_branding",
+            "pace",
+            "sound_on_and_sound_off",
         )
         result = await run_creative_effectiveness(
             self.video_path,
@@ -246,3 +246,42 @@ class CreativeEffectivenessTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(result.measured_values["score"])
         self.assertEqual(result.measured_values["coverage"]["percent"], 100)
         self.assertIn("No applicable criteria were scored.", result.measured_values["assessment_issues"])
+
+    async def test_meta_weights_follow_objective_and_preserve_lead_and_traffic_defaults(self) -> None:
+        cases = {
+            "Awareness": [20, 15, 10, 5, 25, 15, 10],
+            "Sales or conversions": [15, 20, 20, 20, 10, 5, 10],
+            "Retargeting": [10, 15, 25, 25, 10, 5, 10],
+            "App installs": [20, 20, 15, 20, 10, 5, 10],
+            "Lead generation": [25, 20, 15, 15, 5, 10, 10],
+            "Traffic": [25, 20, 15, 15, 5, 10, 10],
+        }
+        criterion_ids = (
+            "hook",
+            "offer_and_benefit",
+            "proof",
+            "call_to_action",
+            "early_branding",
+            "pace",
+            "sound_on_and_sound_off",
+        )
+
+        for objective, expected_weights in cases.items():
+            with self.subTest(objective=objective):
+                self.project.objective = objective
+                result = await run_creative_effectiveness(
+                    self.video_path,
+                    20.0,
+                    self.project,
+                    MockCreativeProvider(CreativeAssessmentBatch(criteria=[])),
+                )
+                criteria = result.measured_values["criteria"]
+                self.assertEqual(
+                    [item["weight"] for item in criteria],
+                    expected_weights,
+                )
+                self.assertEqual(
+                    [item["criterion_id"] for item in criteria],
+                    list(criterion_ids),
+                )
+                self.assertEqual(sum(expected_weights), 100)

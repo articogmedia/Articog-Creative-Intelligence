@@ -501,6 +501,15 @@ class ReviewApiTests(unittest.TestCase):
         self.assertFalse(project_row["latest_job_ready_for_review"])
         self.assertEqual(project_row["latest_job_not_verified_checks"], ["visual_characters"])
         self.assertEqual(summary["ready_for_review"], 0)
+        approval = self.client.post(
+            f"/api/v1/jobs/{job_id}/approval",
+            headers=self.auth,
+        )
+        self.assertEqual(approval.status_code, 409)
+        self.assertEqual(
+            approval.json()["detail"]["code"],
+            "HUMAN_REVIEW_NOT_REQUIRED",
+        )
 
         with SessionLocal() as session:
             job = session.get(ReviewJob, job_id)
@@ -625,6 +634,180 @@ class ReviewApiTests(unittest.TestCase):
         self.assertTrue(project_row["latest_job_label_rights_failed"])
         self.assertFalse(project_row["latest_job_ready_for_review"])
         self.assertEqual(summary["ready_for_review"], 0)
+
+    def test_approval_is_gated_and_invalidated_by_finding_changes_and_new_versions(self) -> None:
+        project = self.create_project("approval-project-key-0001")
+        complete_rights = {
+            "ai_generated_content": "none",
+            "ai_generated_components": [],
+            "india_asci_label": "not_applicable",
+            "india_it_rules_declaration": "not_applicable",
+            "new_york_ai_people_disclosure": "not_applicable",
+            "california_ai_performer_disclosure": "not_applicable",
+            "us_ftc_ai_testimonial": "not_applicable",
+            "music_license": "not_applicable",
+            "footage_license": "not_applicable",
+            "trademark_permission": "not_applicable",
+            "voice_consent": "not_applicable",
+            "likeness_consent": "not_applicable",
+            "stock_license": "not_applicable",
+            "model_generated_asset_rights": "not_applicable",
+            "approved_claim_evidence": "not_applicable",
+            "platform_territory_limits": "not_applicable",
+            "client_sign_off": "not_applicable",
+        }
+        check_results = [
+            {
+                "check_id": check_id,
+                "status": "complete",
+                "message": "Test check result.",
+                "measured_values": {},
+                "error_code": None,
+            }
+            for check_id in (
+                "metadata",
+                "black_frames",
+                "frozen_frames",
+                "silence",
+                "loudness",
+                "visual_review",
+                "visual_safe_zone",
+            )
+        ]
+        check_results.append(
+            {
+                "check_id": "creative_effectiveness",
+                "status": "complete",
+                "message": "Creative assessment complete.",
+                "measured_values": {
+                    "score": 85,
+                    "coverage": {"percent": 100, "scored_weight": 100},
+                    "stop_hold_flags": [],
+                },
+                "error_code": None,
+            }
+        )
+
+        with SessionLocal() as session:
+            asset = Asset(
+                workspace_id="workspace-a",
+                project_id=project["id"],
+                idempotency_key="approval-main-asset-0001",
+                category="main_video",
+                original_filename="review.mp4",
+                storage_key=str(Path(test_root.name) / "approval-review.mp4"),
+                media_type="video/mp4",
+                size_bytes=1,
+                version=1,
+                validated=True,
+            )
+            session.add(asset)
+            session.flush()
+            job = ReviewJob(
+                workspace_id="workspace-a",
+                project_id=project["id"],
+                main_asset_id=asset.id,
+                idempotency_key="approval-review-job-0001",
+                status="completed",
+                stage="completed",
+                progress=100,
+                check_results_json=check_results,
+            )
+            session.add(job)
+            session.flush()
+            finding = Finding(
+                workspace_id="workspace-a",
+                job_id=job.id,
+                dedupe_key="approval-must-fix",
+                code="APPROVAL_MUST_FIX",
+                category="visual",
+                severity="must_fix",
+                title="Human-reviewed finding",
+                description="This must-fix has already been resolved.",
+                suggested_fix="Confirm the final presentation.",
+                confidence=1.0,
+            )
+            session.add(finding)
+            session.flush()
+            session.add(
+                ReviewerDecision(
+                    workspace_id="workspace-a",
+                    finding_id=finding.id,
+                    reviewer_id="workspace-a",
+                    decision="rejected",
+                    comment="Reviewed and resolved.",
+                )
+            )
+            session.add(
+                ConsentRecord(
+                    workspace_id="workspace-a",
+                    project_id=project["id"],
+                    consent_type="label_rights_checklist",
+                    granted=True,
+                    details_json=complete_rights,
+                )
+            )
+            session.commit()
+            job_id = job.id
+            finding_id = finding.id
+
+        approved = self.client.post(
+            f"/api/v1/jobs/{job_id}/approval",
+            headers=self.auth,
+        )
+        self.assertEqual(approved.status_code, 200, approved.text)
+        approval_data = approved.json()
+        self.assertEqual(approval_data["reviewer_id"], "workspace-a")
+        self.assertEqual(approval_data["asset_version"], 1)
+        self.assertTrue(approval_data["approved_at"])
+        persisted_approval = self.client.get(
+            f"/api/v1/projects/{project['id']}/approval",
+            headers=self.auth,
+        )
+        self.assertEqual(persisted_approval.status_code, 200, persisted_approval.text)
+        self.assertEqual(persisted_approval.json(), approval_data)
+        self.assertEqual(
+            self.client.get(
+                f"/api/v1/projects/{project['id']}/approval",
+                headers={"Authorization": "Bearer test-token-b"},
+            ).status_code,
+            404,
+        )
+
+        changed_finding = self.client.patch(
+            f"/api/v1/findings/{finding_id}/decision",
+            headers=self.auth,
+            json={
+                "decision": "intentional",
+                "comment": "Reviewed again with the updated creative rationale.",
+            },
+        )
+        self.assertEqual(changed_finding.status_code, 200, changed_finding.text)
+        current_approval = self.client.get(
+            f"/api/v1/projects/{project['id']}/approval",
+            headers=self.auth,
+        )
+        self.assertEqual(current_approval.status_code, 200, current_approval.text)
+        self.assertIsNone(current_approval.json())
+
+        reapproved = self.client.post(
+            f"/api/v1/jobs/{job_id}/approval",
+            headers=self.auth,
+        )
+        self.assertEqual(reapproved.status_code, 200, reapproved.text)
+        version_upload = self.client.post(
+            f"/api/v1/projects/{project['id']}/versions",
+            headers={**self.auth, "Idempotency-Key": "approval-new-version-0001"},
+            files={"upload": ("new-version.mp4", b"\x00\x00\x00\x18ftypisom0000", "video/mp4")},
+        )
+        self.assertEqual(version_upload.status_code, 201, version_upload.text)
+        self.assertEqual(version_upload.json()["version"], 2)
+        invalidated = self.client.get(
+            f"/api/v1/projects/{project['id']}/approval",
+            headers=self.auth,
+        )
+        self.assertEqual(invalidated.status_code, 200, invalidated.text)
+        self.assertIsNone(invalidated.json())
 
     def test_project_list_and_job_read_support_workspace_scoped_review_details(self) -> None:
         project = self.create_project()

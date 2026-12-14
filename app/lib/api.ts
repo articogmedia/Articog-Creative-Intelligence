@@ -99,6 +99,15 @@ export type ReviewJobResponse = {
   check_results_json: TechnicalCheckResponse[];
 };
 
+export type ReviewApprovalResponse = {
+  project_id: string;
+  job_id: string;
+  asset_id: string;
+  asset_version: number;
+  reviewer_id: string;
+  approved_at: string;
+};
+
 export type TechnicalCheckResponse = {
   check_id: string;
   status: "complete" | "incomplete";
@@ -478,6 +487,14 @@ export function saveLabelRightsChecklist(
   checklist: LabelRightsChecklistData,
 ): Promise<LabelRightsChecklistResponse> {
   return requestJson(`/projects/${projectId}/label-rights-checklist`, "PATCH", checklist);
+}
+
+export function getReviewApproval(projectId: string): Promise<ReviewApprovalResponse | null> {
+  return requestJson(`/projects/${projectId}/approval`, "GET");
+}
+
+export function approveReview(jobId: string): Promise<ReviewApprovalResponse> {
+  return requestJson(`/jobs/${jobId}/approval`, "POST");
 }
 
 export type VersionSummaryResponse = {

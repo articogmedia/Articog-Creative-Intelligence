@@ -22,6 +22,7 @@ from app.services.ai.visual_review import (
     VisualReviewReference,
     run_visual_review,
 )
+from app.services.approvals import invalidate_project_approval
 from app.services.jobs.queue import create_celery_app
 from app.services.media.checks import (
     TechnicalChecksReport,
@@ -250,6 +251,7 @@ def _save_report(
             )
         ).all()
     )
+    initial_finding_count = len(existing_keys)
     for draft in report.findings:
         dedupe_key = _finding_key(draft.code, draft.start_seconds, draft.end_seconds)
         if dedupe_key in existing_keys:
@@ -283,6 +285,8 @@ def _save_report(
         existing_keys.add(dedupe_key)
 
     _save_visual_findings(session, job, asset, visual_review.findings, existing_keys)
+    if len(existing_keys) > initial_finding_count:
+        invalidate_project_approval(session, job.workspace_id, job.project_id)
 
     job.status = JobStatus.COMPLETED.value
     job.stage = "completed"

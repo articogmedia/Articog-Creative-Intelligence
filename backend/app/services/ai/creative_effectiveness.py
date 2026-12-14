@@ -1,6 +1,6 @@
 import json
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Protocol, Sequence
 
@@ -35,12 +35,12 @@ class RubricCriterion:
 _RUBRICS: dict[str, tuple[RubricCriterion, ...]] = {
     "meta_ad": (
         RubricCriterion("hook", "Hook", "Does the first 3 seconds show the problem, product or result to the right person?", 25),
-        RubricCriterion("offer_and_benefit", "Offer and benefit", "Can a stranger say what is offered and why it helps after one viewing?", 20),
-        RubricCriterion("proof", "Proof", "Is there a demonstration, result, number or real reason to believe?", 15),
-        RubricCriterion("call_to_action", "Call to action", "Is there one clear next step, seen and spoken?", 15),
-        RubricCriterion("sound_on_and_sound_off", "Sound on and sound off", "Does the message work on mute, and does the sound add something?", 10),
-        RubricCriterion("pace", "Pace", "Is there any stretch where nothing new happens?", 10),
-        RubricCriterion("early_branding", "Early branding", "Can viewers tell whose ad it is without a forced logo?", 5),
+        RubricCriterion("offer_and_benefit", "Benefit and relevance", "Can a stranger say what is offered and why it helps after one viewing?", 20),
+        RubricCriterion("proof", "Proof and objections", "Is there a demonstration, result, number or real reason to believe, and are likely objections addressed?", 15),
+        RubricCriterion("call_to_action", "CTA and action clarity", "Is there one clear next step, seen and spoken?", 15),
+        RubricCriterion("early_branding", "Brand and memorability", "Can viewers tell whose ad it is and remember the brand without a forced logo?", 5),
+        RubricCriterion("pace", "Pace and creative fit", "Does the pacing fit the placement and leave no stretch where nothing new happens?", 10),
+        RubricCriterion("sound_on_and_sound_off", "Sound-off and placement", "Does the message work on mute, and is essential text clear in the intended placement?", 10),
     ),
     "brand_film": (
         RubricCriterion("emotion", "Emotion", "What should the viewer feel, and does it build to a clear moment?", 25, True),
@@ -50,6 +50,44 @@ _RUBRICS: dict[str, tuple[RubricCriterion, ...]] = {
         RubricCriterion("one_memorable_idea", "One memorable idea", "Can the film be described in one sentence a day later?", 10),
         RubricCriterion("ending", "Ending", "Does the brand's arrival feel earned?", 5),
     ),
+}
+_META_OBJECTIVE_WEIGHTS: dict[str, dict[str, int]] = {
+    "awareness": {
+        "hook": 20,
+        "offer_and_benefit": 15,
+        "proof": 10,
+        "call_to_action": 5,
+        "early_branding": 25,
+        "pace": 15,
+        "sound_on_and_sound_off": 10,
+    },
+    "sales": {
+        "hook": 15,
+        "offer_and_benefit": 20,
+        "proof": 20,
+        "call_to_action": 20,
+        "early_branding": 10,
+        "pace": 5,
+        "sound_on_and_sound_off": 10,
+    },
+    "retargeting": {
+        "hook": 10,
+        "offer_and_benefit": 15,
+        "proof": 25,
+        "call_to_action": 25,
+        "early_branding": 10,
+        "pace": 5,
+        "sound_on_and_sound_off": 10,
+    },
+    "app_install": {
+        "hook": 20,
+        "offer_and_benefit": 20,
+        "proof": 15,
+        "call_to_action": 20,
+        "early_branding": 10,
+        "pace": 5,
+        "sound_on_and_sound_off": 10,
+    },
 }
 _META_STOP_HOLD_FLAGS = {
     "unsupported_material_claim": "Unsupported material claim",
@@ -120,10 +158,30 @@ class CreativeEffectivenessOutcome:
         }
 
 
+def _rubric_for_project(video_type: str, objective: str) -> tuple[RubricCriterion, ...]:
+    criteria = _RUBRICS.get(video_type, ())
+    if video_type != "meta_ad":
+        return criteria
+
+    normalized_objective = objective.strip().lower()
+    objective_key = {
+        "sales or conversions": "sales",
+        "app installs": "app_install",
+        "app install": "app_install",
+    }.get(normalized_objective, normalized_objective)
+    weights = _META_OBJECTIVE_WEIGHTS.get(objective_key)
+    if weights is None:
+        return criteria
+    return tuple(
+        replace(criterion, weight=weights[criterion.criterion_id])
+        for criterion in criteria
+    )
+
+
 def build_creative_effectiveness_prompt(project: Project, duration_seconds: float) -> str:
-    criteria = _RUBRICS.get(project.video_type)
-    if criteria is None:
+    if project.video_type not in _RUBRICS:
         raise ValueError("The project has an unsupported creative-effectiveness type.")
+    criteria = _rubric_for_project(project.video_type, project.objective)
 
     rubric = [
         {
@@ -194,14 +252,13 @@ async def run_creative_effectiveness(
     project: Project,
     provider: CreativeEffectivenessProvider | None = None,
 ) -> CreativeEffectivenessOutcome:
-    definitions = _RUBRICS.get(project.video_type)
-    if definitions is None:
-        return _incomplete(project.video_type, "CREATIVE_TYPE_UNSUPPORTED", "Creative effectiveness is not supported for this video type.")
+    if project.video_type not in _RUBRICS:
+        return _incomplete(project.video_type, "CREATIVE_TYPE_UNSUPPORTED", "Creative effectiveness is not supported for this video type.", project.objective)
 
     if provider is None:
         settings = get_settings()
         if not settings.gemini_api_key:
-            return _incomplete(project.video_type, "GEMINI_NOT_CONFIGURED", "Creative effectiveness was not run because Gemini is not configured.")
+            return _incomplete(project.video_type, "GEMINI_NOT_CONFIGURED", "Creative effectiveness was not run because Gemini is not configured.", project.objective)
         provider = GeminiProvider()
 
     try:
@@ -209,21 +266,22 @@ async def run_creative_effectiveness(
         batch = await provider.generate_creative_assessment(prompt, video_path)
     except AIProviderRateLimited as error:
         retry = f" Retry after {error.retry_after} seconds." if error.retry_after else ""
-        return _incomplete(project.video_type, "GEMINI_RATE_LIMITED", f"Gemini rate limited creative effectiveness.{retry}")
+        return _incomplete(project.video_type, "GEMINI_RATE_LIMITED", f"Gemini rate limited creative effectiveness.{retry}", project.objective)
     except AIProviderTimeout:
-        return _incomplete(project.video_type, "GEMINI_TIMEOUT", "Gemini did not complete creative effectiveness before the configured time limit.")
+        return _incomplete(project.video_type, "GEMINI_TIMEOUT", "Gemini did not complete creative effectiveness before the configured time limit.", project.objective)
     except AIProviderInvalidResponse:
-        return _incomplete(project.video_type, "GEMINI_INVALID_RESPONSE", "Gemini returned data that did not match the creative-effectiveness schema.")
+        return _incomplete(project.video_type, "GEMINI_INVALID_RESPONSE", "Gemini returned data that did not match the creative-effectiveness schema.", project.objective)
     except AIProviderUnavailable:
-        return _incomplete(project.video_type, "GEMINI_UNAVAILABLE", "Gemini is temporarily unavailable.")
+        return _incomplete(project.video_type, "GEMINI_UNAVAILABLE", "Gemini is temporarily unavailable.", project.objective)
     except AIProviderError:
-        return _incomplete(project.video_type, "GEMINI_PROVIDER_ERROR", "Gemini could not complete creative effectiveness.")
+        return _incomplete(project.video_type, "GEMINI_PROVIDER_ERROR", "Gemini could not complete creative effectiveness.", project.objective)
     except OSError as error:
         logger.warning("Could not read the full video for creative effectiveness: %s", error)
-        return _incomplete(project.video_type, "CREATIVE_VIDEO_UNAVAILABLE", "The complete video could not be read for creative effectiveness.")
+        return _incomplete(project.video_type, "CREATIVE_VIDEO_UNAVAILABLE", "The complete video could not be read for creative effectiveness.", project.objective)
 
     values, issues = _build_assessment_values(
         project.video_type,
+        project.objective,
         duration_seconds,
         batch,
     )
@@ -310,10 +368,11 @@ def apply_creative_director_marks(
 
 def _build_assessment_values(
     video_type: str,
+    objective: str,
     duration_seconds: float,
     batch: CreativeAssessmentBatch,
 ) -> tuple[dict[str, object], list[str]]:
-    definitions = _RUBRICS[video_type]
+    definitions = _rubric_for_project(video_type, objective)
     by_id = {criterion.criterion_id: criterion for criterion in definitions}
     criteria = {
         criterion.criterion_id: {
@@ -526,8 +585,13 @@ def _outcome(
     return CreativeEffectivenessOutcome(status_value, message, error_code, values)
 
 
-def _incomplete(video_type: str, error_code: str, message: str) -> CreativeEffectivenessOutcome:
-    definitions = _RUBRICS.get(video_type, ())
+def _incomplete(
+    video_type: str,
+    error_code: str,
+    message: str,
+    objective: str = "",
+) -> CreativeEffectivenessOutcome:
+    definitions = _rubric_for_project(video_type, objective)
     values: dict[str, object] = {
         "video_type": video_type,
         "criteria": [

@@ -1797,6 +1797,15 @@ textarea:focus-visible,
   line-height: 1.6;
 }
 
+.report-verdict .review-approval-status {
+  margin-top: 8px;
+  color: var(--text);
+}
+
+.report-verdict > div > .btn {
+  margin-top: 10px;
+}
+
 .finding-counts {
   display: flex;
   flex-wrap: wrap;

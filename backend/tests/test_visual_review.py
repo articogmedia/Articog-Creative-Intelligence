@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 import zipfile
 
+from app.core.config import Settings
 from app.schemas.reviews import Evidence, EvidenceClass, FindingSeverity, TechnicalCheckStatus
 from app.services.ai.providers import (
     AIProviderError,
@@ -153,8 +154,97 @@ class VisualReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.status, TechnicalCheckStatus.COMPLETE)
         character_prompt = provider.calls[0][0]
         self.assertIn('"Hook"', character_prompt)
-        self.assertIn('"Early branding"', character_prompt)
+        self.assertIn('"Brand and memorability"', character_prompt)
         self.assertNotIn('"Emotion"', character_prompt)
+
+    @patch("app.services.ai.visual_review.extract_timestamped_frames")
+    async def test_safe_zone_is_configurable_and_only_added_for_reels_meta_ads(self, extract_frames) -> None:
+        extract_frames.return_value = self.frames
+        self.project.video_type = "meta_ad"
+        self.project.platform_placement = "Instagram Reels"
+        provider = self.Provider(
+            responses={
+                "visual_safe_zone": FindingBatch(
+                    findings=[
+                        FindingOutput(
+                            code="VISUAL_SAFE_ZONE_ESSENTIAL_TEXT_IN_MARGIN",
+                            severity=FindingSeverity.SHOULD_FIX,
+                            title="Essential text enters the Reels safe-zone margin",
+                            description="The essential offer text overlaps the configured top margin.",
+                            suggested_fix="Move the offer text into the central safe area.",
+                            confidence=0.8,
+                            evidence=[
+                                Evidence(
+                                    start_seconds=2.5002,
+                                    end_seconds=2.5002,
+                                    evidence_type="gemini_frame_observation",
+                                    evidence_class=EvidenceClass.MODEL_OBSERVATION,
+                                    quote_or_observation="Essential offer text is visible near the top edge.",
+                                )
+                            ],
+                        )
+                    ]
+                )
+            }
+        )
+        settings = Settings(
+            safe_zone_config_json='{"instagram_reels":{"top":10,"bottom":30,"side":4}}'
+        )
+
+        with patch("app.services.ai.visual_review.get_settings", return_value=settings):
+            reels_result = await run_visual_review(
+                Path("video.mp4"),
+                10.0,
+                self.project,
+                provider,
+            )
+
+        reels_checks = {check.check_id for check in reels_result.checks}
+        self.assertIn("visual_safe_zone", reels_checks)
+        safe_zone_prompt = next(
+            prompt for prompt, _, _ in provider.calls
+            if "Focused check ID: visual_safe_zone" in prompt
+        )
+        self.assertIn("top 10%", safe_zone_prompt)
+        self.assertIn("bottom 30%", safe_zone_prompt)
+        self.assertIn("each side 4%", safe_zone_prompt)
+        self.assertEqual(
+            reels_result.findings[0].code,
+            "VISUAL_SAFE_ZONE_ESSENTIAL_TEXT_IN_MARGIN",
+        )
+
+        self.project.platform_placement = "Instagram Feed"
+        feed_provider = self.Provider()
+        with patch("app.services.ai.visual_review.get_settings", return_value=settings):
+            feed_result = await run_visual_review(
+                Path("video.mp4"),
+                10.0,
+                self.project,
+                feed_provider,
+            )
+        self.assertNotIn("visual_safe_zone", {check.check_id for check in feed_result.checks})
+        self.assertFalse(any("visual_safe_zone" in prompt for prompt, _, _ in feed_provider.calls))
+
+        self.project.video_type = "brand_film"
+        self.project.platform_placement = "Instagram Reels"
+        film_provider = self.Provider()
+        with patch("app.services.ai.visual_review.get_settings", return_value=settings):
+            film_result = await run_visual_review(
+                Path("video.mp4"),
+                10.0,
+                self.project,
+                film_provider,
+            )
+        self.assertNotIn("visual_safe_zone", {check.check_id for check in film_result.checks})
+
+    def test_safe_zone_configuration_rejects_margins_without_visible_area(self) -> None:
+        defaults = Settings().safe_zone_by_placement["reels"]
+        self.assertEqual((defaults.top, defaults.bottom, defaults.side), (14, 35, 6))
+        settings = Settings(
+            safe_zone_config_json='{"reels":{"top":80,"bottom":20,"side":6}}'
+        )
+        with self.assertRaises(ValueError):
+            settings.safe_zone_by_placement
 
     @patch("app.services.ai.visual_review.extract_timestamped_frames")
     async def test_unmatched_timestamp_only_incompletes_its_focused_check(self, extract_frames) -> None:
@@ -334,13 +424,16 @@ class VisualReviewTests(unittest.IsolatedAsyncioTestCase):
     @patch("app.services.ai.visual_review.extract_timestamped_frames")
     @patch("app.services.ai.visual_review.get_settings")
     async def test_missing_api_key_skips_frame_extraction(self, settings_factory, extract_frames) -> None:
-        settings_factory.return_value = SimpleNamespace(gemini_api_key="")
+        settings_factory.return_value = Settings(gemini_api_key="")
+        self.project.video_type = "meta_ad"
+        self.project.platform_placement = "Instagram Reels"
 
         result = await run_visual_review(Path("video.mp4"), 10.0, self.project)
 
         self.assertEqual(result.status, TechnicalCheckStatus.INCOMPLETE)
         self.assertEqual(result.error_code, "GEMINI_NOT_CONFIGURED")
         self.assertTrue(all(check.status == TechnicalCheckStatus.INCOMPLETE for check in result.checks))
+        self.assertIn("visual_safe_zone", {check.check_id for check in result.checks})
         extract_frames.assert_not_called()
 
     @patch("app.services.ai.visual_review.extract_timestamped_frames")

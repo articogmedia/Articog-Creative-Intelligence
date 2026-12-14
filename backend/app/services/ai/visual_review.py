@@ -36,12 +36,12 @@ logger = logging.getLogger("articog.ai.visual_review")
 _REVIEW_CRITERIA: dict[str, tuple[str, ...]] = {
     "meta_ad": (
         "Hook",
-        "Offer and benefit",
-        "Proof",
-        "Call to action",
-        "Sound on and sound off",
-        "Pace",
-        "Early branding",
+        "Benefit and relevance",
+        "Proof and objections",
+        "CTA and action clarity",
+        "Brand and memorability",
+        "Pace and creative fit",
+        "Sound-off and placement",
     ),
     "brand_film": (
         "Emotion",
@@ -265,6 +265,44 @@ def build_visual_review_prompt(
     )
 
 
+def _review_focuses(project: Project, settings: Settings) -> tuple[VisualFocus, ...]:
+    if project.video_type != "meta_ad" or not re.search(
+        r"\breels?\b",
+        project.platform_placement,
+        flags=re.IGNORECASE,
+    ):
+        return _FOCUSED_CHECKS
+
+    safe_zones = settings.safe_zone_by_placement
+    placement_key = re.sub(
+        r"[^a-z0-9]+",
+        "_",
+        project.platform_placement.strip().lower(),
+    ).strip("_")
+    margins = safe_zones.get(placement_key)
+    if margins is None:
+        matching_keys = sorted(
+            (key for key in safe_zones if key in placement_key),
+            key=len,
+            reverse=True,
+        )
+        margins = safe_zones[matching_keys[0]] if matching_keys else safe_zones["reels"]
+
+    safe_zone_focus = VisualFocus(
+        "visual_safe_zone",
+        "Reels safe zone",
+        "VISUAL_SAFE_ZONE_",
+        (
+            "Check the visible bounding boxes of essential on-screen text against the configured "
+            f"Reels margins: top {margins.top}%, bottom {margins.bottom}%, and each side "
+            f"{margins.side}% of the frame. Flag essential text when any part overlaps one of "
+            "these margins. Ignore decorative or non-essential text and ground each finding in "
+            "a supplied frame."
+        ),
+    )
+    return (*_FOCUSED_CHECKS, safe_zone_focus)
+
+
 async def run_visual_review(
     video_path: Path,
     duration_seconds: float,
@@ -273,11 +311,13 @@ async def run_visual_review(
     references: Sequence[VisualReviewReference] = (),
 ) -> VisualReviewOutcome:
     settings = get_settings()
+    focuses = _review_focuses(project, settings)
     if provider is None:
         if not settings.gemini_api_key:
             return _incomplete(
                 "GEMINI_NOT_CONFIGURED",
                 "Visual review was not run because Gemini is not configured.",
+                focuses,
             )
         provider = GeminiProvider()
 
@@ -292,6 +332,7 @@ async def run_visual_review(
                 return _incomplete(
                     "VISUAL_FRAMES_NOT_AVAILABLE",
                     "FFmpeg did not extract any review frames.",
+                    focuses,
                 )
             images = [
                 ProviderImage(
@@ -306,11 +347,12 @@ async def run_visual_review(
         return _incomplete(
             "VISUAL_FRAME_EXTRACTION_FAILED",
             "FFmpeg could not prepare frames for visual review.",
+            focuses,
         )
 
     check_outcomes: list[VisualCheckOutcome] = []
     all_findings: list[FindingOutput] = []
-    for focus in _FOCUSED_CHECKS:
+    for focus in focuses:
         missing_note = _missing_reference_note(focus, references)
         try:
             provider_references = _prepare_provider_references(focus, references, settings)
@@ -591,10 +633,14 @@ def _review_outcome(
     )
 
 
-def _incomplete(error_code: str, message: str) -> VisualReviewOutcome:
+def _incomplete(
+    error_code: str,
+    message: str,
+    focuses: Sequence[VisualFocus] = _FOCUSED_CHECKS,
+) -> VisualReviewOutcome:
     checks = [
         _failed_check(focus, error_code, message, _missing_reference_note(focus, ()))
-        for focus in _FOCUSED_CHECKS
+        for focus in focuses
     ]
     outcome = _review_outcome(checks, [])
     return VisualReviewOutcome(

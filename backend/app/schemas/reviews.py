@@ -282,6 +282,15 @@ class ReviewJobRead(ApiSchema):
     updated_at: datetime
 
 
+class ReviewApprovalRead(ApiSchema):
+    project_id: UUID
+    job_id: UUID
+    asset_id: UUID
+    asset_version: int = Field(ge=1)
+    reviewer_id: str
+    approved_at: datetime
+
+
 class Evidence(ApiSchema):
     id: UUID | None = None
     asset_id: UUID | None = None

@@ -12,6 +12,7 @@ from app.schemas.reviews import (
     ReviewerDecisionRead,
     ReviewerDecisionUpdate,
 )
+from app.services.approvals import invalidate_project_approval
 
 router = APIRouter(tags=["findings and evidence"])
 
@@ -117,6 +118,7 @@ def update_reviewer_decision(
             ReviewerDecision.workspace_id == workspace.workspace_id,
         )
     )
+    changed = decision is None
     if decision is None:
         decision = ReviewerDecision(
             workspace_id=workspace.workspace_id,
@@ -127,8 +129,16 @@ def update_reviewer_decision(
         )
         session.add(decision)
     else:
+        changed = (
+            decision.decision != payload.decision.value
+            or decision.comment != payload.comment
+        )
         decision.decision = payload.decision.value
         decision.comment = payload.comment
+    if changed:
+        job = session.get(ReviewJob, finding.job_id)
+        if job is not None:
+            invalidate_project_approval(session, workspace.workspace_id, job.project_id)
     session.commit()
     session.refresh(decision)
     return decision

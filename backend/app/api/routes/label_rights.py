@@ -11,6 +11,7 @@ from app.schemas.reviews import (
     LabelRightsChecklistRead,
     RightsCheckStatus,
 )
+from app.services.approvals import invalidate_project_approval
 from app.services.projects import get_project
 
 router = APIRouter(tags=["label and rights"])
@@ -94,8 +95,11 @@ def save_label_rights_checklist(
         )
         session.add(record)
     else:
+        details = checklist.model_dump(mode="json")
+        if record.details_json != details:
+            invalidate_project_approval(session, workspace.workspace_id, project.id)
         record.granted = is_complete
-        record.details_json = checklist.model_dump(mode="json")
+        record.details_json = details
     session.commit()
     session.refresh(record)
     return _read_checklist(project_id, record)

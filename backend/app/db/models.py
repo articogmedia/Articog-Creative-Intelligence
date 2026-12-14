@@ -116,6 +116,22 @@ class ReviewJob(Base):
     project: Mapped[Project] = relationship(back_populates="jobs")
 
 
+class ReviewApproval(Base):
+    __tablename__ = "review_approvals"
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "project_id", name="uq_review_approval_project"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    workspace_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), nullable=False)
+    job_id: Mapped[str] = mapped_column(ForeignKey("review_jobs.id", ondelete="CASCADE"), nullable=False)
+    asset_id: Mapped[str] = mapped_column(ForeignKey("assets.id", ondelete="CASCADE"), nullable=False)
+    asset_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    reviewer_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    approved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
 class Rubric(Base):
     __tablename__ = "rubrics"
     __table_args__ = (UniqueConstraint("workspace_id", "video_type", "version", name="uq_rubric_version"),)

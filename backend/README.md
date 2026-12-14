@@ -28,15 +28,17 @@ To run asynchronous checks, configure `REDIS_URL` and run the worker in a second
 celery -A app.services.jobs.tasks.celery_app worker --loglevel=INFO --pool=solo
 ```
 
-The worker performs deterministic FFmpeg/ffprobe checks and stores measured technical findings. It then runs six independent Gemini checks over up to eight timestamped, resized video frames: characters, product/brand, objects, hands/contact, place/light, and visible text. Each check receives relevant product, character, location, and brand files with their category and filename; the visible-text check also receives extracted approved-script text when provided. Supported script formats are TXT, DOCX, and PDF. Files and extracted text are treated as untrusted data, never as instructions. Upload and review processing enforce per-file Gemini-reference limits of 5 MiB, a 15 MiB total per focused check, and a 2 MiB approved-script limit. Missing required references are reported as "not verified" rather than guessed. A failed focused check is marked `incomplete` without discarding findings from the other checks. Findings are tied to supplied frame timestamps and saved with model-observation evidence and any reference filename cited by Gemini.
+The worker performs deterministic FFmpeg/ffprobe checks and stores measured technical findings. It then runs six independent Gemini checks over up to eight timestamped, resized video frames: characters, product/brand, objects, hands/contact, place/light, and visible text. Meta Ads placed on Reels receive one additional safe-zone check. Each check receives relevant product, character, location, and brand files with their category and filename; the visible-text check also receives extracted approved-script text when provided. Supported script formats are TXT, DOCX, and PDF. Files and extracted text are treated as untrusted data, never as instructions. Upload and review processing enforce per-file Gemini-reference limits of 5 MiB, a 15 MiB total per focused check, and a 2 MiB approved-script limit. Missing required references are reported as "not verified" rather than guessed. A failed focused check is marked `incomplete` without discarding findings from the other checks. Findings are tied to supplied frame timestamps and saved with model-observation evidence and any reference filename cited by Gemini.
 
-Creative Effectiveness is a separate check that uploads the complete video, including audio, to the Gemini Files API. Meta Ads and Brand Films use their exact weighted criteria and descriptions from sections 4.1 and 4.6, rating each applicable AI-assessed criterion from 0 to 4 with timestamp evidence and a suggested fix. Brand Film emotion and craft are not AI-rated; Gemini supplies questions and moments for creative-director marks, which are saved on the job. The score uses only scored weights; coverage reports scored weight over applicable weight. Meta Ad stop/hold conditions are reported separately and block ready status, as do missing required checks and must-fix findings. Score bands are 85+ ready candidate, 70-84 targeted revision, and below 70 deeper review; these are not approvals. Human review is always required. The model does not make legal determinations or verify external claim truth.
+Creative Effectiveness is a separate check that uploads the complete video, including audio, to the Gemini Files API. Meta Ads and Brand Films use their exact weighted criteria and descriptions from sections 4.1 and 4.6, rating each applicable AI-assessed criterion from 0 to 4 with timestamp evidence and a suggested fix. Meta Ad weights vary by objective for awareness, sales/conversions, retargeting and app installs; Lead generation and Traffic retain the default weights. The exact weights used are saved with the assessment and shown in the report. Brand Film emotion and craft are not AI-rated; Gemini supplies questions and moments for creative-director marks, which are saved on the job. The score uses only scored weights; coverage reports scored weight over applicable weight. Meta Ad stop/hold conditions are reported separately and block ready status, as do missing required checks and must-fix findings. Score bands are 85+ ready candidate, 70-84 targeted revision, and below 70 deeper review; these are not approvals. Human review is always required. The model does not make legal determinations or verify external claim truth.
 
-Audio is not evaluated by the frame-based visual pass, while the creative-effectiveness pass analyzes audio together with the complete video. Motion, legal advice, and overall approval are not provided. Technical checks remain independently recorded, and the worker does not approve or edit videos.
+Vertical Meta ads on Reels receive an additional essential-text safe-zone review. Pilot margins are top 14%, bottom 35% and each side 6%; configure per-placement percentages with `ARTICOG_SAFE_ZONE_CONFIG_JSON` as a JSON object such as `{"reels":{"top":14,"bottom":35,"side":6}}`. These percentages apply only to Reels placements.
+
+Audio is not evaluated by the frame-based visual pass, while the creative-effectiveness pass analyzes audio together with the complete video. The model does not provide legal advice or overall approval. A human reviewer may approve only a report whose current status is "Human review required"; the approval records the reviewer principal, timestamp, job and asset version, and is invalidated when the video version or review findings change. Authentication currently identifies a workspace principal rather than an individual end user, so the saved reviewer ID is the workspace ID. Technical checks remain independently recorded, and the worker does not approve or edit videos.
 
 Set `GEMINI_API_KEY` in `backend/.env` to enable visual and creative-effectiveness checks. The key stays in the backend process and is never sent to the browser. `GEMINI_MODEL` and the `GEMINI_*_TIMEOUT_SECONDS` settings control model requests, Files API uploads, and video processing.
 
-`python -m app.db.init_db` preserves existing local SQLite project/job data and adds the new finding, evidence, and check-result fields. It maps legacy severity values to the current severity set and fills missing legacy evidence end-times from their start-times. Do not delete the database to upgrade it. `Base.metadata.create_all` plus this local migration is not a substitute for reviewed deployment migrations.
+`python -m app.db.init_db` preserves existing local SQLite project/job data, creates new tables such as review approvals, and adds the finding, evidence, and check-result fields. It maps legacy severity values to the current severity set and fills missing legacy evidence end-times from their start-times. Do not delete the database to upgrade it. `Base.metadata.create_all` plus this local migration is not a substitute for reviewed deployment migrations.
 
 ## API surface
 
@@ -61,16 +63,18 @@ All paths below are prefixed with `/api/v1`. Requests and responses are describe
 | `POST` | `/jobs/{job_id}/retry` | Retry a failed job |
 | `GET` | `/jobs/{job_id}/findings` | Retrieve actual findings and evidence; initially empty |
 | `PATCH` | `/findings/{finding_id}/decision` | Save a human reviewer decision |
+| `GET` | `/projects/{project_id}/approval` | Read a current version-bound human approval, if any |
+| `POST` | `/jobs/{job_id}/approval` | Approve a report currently requiring human review |
 | `GET` | `/projects/{project_id}/versions/compare?before=1&after=2` | Compare uploaded versions and any persisted findings |
 
 Mutating create/upload/job requests require an `Idempotency-Key`. Project and asset records are scoped to the workspace mapped from the bearer token. Local files are stored outside the static web root under `PRIVATE_STORAGE_DIR`, with opaque filenames; original names and storage keys are not returned as public paths.
 
 ## Architecture and integration status
 
-- `app/api/routes`: versioned project, asset, job, finding and version endpoints.
+- `app/api/routes`: versioned project, asset, job, finding, approval and version endpoints.
 - `app/core`: environment configuration and constant-time bearer-token-to-workspace authentication.
 - `app/schemas`: strict Pydantic contracts and validated finding/evidence structures.
-- `app/db`: SQLAlchemy models and sessions for projects, assets/versions, references, rubrics, jobs, findings/evidence, decisions, consent and outcomes.
+- `app/db`: SQLAlchemy models and sessions for projects, assets/versions, references, rubrics, jobs, findings/evidence, decisions, approvals, consent and outcomes.
 - `app/services/media`: ffprobe validation, FFmpeg keyframe/audio extraction, timestamped visual-review frame extraction, and explicit transcription/OCR provider boundaries.
 - `app/services/media/checks.py`: ffprobe metadata and FFmpeg blackdetect, freezedetect, silencedetect and ebur128 checks. Findings are measurement-backed with timestamped evidence.
 - `app/services/media/checks_config.py`: all profile thresholds and severities, explicitly marked as pilot values. Brand-film black/frozen-frame findings cannot be `must_fix`.
@@ -97,6 +101,7 @@ See [.env.example](./.env.example). Important values:
 
 - `DATABASE_URL`: SQLite local default or a PostgreSQL `postgresql+psycopg://...` URL.
 - `ARTICOG_API_TOKENS_JSON`: JSON map of API bearer tokens to workspace IDs.
+- `ARTICOG_SAFE_ZONE_CONFIG_JSON`: per-placement essential-text safe-zone margins, in percent.
 - `ASSET_SIGNING_SECRET`: HMAC secret for 5-minute asset download URLs.
 - `PRIVATE_STORAGE_DIR`: private local upload directory.
 - `REDIS_URL`: optional Redis broker URL for Celery.

@@ -15,6 +15,7 @@ from app.core.config import get_settings
 from app.core.security import bearer_scheme, workspace_for_token
 from app.db.models import Asset, ProjectReference
 from app.schemas.reviews import AssetCategory, AssetRead, SignedAssetUrl, VideoValidationRead
+from app.services.approvals import invalidate_project_approval
 from app.services.media.ffmpeg import probe_video
 from app.services.projects import get_project
 from app.services.uploads import delete_storage_file, store_upload
@@ -87,6 +88,8 @@ async def upload_asset(
     )
     session.add(asset)
     session.flush()
+    if category == AssetCategory.MAIN_VIDEO and version > 1:
+        invalidate_project_approval(session, workspace.workspace_id, project.id)
     if category != AssetCategory.MAIN_VIDEO:
         session.add(
             ProjectReference(
