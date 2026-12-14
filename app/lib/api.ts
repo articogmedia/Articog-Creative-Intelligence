@@ -24,6 +24,12 @@ export type ProjectListItem = {
   latest_job_has_must_fix: boolean;
   latest_job_must_fix_count: number | null;
   latest_job_ready_for_review: boolean;
+  latest_job_check_statuses: Record<string, "complete" | "incomplete">;
+  latest_job_creative_coverage: number | null;
+  latest_job_creative_score_available: boolean;
+  latest_job_creative_has_stop_hold: boolean;
+  latest_job_not_verified_checks: string[];
+  latest_job_label_rights_complete: boolean;
   reference_count: number;
 };
 
@@ -173,7 +179,7 @@ function toApiAssetCategory(category: AssetCategory): string {
 
 async function requestJson<T>(
   path: string,
-  method: "GET" | "POST" | "PATCH",
+  method: "GET" | "POST" | "PATCH" | "PUT",
   body?: unknown,
   idempotencyKey?: string,
 ): Promise<T> {
@@ -484,6 +490,15 @@ export type VersionHistoryResponse = {
   versions: VersionSummaryResponse[];
 };
 
+export type VersionFindingMatchResponse = {
+  before_version: number;
+  after_version: number;
+  before_finding_id: string;
+  after_finding_id: string;
+  reviewer_id: string;
+  created_at: string;
+};
+
 export function getProjectVersionHistory(projectId: string): Promise<VersionHistoryResponse> {
   return requestJson(`/projects/${projectId}/versions`, "GET");
 }
@@ -496,8 +511,24 @@ export function compareReviewVersions(
   project_id: string;
   before: VersionSummaryResponse;
   after: VersionSummaryResponse;
+  confirmed_matches: VersionFindingMatchResponse[];
 }> {
   return requestJson(`/projects/${projectId}/versions/compare?before=${before}&after=${after}`, "GET");
+}
+
+export function confirmVersionFindingMatch(
+  projectId: string,
+  beforeVersion: number,
+  afterVersion: number,
+  beforeFindingId: string,
+  afterFindingId: string,
+): Promise<VersionFindingMatchResponse> {
+  return requestJson(`/projects/${projectId}/versions/matches`, "PUT", {
+    before_version: beforeVersion,
+    after_version: afterVersion,
+    before_finding_id: beforeFindingId,
+    after_finding_id: afterFindingId,
+  });
 }
 
 export function uploadRevisedVersion(

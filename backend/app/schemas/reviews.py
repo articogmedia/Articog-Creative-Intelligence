@@ -167,6 +167,12 @@ class ProjectListItem(ApiSchema):
     latest_job_has_must_fix: bool
     latest_job_must_fix_count: int | None = Field(ge=0)
     latest_job_ready_for_review: bool
+    latest_job_check_statuses: dict[str, TechnicalCheckStatus] = Field(default_factory=dict)
+    latest_job_creative_coverage: float | None = Field(default=None, ge=0, le=100)
+    latest_job_creative_score_available: bool = False
+    latest_job_creative_has_stop_hold: bool = False
+    latest_job_not_verified_checks: list[str] = Field(default_factory=list)
+    latest_job_label_rights_complete: bool = False
     reference_count: int = Field(ge=0)
 
 
@@ -346,6 +352,23 @@ class VersionComparison(ApiSchema):
     project_id: UUID
     before: VersionSummary
     after: VersionSummary
+    confirmed_matches: list["VersionFindingMatchRead"] = Field(default_factory=list)
+
+
+class VersionFindingMatchRead(ApiSchema):
+    before_version: int
+    after_version: int
+    before_finding_id: UUID
+    after_finding_id: UUID
+    reviewer_id: str
+    created_at: datetime
+
+
+class VersionFindingMatchUpdate(ApiSchema):
+    before_version: int = Field(ge=1)
+    after_version: int = Field(ge=1)
+    before_finding_id: UUID
+    after_finding_id: UUID
 
 
 class VersionHistoryRead(ApiSchema):

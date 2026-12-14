@@ -1,14 +1,16 @@
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException
-from sqlalchemy import select
+from sqlalchemy import delete, or_, select
 
 from app.api.deps import SessionDep, WorkspaceDep
-from app.db.models import Asset, ReviewJob
+from app.db.models import Asset, Finding, ReviewJob, VersionFindingMatch
 from app.schemas.reviews import (
     AssetCategory,
     ReviewJobRead,
     VersionComparison,
+    VersionFindingMatchRead,
+    VersionFindingMatchUpdate,
     VersionHistoryRead,
     VersionSummary,
 )
@@ -67,7 +69,7 @@ def compare_versions(
     session: SessionDep,
 ) -> VersionComparison:
     project = get_project(session, workspace.workspace_id, project_id)
-    if before < 1 or after < 1 or before == after:
+    if before < 1 or after < 1 or before >= after:
         raise HTTPException(status_code=422, detail={"code": "INVALID_VERSION_PAIR"})
 
     summaries: list[VersionSummary] = []
@@ -100,4 +102,111 @@ def compare_versions(
                 findings=findings,
             )
         )
-    return VersionComparison(project_id=project.id, before=summaries[0], after=summaries[1])
+    matches = session.scalars(
+        select(VersionFindingMatch).where(
+            VersionFindingMatch.workspace_id == workspace.workspace_id,
+            VersionFindingMatch.project_id == project.id,
+            VersionFindingMatch.before_version == before,
+            VersionFindingMatch.after_version == after,
+        )
+    ).all()
+    return VersionComparison(
+        project_id=project.id,
+        before=summaries[0],
+        after=summaries[1],
+        confirmed_matches=[
+            VersionFindingMatchRead.model_validate(match)
+            for match in matches
+        ],
+    )
+
+
+@router.put(
+    "/{project_id}/versions/matches",
+    response_model=VersionFindingMatchRead,
+)
+def confirm_version_finding_match(
+    project_id: UUID,
+    payload: VersionFindingMatchUpdate,
+    workspace: WorkspaceDep,
+    session: SessionDep,
+) -> VersionFindingMatch:
+    project = get_project(session, workspace.workspace_id, project_id)
+    if payload.before_version >= payload.after_version:
+        raise HTTPException(status_code=422, detail={"code": "INVALID_VERSION_PAIR"})
+
+    version_jobs: list[ReviewJob | None] = []
+    for version in (payload.before_version, payload.after_version):
+        asset = session.scalar(
+            select(Asset).where(
+                Asset.workspace_id == workspace.workspace_id,
+                Asset.project_id == project.id,
+                Asset.category == AssetCategory.MAIN_VIDEO.value,
+                Asset.version == version,
+            )
+        )
+        if asset is None:
+            raise HTTPException(status_code=404, detail={"code": "VERSION_NOT_FOUND"})
+        version_jobs.append(
+            session.scalar(
+                select(ReviewJob)
+                .where(
+                    ReviewJob.workspace_id == workspace.workspace_id,
+                    ReviewJob.project_id == project.id,
+                    ReviewJob.main_asset_id == asset.id,
+                )
+                .order_by(ReviewJob.created_at.desc(), ReviewJob.id.desc())
+            )
+        )
+
+    before_job, after_job = version_jobs
+    before_finding = (
+        session.scalar(
+            select(Finding).where(
+                Finding.id == str(payload.before_finding_id),
+                Finding.workspace_id == workspace.workspace_id,
+                Finding.job_id == before_job.id,
+            )
+        )
+        if before_job is not None
+        else None
+    )
+    after_finding = (
+        session.scalar(
+            select(Finding).where(
+                Finding.id == str(payload.after_finding_id),
+                Finding.workspace_id == workspace.workspace_id,
+                Finding.job_id == after_job.id,
+            )
+        )
+        if after_job is not None
+        else None
+    )
+    if before_finding is None or after_finding is None:
+        raise HTTPException(status_code=404, detail={"code": "VERSION_FINDING_NOT_FOUND"})
+
+    session.execute(
+        delete(VersionFindingMatch).where(
+            VersionFindingMatch.workspace_id == workspace.workspace_id,
+            VersionFindingMatch.project_id == project.id,
+            VersionFindingMatch.before_version == payload.before_version,
+            VersionFindingMatch.after_version == payload.after_version,
+            or_(
+                VersionFindingMatch.before_finding_id == before_finding.id,
+                VersionFindingMatch.after_finding_id == after_finding.id,
+            ),
+        )
+    )
+    match = VersionFindingMatch(
+        workspace_id=workspace.workspace_id,
+        project_id=project.id,
+        before_version=payload.before_version,
+        after_version=payload.after_version,
+        before_finding_id=before_finding.id,
+        after_finding_id=after_finding.id,
+        reviewer_id=workspace.workspace_id,
+    )
+    session.add(match)
+    session.commit()
+    session.refresh(match)
+    return match

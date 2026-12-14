@@ -37,15 +37,12 @@ import {
   type ReviewFormData,
   type VideoType,
 } from "./reviews/types";
+import {
+  deriveReviewStatus,
+  formatNotVerifiedChecks,
+  type ReviewStatus,
+} from "./reviews/status";
 
-type ReviewStatus =
-  | "Fix First"
-  | "Technical checks only"
-  | "In Progress"
-  | "Checks failed"
-  | "Cancelled"
-  | "Not started"
-  | "Loading";
 type Page = "Dashboard" | "New Review" | "Projects" | "Review Details";
 
 type Review = {
@@ -57,6 +54,12 @@ type Review = {
   status: ReviewStatus;
   mustFixCount: number | null;
   readyForReview: boolean;
+  notVerifiedChecks: string[];
+  checkStatuses: Record<string, string>;
+  creativeCoverage: number | null;
+  creativeScoreAvailable: boolean;
+  creativeStopHold: boolean;
+  labelRightsComplete: boolean;
   references: number;
 };
 
@@ -99,7 +102,9 @@ const pipeline = [
 function StatusBadge({ status }: { status: ReviewStatus }) {
   const statusClass = {
     "Fix First": "fix",
-    "Technical checks only": "technical",
+    "Stop / hold": "failed",
+    "Review incomplete": "technical",
+    "Human review required": "technical",
     "In Progress": "in-progress",
     "Checks failed": "failed",
     Cancelled: "cancelled",
@@ -111,13 +116,16 @@ function StatusBadge({ status }: { status: ReviewStatus }) {
 }
 
 function mapProjectStatus(project: ProjectListItem): ReviewStatus {
-  if (project.latest_job_status === "queued" || project.latest_job_status === "running") return "In Progress";
-  if (project.latest_job_status === "failed") return "Checks failed";
-  if (project.latest_job_status === "cancelled") return "Cancelled";
-  if (project.latest_job_status === "completed") {
-    return project.latest_job_has_must_fix ? "Fix First" : "Technical checks only";
-  }
-  return "Not started";
+  return deriveReviewStatus({
+    jobStatus: project.latest_job_status,
+    mustFixCount: project.latest_job_must_fix_count,
+    checkStatuses: project.latest_job_check_statuses,
+    creativeCoverage: project.latest_job_creative_coverage,
+    creativeScoreAvailable: project.latest_job_creative_score_available,
+    creativeStopHold: project.latest_job_creative_has_stop_hold,
+    notVerifiedChecks: project.latest_job_not_verified_checks,
+    labelRightsComplete: project.latest_job_label_rights_complete,
+  });
 }
 
 function EmptyState({ title, description }: { title: string; description: string }) {
@@ -212,6 +220,11 @@ function ReviewTable({
               <td>{review.type}</td>
               <td>
                 <StatusBadge status={review.status} />
+                {review.notVerifiedChecks.length > 0 && (
+                  <span className="not-verified-status" role="note">
+                    {formatNotVerifiedChecks(review.notVerifiedChecks)}
+                  </span>
+                )}
               </td>
               <td>{review.mustFixCount ?? "—"}</td>
               <td>
@@ -243,6 +256,7 @@ export default function Home() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [detailJob, setDetailJob] = useState<ReviewJobResponse | null>(null);
   const [detailFindings, setDetailFindings] = useState<FindingResponse[]>([]);
+  const [detailRightsComplete, setDetailRightsComplete] = useState(false);
   const [findingsLoaded, setFindingsLoaded] = useState(false);
   const [detailError, setDetailError] = useState("");
   const [detailRetry, setDetailRetry] = useState(0);
@@ -283,6 +297,12 @@ export default function Home() {
             status: mapProjectStatus(project),
             mustFixCount: project.latest_job_must_fix_count,
             readyForReview: project.latest_job_ready_for_review,
+            notVerifiedChecks: project.latest_job_not_verified_checks,
+            checkStatuses: project.latest_job_check_statuses,
+            creativeCoverage: project.latest_job_creative_coverage,
+            creativeScoreAvailable: project.latest_job_creative_score_available,
+            creativeStopHold: project.latest_job_creative_has_stop_hold,
+            labelRightsComplete: project.latest_job_label_rights_complete,
             references: project.reference_count,
           })),
         );
@@ -314,6 +334,7 @@ export default function Home() {
     if (page !== "Review Details" || !selectedJobId) {
       setDetailJob(null);
       setDetailFindings([]);
+      setDetailRightsComplete(false);
       setFindingsLoaded(false);
       setDetailError("");
       setSelectedFindingId(null);
@@ -325,6 +346,7 @@ export default function Home() {
     let timer: ReturnType<typeof setTimeout> | undefined;
     setDetailJob(null);
     setDetailFindings([]);
+    setDetailRightsComplete(false);
     setFindingsLoaded(false);
     setDetailError("");
     setSelectedFindingId(null);
@@ -389,21 +411,58 @@ export default function Home() {
     };
   }, [page, detailJob?.main_asset_id]);
 
-  const detailStatus: ReviewStatus =
-    detailJob?.status === "completed"
-      ? findingsLoaded
-        ? detailFindings.some(
-            (finding) =>
-              finding.severity === "must_fix" &&
-              finding.review_status !== "rejected" &&
-              finding.review_status !== "intentional",
-          )
-          ? "Fix First"
-          : "Technical checks only"
-        : "Loading"
-      : detailJob?.status === "queued" || detailJob?.status === "running"
-        ? "In Progress"
-        : selectedReview?.status ?? "Not started";
+  const detailCheckStatuses = Object.fromEntries(
+    (detailJob?.check_results_json ?? []).map((check) => [check.check_id, check.status]),
+  );
+  const detailCreativeCheck = detailJob?.check_results_json.find(
+    (check) => check.check_id === "creative_effectiveness",
+  );
+  const creativeMeasuredValues = detailCreativeCheck?.measured_values;
+  const creativeCoverageValue =
+    typeof creativeMeasuredValues === "object" && creativeMeasuredValues !== null &&
+    "coverage" in creativeMeasuredValues
+      ? creativeMeasuredValues.coverage
+      : null;
+  const detailCreativeCoverage =
+    typeof creativeCoverageValue === "object" && creativeCoverageValue !== null &&
+    "percent" in creativeCoverageValue && typeof creativeCoverageValue.percent === "number"
+      ? creativeCoverageValue.percent
+      : null;
+  const detailCreativeScoreAvailable =
+    typeof creativeMeasuredValues === "object" &&
+    creativeMeasuredValues !== null &&
+    "score" in creativeMeasuredValues &&
+    typeof creativeMeasuredValues.score === "number";
+  const detailCreativeStopHold =
+    typeof creativeMeasuredValues === "object" && creativeMeasuredValues !== null &&
+    "stop_hold_flags" in creativeMeasuredValues &&
+    Array.isArray(creativeMeasuredValues.stop_hold_flags) &&
+    creativeMeasuredValues.stop_hold_flags.length > 0;
+  const detailNotVerifiedChecks = (detailJob?.check_results_json ?? [])
+    .filter((check) =>
+      check.check_id.startsWith("visual_") &&
+      typeof check.measured_values.verification_status === "string" &&
+      check.measured_values.verification_status === "not_verified",
+    )
+    .map((check) => check.check_id);
+  const detailMustFixCount = detailFindings.filter(
+    (finding) =>
+      finding.severity === "must_fix" &&
+      finding.review_status !== "rejected" &&
+      finding.review_status !== "intentional",
+  ).length;
+  const detailStatus: ReviewStatus = !detailJob && selectedReview?.latestJobId
+    ? "Loading"
+    : deriveReviewStatus({
+        jobStatus: detailJob?.status ?? null,
+        mustFixCount: findingsLoaded ? detailMustFixCount : selectedReview?.mustFixCount ?? null,
+        checkStatuses: detailCheckStatuses,
+        creativeCoverage: detailCreativeCoverage,
+        creativeScoreAvailable: detailCreativeScoreAvailable,
+        creativeStopHold: detailCreativeStopHold,
+        notVerifiedChecks: detailNotVerifiedChecks,
+        labelRightsComplete: detailRightsComplete,
+      });
 
   const pageTitle: Record<Page, string> = {
     Dashboard: "Your creative quality, at a glance",
@@ -548,14 +607,18 @@ export default function Home() {
           ? {
               ...review,
               latestJobId: job.id,
-              status:
-                job.status === "queued" || job.status === "running"
-                  ? "In Progress"
-                  : job.status === "failed"
-                    ? "Checks failed"
-                    : job.status === "cancelled"
-                      ? "Cancelled"
-                      : "Technical checks only",
+              status: deriveReviewStatus({
+                jobStatus: job.status,
+                mustFixCount: review.mustFixCount,
+                checkStatuses: Object.fromEntries(
+                  job.check_results_json.map((check) => [check.check_id, check.status]),
+                ),
+                creativeCoverage: review.creativeCoverage,
+                creativeScoreAvailable: review.creativeScoreAvailable,
+                creativeStopHold: review.creativeStopHold,
+                notVerifiedChecks: review.notVerifiedChecks,
+                labelRightsComplete: review.labelRightsComplete,
+              }),
               mustFixCount: job.status === "completed" ? review.mustFixCount : 0,
               readyForReview: false,
             }
@@ -808,7 +871,14 @@ export default function Home() {
                     <h2 className="section-title detail-title">{selectedReview.name}</h2>
                     <p className="small muted">{selectedReview.type}</p>
                   </div>
-                  <StatusBadge status={detailStatus} />
+                  <div className="detail-status-stack">
+                    <StatusBadge status={detailStatus} />
+                    {detailNotVerifiedChecks.length > 0 && (
+                      <span className="not-verified-status" role="note">
+                        {formatNotVerifiedChecks(detailNotVerifiedChecks)}
+                      </span>
+                    )}
+                  </div>
                 </div>
                 {detailError && <p className="error-message" role="alert">{detailError}</p>}
 
@@ -901,6 +971,7 @@ export default function Home() {
                   onFindingDecisionSaved={onFindingDecisionSaved}
                   onReviewJobStarted={onReviewJobStarted}
                   onCreativeAssessmentUpdated={(updatedJob) => setDetailJob(updatedJob)}
+                  onRightsChecklistState={setDetailRightsComplete}
                   onRetryFindings={() => setDetailRetry((attempt) => attempt + 1)}
                 />
               </>

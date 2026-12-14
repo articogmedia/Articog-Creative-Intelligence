@@ -717,6 +717,7 @@ textarea:focus-visible,
 
 .status.fix,
 .status.technical,
+.status.checked,
 .status.in-progress,
 .status.failed,
 .status.cancelled,
@@ -725,6 +726,66 @@ textarea:focus-visible,
   border-color: #666;
   background: transparent;
   color: #eee;
+}
+
+.detail-status-stack {
+  display: grid;
+  justify-items: end;
+  gap: 6px;
+}
+
+.not-verified-status {
+  display: block;
+  max-width: 260px;
+  color: #f0c27b;
+  font-size: 10px;
+  line-height: 1.4;
+}
+
+.version-upload-retry-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 8px 0;
+}
+
+.version-finding-item {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.version-finding-title {
+  min-width: 0;
+}
+
+.version-match-status {
+  grid-column: 2 / -1;
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.version-match-controls {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: minmax(0, 1fr) minmax(180px, 1.2fr) auto;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 0 2px 24px;
+}
+
+.version-match-controls label {
+  color: var(--muted);
+  font-size: 10px;
+}
+
+@media (max-width: 680px) {
+  .version-match-controls {
+    grid-template-columns: minmax(0, 1fr);
+    padding-left: 0;
+  }
 }
 
 .empty-state {

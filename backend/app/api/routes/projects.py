@@ -3,10 +3,12 @@ from uuid import UUID
 from fastapi import APIRouter, Header, HTTPException, Query, Response, status
 from sqlalchemy import and_, case, func, select
 from sqlalchemy.exc import IntegrityError
+from pydantic import ValidationError
 
 from app.api.deps import SessionDep, WorkspaceDep
-from app.db.models import Asset, Finding, Project, ReviewerDecision, ReviewJob
+from app.db.models import Asset, ConsentRecord, Finding, Project, ReviewerDecision, ReviewJob
 from app.schemas.reviews import (
+    LabelRightsChecklistData,
     ProjectContextUpdate,
     ProjectCreateRequest,
     ProjectListItem,
@@ -24,6 +26,7 @@ REQUIRED_TECHNICAL_CHECKS = {
     "loudness",
 }
 NON_ACTIONABLE_DECISIONS = ("rejected", "intentional", "dismissed")
+LABEL_RIGHTS_CONSENT_TYPE = "label_rights_checklist"
 
 
 def _all_required_checks_complete(check_results: list[dict] | None) -> bool:
@@ -63,7 +66,73 @@ def _all_required_checks_complete(check_results: list[dict] | None) -> bool:
         and isinstance(score, (int, float))
         and not isinstance(score, bool)
         and not measured_values.get("stop_hold_flags")
+        and not _not_verified_checks(check_results)
     )
+
+
+def _not_verified_checks(check_results: list[dict] | None) -> list[str]:
+    return [
+        str(result.get("check_id"))
+        for result in check_results or []
+        if isinstance(result, dict)
+        and str(result.get("check_id", "")).startswith("visual_")
+        and isinstance(result.get("measured_values"), dict)
+        and result["measured_values"].get("verification_status") == "not_verified"
+    ]
+
+
+def _creative_assessment_values(
+    check_results: list[dict] | None,
+) -> tuple[float | None, bool, bool]:
+    check = next(
+        (
+            result
+            for result in check_results or []
+            if isinstance(result, dict)
+            and result.get("check_id") == "creative_effectiveness"
+        ),
+        None,
+    )
+    measured_values = check.get("measured_values") if check else None
+    if not isinstance(measured_values, dict):
+        return None, False, False
+    coverage = measured_values.get("coverage")
+    coverage_percent = (
+        coverage.get("percent")
+        if isinstance(coverage, dict) and isinstance(coverage.get("percent"), (int, float))
+        else None
+    )
+    score = measured_values.get("score")
+    score_available = isinstance(score, (int, float)) and not isinstance(score, bool)
+    return coverage_percent, bool(measured_values.get("stop_hold_flags")), score_available
+
+
+def _label_rights_complete(record: ConsentRecord | None) -> bool:
+    if record is None or not isinstance(record.details_json, dict):
+        return False
+    try:
+        checklist = LabelRightsChecklistData.model_validate(record.details_json)
+    except ValidationError:
+        return False
+    values = checklist.model_dump(mode="json")
+    return (
+        values["ai_generated_content"] != "not_checked"
+        and all(
+            value != "not_checked"
+            for value in values.values()
+            if isinstance(value, str)
+        )
+    )
+
+
+def _latest_check_statuses(check_results: list[dict] | None) -> dict[str, str]:
+    return {
+        str(result["check_id"]): str(result["status"])
+        for result in check_results or []
+        if isinstance(result, dict)
+        and isinstance(result.get("check_id"), str)
+        and result.get("status") in {"complete", "incomplete"}
+    }
 
 
 @router.get("", response_model=list[ProjectListItem])
@@ -95,7 +164,21 @@ def list_projects(
                 Asset.category != "main_video",
             )
         )
+        rights_record = session.scalar(
+            select(ConsentRecord).where(
+                ConsentRecord.workspace_id == workspace.workspace_id,
+                ConsentRecord.project_id == project.id,
+                ConsentRecord.consent_type == LABEL_RIGHTS_CONSENT_TYPE,
+            )
+        )
+        label_rights_complete = _label_rights_complete(rights_record)
         must_fix_count = None
+        check_results = latest_job.check_results_json if latest_job is not None else []
+        not_verified_checks = _not_verified_checks(check_results)
+        coverage, creative_has_stop_hold, creative_score_available = _creative_assessment_values(
+            check_results
+        )
+        check_statuses = _latest_check_statuses(check_results)
         if latest_job is not None:
             finding_has_excluded_decision = (
                 select(ReviewerDecision.id)
@@ -128,8 +211,15 @@ def list_projects(
                     latest_job is not None
                     and latest_job.status == "completed"
                     and must_fix_count == 0
-                    and _all_required_checks_complete(latest_job.check_results_json)
+                    and _all_required_checks_complete(check_results)
+                    and label_rights_complete
                 ),
+                latest_job_check_statuses=check_statuses,
+                latest_job_creative_coverage=coverage,
+                latest_job_creative_score_available=creative_score_available,
+                latest_job_creative_has_stop_hold=creative_has_stop_hold,
+                latest_job_not_verified_checks=not_verified_checks,
+                latest_job_label_rights_complete=label_rights_complete,
                 reference_count=reference_count or 0,
             )
         )
@@ -233,17 +323,29 @@ def get_project_summary(workspace: WorkspaceDep, session: SessionDep) -> Project
     ).one()
     latest_job_rows = session.execute(
         select(
+            latest_jobs.c.project_id,
             latest_jobs.c.status,
             latest_jobs.c.check_results_json,
             latest_job_has_must_fix,
         )
     ).all()
+    rights_records = session.scalars(
+        select(ConsentRecord).where(
+            ConsentRecord.workspace_id == workspace.workspace_id,
+            ConsentRecord.consent_type == LABEL_RIGHTS_CONSENT_TYPE,
+        )
+    ).all()
+    rights_complete_by_project = {
+        record.project_id: _label_rights_complete(record)
+        for record in rights_records
+    }
     ready_for_review = sum(
         1
-        for job_status, check_results, has_must_fix in latest_job_rows
+        for project_id, job_status, check_results, has_must_fix in latest_job_rows
         if job_status == "completed"
         and not has_must_fix
         and _all_required_checks_complete(check_results)
+        and rights_complete_by_project.get(project_id, False)
     )
     return ProjectSummaryRead(
         total_reviews=row.total_reviews,

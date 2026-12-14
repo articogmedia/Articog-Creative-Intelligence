@@ -316,6 +316,34 @@ class ReviewApiTests(unittest.TestCase):
                     check_results_json=check_results,
                 )
                 session.add(job)
+                if project["id"] == ready_project["id"]:
+                    session.add(
+                        ConsentRecord(
+                            workspace_id="workspace-a",
+                            project_id=project["id"],
+                            consent_type="label_rights_checklist",
+                            granted=True,
+                            details_json={
+                                "ai_generated_content": "none",
+                                "ai_generated_components": [],
+                                "india_asci_label": "not_applicable",
+                                "india_it_rules_declaration": "not_applicable",
+                                "new_york_ai_people_disclosure": "not_applicable",
+                                "california_ai_performer_disclosure": "not_applicable",
+                                "us_ftc_ai_testimonial": "not_applicable",
+                                "music_license": "not_applicable",
+                                "footage_license": "not_applicable",
+                                "trademark_permission": "not_applicable",
+                                "voice_consent": "not_applicable",
+                                "likeness_consent": "not_applicable",
+                                "stock_license": "not_applicable",
+                                "model_generated_asset_rights": "not_applicable",
+                                "approved_claim_evidence": "not_applicable",
+                                "platform_territory_limits": "not_applicable",
+                                "client_sign_off": "not_applicable",
+                            },
+                        )
+                    )
             session.commit()
 
         summary_response = self.client.get("/api/v1/projects/summary", headers=self.auth)
@@ -362,6 +390,225 @@ class ReviewApiTests(unittest.TestCase):
         self.assertFalse(project_rows[missing_creative_project["id"]]["latest_job_ready_for_review"])
         self.assertFalse(project_rows[blocker_project["id"]]["latest_job_ready_for_review"])
         self.assertNotIn(other_workspace_project["id"], project_rows)
+
+    def test_ready_status_requires_verified_references_rights_and_no_unresolved_gates(self) -> None:
+        project = self.create_project("readiness-gates-project-0001")
+        complete_rights = {
+            "ai_generated_content": "none",
+            "ai_generated_components": [],
+            "india_asci_label": "not_applicable",
+            "india_it_rules_declaration": "not_applicable",
+            "new_york_ai_people_disclosure": "not_applicable",
+            "california_ai_performer_disclosure": "not_applicable",
+            "us_ftc_ai_testimonial": "not_applicable",
+            "music_license": "not_applicable",
+            "footage_license": "not_applicable",
+            "trademark_permission": "not_applicable",
+            "voice_consent": "not_applicable",
+            "likeness_consent": "not_applicable",
+            "stock_license": "not_applicable",
+            "model_generated_asset_rights": "not_applicable",
+            "approved_claim_evidence": "not_applicable",
+            "platform_territory_limits": "not_applicable",
+            "client_sign_off": "not_applicable",
+        }
+        check_results = [
+            {
+                "check_id": check_id,
+                "status": "complete",
+                "message": "Test check result.",
+                "measured_values": {},
+                "error_code": None,
+            }
+            for check_id in (
+                "metadata",
+                "black_frames",
+                "frozen_frames",
+                "silence",
+                "loudness",
+                "visual_review",
+            )
+        ]
+        check_results.extend(
+            [
+                {
+                    "check_id": "visual_characters",
+                    "status": "complete",
+                    "message": "Reference not available.",
+                    "measured_values": {"verification_status": "not_verified"},
+                    "error_code": None,
+                },
+                {
+                    "check_id": "creative_effectiveness",
+                    "status": "complete",
+                    "message": "Creative assessment complete.",
+                    "measured_values": {
+                        "score": 85,
+                        "coverage": {"percent": 100, "scored_weight": 100},
+                        "stop_hold_flags": [],
+                    },
+                    "error_code": None,
+                },
+            ]
+        )
+
+        with SessionLocal() as session:
+            asset = Asset(
+                workspace_id="workspace-a",
+                project_id=project["id"],
+                idempotency_key="readiness-gates-asset-0001",
+                category="main_video",
+                original_filename="review.mp4",
+                storage_key=str(Path(test_root.name) / "readiness-gates.mp4"),
+                media_type="video/mp4",
+                size_bytes=1,
+                version=1,
+                validated=True,
+            )
+            session.add(asset)
+            session.flush()
+            job = ReviewJob(
+                workspace_id="workspace-a",
+                project_id=project["id"],
+                main_asset_id=asset.id,
+                idempotency_key="readiness-gates-job-000001",
+                status="completed",
+                stage="completed",
+                progress=100,
+                check_results_json=check_results,
+            )
+            session.add(job)
+            session.add(
+                ConsentRecord(
+                    workspace_id="workspace-a",
+                    project_id=project["id"],
+                    consent_type="label_rights_checklist",
+                    granted=True,
+                    details_json=complete_rights,
+                )
+            )
+            session.commit()
+            job_id = job.id
+
+        def readiness() -> tuple[dict, dict]:
+            projects = self.client.get("/api/v1/projects", headers=self.auth)
+            summary = self.client.get("/api/v1/projects/summary", headers=self.auth)
+            self.assertEqual(projects.status_code, 200, projects.text)
+            self.assertEqual(summary.status_code, 200, summary.text)
+            return next(row for row in projects.json() if row["id"] == project["id"]), summary.json()
+
+        project_row, summary = readiness()
+        self.assertFalse(project_row["latest_job_ready_for_review"])
+        self.assertEqual(project_row["latest_job_not_verified_checks"], ["visual_characters"])
+        self.assertEqual(summary["ready_for_review"], 0)
+
+        with SessionLocal() as session:
+            job = session.get(ReviewJob, job_id)
+            self.assertIsNotNone(job)
+            job.check_results_json = [
+                {
+                    **result,
+                    "measured_values": {"verification_status": "verified"},
+                }
+                if result["check_id"] == "visual_characters"
+                else result
+                for result in job.check_results_json
+            ]
+            consent = session.scalar(
+                select(ConsentRecord).where(
+                    ConsentRecord.workspace_id == "workspace-a",
+                    ConsentRecord.project_id == project["id"],
+                    ConsentRecord.consent_type == "label_rights_checklist",
+                )
+            )
+            self.assertIsNotNone(consent)
+            session.delete(consent)
+            session.commit()
+        project_row, summary = readiness()
+        self.assertFalse(project_row["latest_job_label_rights_complete"])
+        self.assertFalse(project_row["latest_job_ready_for_review"])
+        self.assertEqual(summary["ready_for_review"], 0)
+
+        with SessionLocal() as session:
+            session.add(
+                ConsentRecord(
+                    workspace_id="workspace-a",
+                    project_id=project["id"],
+                    consent_type="label_rights_checklist",
+                    granted=True,
+                    details_json=complete_rights,
+                )
+            )
+            job = session.get(ReviewJob, job_id)
+            self.assertIsNotNone(job)
+            job.check_results_json = [
+                {
+                    **result,
+                    "measured_values": {
+                        **result["measured_values"],
+                        "stop_hold_flags": [{"flag_id": "hold"}],
+                    },
+                }
+                if result["check_id"] == "creative_effectiveness"
+                else result
+                for result in job.check_results_json
+            ]
+            session.commit()
+        project_row, summary = readiness()
+        self.assertTrue(project_row["latest_job_creative_has_stop_hold"])
+        self.assertFalse(project_row["latest_job_ready_for_review"])
+        self.assertEqual(summary["ready_for_review"], 0)
+
+        with SessionLocal() as session:
+            job = session.get(ReviewJob, job_id)
+            self.assertIsNotNone(job)
+            job.check_results_json = [
+                {
+                    **result,
+                    "measured_values": {
+                        **result["measured_values"],
+                        "stop_hold_flags": [],
+                    },
+                }
+                if result["check_id"] == "creative_effectiveness"
+                else result
+                for result in job.check_results_json
+            ]
+            finding = Finding(
+                workspace_id="workspace-a",
+                job_id=job_id,
+                dedupe_key="readiness-must-fix",
+                code="READINESS_MUST_FIX",
+                category="visual",
+                severity="must_fix",
+                title="Unresolved must-fix",
+                description="This must-fix remains unresolved.",
+                suggested_fix="Review the finding.",
+                confidence=1.0,
+            )
+            session.add(finding)
+            session.commit()
+            finding_id = finding.id
+        project_row, summary = readiness()
+        self.assertEqual(project_row["latest_job_must_fix_count"], 1)
+        self.assertFalse(project_row["latest_job_ready_for_review"])
+        self.assertEqual(summary["ready_for_review"], 0)
+
+        with SessionLocal() as session:
+            session.add(
+                ReviewerDecision(
+                    workspace_id="workspace-a",
+                    finding_id=finding_id,
+                    reviewer_id="reviewer-a",
+                    decision="rejected",
+                    comment="Checked against the approved brief.",
+                )
+            )
+            session.commit()
+        project_row, summary = readiness()
+        self.assertEqual(project_row["latest_job_must_fix_count"], 0)
+        self.assertTrue(project_row["latest_job_ready_for_review"])
+        self.assertEqual(summary["ready_for_review"], 1)
 
     def test_project_list_and_job_read_support_workspace_scoped_review_details(self) -> None:
         project = self.create_project()
@@ -700,6 +947,15 @@ class ReviewApiTests(unittest.TestCase):
         self.assertEqual(revised_asset["project_id"], project["id"])
         self.assertEqual(revised_asset["version"], 2)
 
+        retried_upload = self.client.post(
+            f"/api/v1/projects/{project['id']}/versions",
+            headers={**self.auth, "Idempotency-Key": "revised-next-asset-00001"},
+            files={"upload": ("revised.mp4", payload, "video/mp4")},
+        )
+        self.assertEqual(retried_upload.status_code, 201, retried_upload.text)
+        self.assertEqual(retried_upload.json()["id"], revised_asset["id"])
+        self.assertEqual(retried_upload.json()["version"], 2)
+
         with patch(
             "app.api.routes.assets.probe_video",
             return_value={
@@ -720,16 +976,33 @@ class ReviewApiTests(unittest.TestCase):
         self.assertEqual(validation.status_code, 200, validation.text)
         self.assertTrue(validation.json()["valid"])
 
-        with patch("app.api.routes.jobs.enqueue_review", return_value="revised-test-task"):
-            job = self.client.post(
+        with patch(
+            "app.api.routes.jobs.enqueue_review",
+            side_effect=RuntimeError("Queue unavailable."),
+        ):
+            failed_start = self.client.post(
                 f"/api/v1/projects/{project['id']}/jobs",
                 headers={**self.auth, "Idempotency-Key": "revised-version-job-0001"},
                 json={"main_asset_id": revised_asset["id"]},
             )
-        self.assertEqual(job.status_code, 202, job.text)
-        self.assertEqual(job.json()["project_id"], project["id"])
-        self.assertEqual(job.json()["main_asset_id"], revised_asset["id"])
-        self.assertEqual(job.json()["status"], "queued")
+        self.assertEqual(failed_start.status_code, 503, failed_start.text)
+        failed_job_id = failed_start.json()["detail"]["job_id"]
+        with patch("app.api.routes.jobs.enqueue_review", return_value="revised-test-task"):
+            retried_job = self.client.post(
+                f"/api/v1/jobs/{failed_job_id}/retry",
+                headers=self.auth,
+            )
+        self.assertEqual(retried_job.status_code, 202, retried_job.text)
+        self.assertEqual(retried_job.json()["project_id"], project["id"])
+        self.assertEqual(retried_job.json()["main_asset_id"], revised_asset["id"])
+        self.assertEqual(retried_job.json()["status"], "queued")
+        repeated_start = self.client.post(
+            f"/api/v1/projects/{project['id']}/jobs",
+            headers={**self.auth, "Idempotency-Key": "revised-version-job-0001"},
+            json={"main_asset_id": revised_asset["id"]},
+        )
+        self.assertEqual(repeated_start.status_code, 200, repeated_start.text)
+        self.assertEqual(repeated_start.json()["id"], retried_job.json()["id"])
 
         history = self.client.get(
             f"/api/v1/projects/{project['id']}/versions",
@@ -740,7 +1013,7 @@ class ReviewApiTests(unittest.TestCase):
             [version["asset"]["version"] for version in history.json()["versions"]],
             [1, 2],
         )
-        self.assertEqual(history.json()["versions"][1]["job"]["id"], job.json()["id"])
+        self.assertEqual(history.json()["versions"][1]["job"]["id"], retried_job.json()["id"])
 
     def test_request_validation_does_not_echo_submitted_values(self) -> None:
         response = self.client.post(
@@ -1066,6 +1339,44 @@ class ReviewApiTests(unittest.TestCase):
         self.assertEqual(first_keys, {persistent_key, fixed_key})
         self.assertEqual(set(second_findings), {persistent_key, new_key})
         self.assertEqual(second_findings[persistent_key]["review_status"], "intentional")
+
+        match = self.client.put(
+            f"/api/v1/projects/{project['id']}/versions/matches",
+            headers=self.auth,
+            json={
+                "before_version": 1,
+                "after_version": 2,
+                "before_finding_id": next(
+                    finding["id"]
+                    for finding in versions[0]["findings"]
+                    if finding["comparison_key"] == persistent_key
+                ),
+                "after_finding_id": second_findings[persistent_key]["id"],
+            },
+        )
+        self.assertEqual(match.status_code, 200, match.text)
+        comparison = self.client.get(
+            f"/api/v1/projects/{project['id']}/versions/compare?before=1&after=2",
+            headers=self.auth,
+        )
+        self.assertEqual(comparison.status_code, 200, comparison.text)
+        self.assertEqual(len(comparison.json()["confirmed_matches"]), 1)
+        invalid_match = self.client.put(
+            f"/api/v1/projects/{project['id']}/versions/matches",
+            headers=self.auth,
+            json={
+                "before_version": 1,
+                "after_version": 2,
+                "before_finding_id": second_findings[persistent_key]["id"],
+                "after_finding_id": second_findings[new_key]["id"],
+            },
+        )
+        self.assertEqual(invalid_match.status_code, 404, invalid_match.text)
+        reversed_comparison = self.client.get(
+            f"/api/v1/projects/{project['id']}/versions/compare?before=2&after=1",
+            headers=self.auth,
+        )
+        self.assertEqual(reversed_comparison.status_code, 422, reversed_comparison.text)
 
         hidden = self.client.get(
             f"/api/v1/projects/{project['id']}/versions",

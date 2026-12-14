@@ -1,12 +1,16 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import FindingThumbnail from "./FindingThumbnail";
 import {
   getProject,
   getLabelRightsChecklist,
   getProjectVersionHistory,
   getSignedAssetUrl,
+  compareReviewVersions,
+  confirmVersionFindingMatch,
+  ReviewApiError,
+  retryReviewJob,
   saveCreativeDirectorAssessment,
   startReviewJob,
   type CreativeDirectorCriterionMark,
@@ -17,6 +21,7 @@ import {
   type AIGeneratedComponent,
   type AIGeneratedContentStatus,
   type FindingResponse,
+  type VersionFindingMatchResponse,
   type LabelRightsChecklistData,
   type ProjectResponse,
   type ReviewJobResponse,
@@ -27,6 +32,11 @@ import {
   CREATIVE_DIRECTOR_RATING_OPTIONS,
   REVIEW_RUBRICS,
 } from "../reviews/rubrics";
+import {
+  deriveReviewStatus,
+  formatNotVerifiedChecks,
+  type ReviewStatus,
+} from "../reviews/status";
 
 type VideoType = "meta_ad" | "brand_film";
 type ReviewFindingStatus = FindingResponse["review_status"];
@@ -81,6 +91,15 @@ type CreativeDirectorDraft = {
   notApplicable: boolean;
   reason: string;
   suggestedFix: string;
+};
+type PendingVersionUpload = {
+  file: File;
+  filename: string;
+  assetId: string | null;
+  jobId: string | null;
+  assetIdempotencyKey: string;
+  jobIdempotencyKey: string;
+  validated: boolean;
 };
 
 const CREATIVE_DIRECTOR_CRITERION_IDS = ["emotion", "craft"] as const;
@@ -353,6 +372,7 @@ export default function ReviewReport({
   onFindingDecisionSaved,
   onReviewJobStarted,
   onCreativeAssessmentUpdated,
+  onRightsChecklistState,
   onRetryFindings,
 }: {
   projectId: string;
@@ -372,6 +392,7 @@ export default function ReviewReport({
   ) => void;
   onReviewJobStarted: (job: ReviewJobResponse) => void;
   onCreativeAssessmentUpdated: (job: ReviewJobResponse) => void;
+  onRightsChecklistState: (complete: boolean) => void;
   onRetryFindings: () => void;
 }) {
   const [project, setProject] = useState<ProjectResponse | null>(null);
@@ -395,16 +416,22 @@ export default function ReviewReport({
   const [decisionComments, setDecisionComments] = useState<Record<string, string>>({});
   const [decisionSaved, setDecisionSaved] = useState<Record<string, boolean>>({});
   const [versionUploadState, setVersionUploadState] = useState<
-    "idle" | "uploading" | "validating" | "starting" | "queued"
+    "idle" | "uploading" | "validating" | "starting" | "queued" | "retryable"
   >("idle");
   const [versionUploadProgress, setVersionUploadProgress] = useState(0);
   const [versionUploadFilename, setVersionUploadFilename] = useState("");
   const [versionUploadError, setVersionUploadError] = useState("");
+  const pendingVersionUploadRef = useRef<PendingVersionUpload | null>(null);
   const [severityFilters, setSeverityFilters] = useState<FindingResponse["severity"][]>(SEVERITIES);
   const [statusFilters, setStatusFilters] = useState<ReviewFindingStatus[]>(REVIEW_STATUSES);
   const [comparisonSelection, setComparisonSelection] = useState({ beforeId: "", afterId: "" });
   const [versionVideoUrls, setVersionVideoUrls] = useState<Record<string, string>>({});
   const [versionVideoErrors, setVersionVideoErrors] = useState<Record<string, string>>({});
+  const [confirmedVersionMatches, setConfirmedVersionMatches] = useState<VersionFindingMatchResponse[]>([]);
+  const [versionMatchDrafts, setVersionMatchDrafts] = useState<Record<string, string>>({});
+  const [versionMatchLoading, setVersionMatchLoading] = useState(false);
+  const [versionMatchSaving, setVersionMatchSaving] = useState<string | null>(null);
+  const [versionMatchError, setVersionMatchError] = useState("");
   const [creativeDirectorDrafts, setCreativeDirectorDrafts] = useState(EMPTY_CREATIVE_DIRECTOR_DRAFTS);
   const [creativeSaving, setCreativeSaving] = useState(false);
   const [creativeSaveError, setCreativeSaveError] = useState("");
@@ -418,6 +445,7 @@ export default function ReviewReport({
     setRights(EMPTY_CHECKLIST);
     setRightsLoadState("loading");
     setRightsError("");
+    onRightsChecklistState(false);
     setRightsDirty(false);
     setRightsSaveMessage("");
     getProject(projectId)
@@ -437,17 +465,19 @@ export default function ReviewReport({
         if (!active) return;
         setRights(response.checklist);
         setRightsLoadState("loaded");
+        onRightsChecklistState(response.complete);
       })
       .catch((error: unknown) => {
         if (!active) return;
         setRightsLoadState("error");
         setRightsError(displayError(error, "Could not load label and rights checks. Try again."));
+        onRightsChecklistState(false);
       });
 
     return () => {
       active = false;
     };
-  }, [loadAttempt, projectId]);
+  }, [loadAttempt, onRightsChecklistState, projectId]);
 
   useEffect(() => {
     let active = true;
@@ -556,7 +586,7 @@ export default function ReviewReport({
     must_fix: findings.filter(
       (finding) =>
         finding.severity === "must_fix" &&
-        !["rejected", "intentional"].includes(
+      !["rejected", "intentional"].includes(
           decisionStatuses[finding.id] ?? finding.review_status,
         ),
     ).length,
@@ -568,6 +598,12 @@ export default function ReviewReport({
   const creativeState = getAnalysisState(job, ["creative_effectiveness"]);
   const technicalChecksComplete = allRequiredChecksComplete(job);
   const visualCheck = job ? getCheck(job, "visual_review") : null;
+  const notVerifiedChecks = (job?.check_results_json ?? [])
+    .filter((check) =>
+      check.check_id.startsWith("visual_") &&
+      check.measured_values.verification_status === "not_verified",
+    )
+    .map((check) => check.check_id);
   const rightsComplete =
     rightsLoadState === "loaded" &&
     rights.ai_generated_content !== "not_checked" &&
@@ -579,40 +615,42 @@ export default function ReviewReport({
   const creativeReady =
     creativeCheck?.status === "complete" &&
     creativeAssessment?.coverage.percent === 100 &&
-    !hasCreativeStopHold;
-  const reviewGatesReady =
-    technicalChecksComplete &&
-    visualCheck?.status === "complete" &&
-    creativeReady &&
-    rightsComplete &&
-    !hasMustFix;
+    !hasCreativeStopHold &&
+    notVerifiedChecks.length === 0;
   const creativeScoreStatus = hasCreativeStopHold
     ? "Stop / hold"
     : hasMustFix
       ? "Fix first"
+      : notVerifiedChecks.length > 0
+        ? "Not verified"
       : creativeCheck?.status !== "complete" || !creativeAssessment
         ? "Incomplete coverage"
         : creativeAssessment.score === null
           ? "No score"
           : creativeAssessment.score >= 85
-            ? reviewGatesReady
+            ? technicalChecksComplete &&
+                visualCheck?.status === "complete" &&
+                creativeReady &&
+                rightsComplete
               ? "Ready candidate"
               : "85+ · other checks incomplete"
             : creativeAssessment.score >= 70
               ? "Targeted revision"
               : "Deeper review";
-  const reviewState = job?.status === "failed" || job?.status === "cancelled"
-    ? "Stop / hold"
-    : hasMustFix
-      ? "Fix first"
-      : hasCreativeStopHold
-        ? "Stop / hold"
-        : technicalChecksComplete &&
-            visualCheck?.status === "complete" &&
-            creativeReady &&
-            rightsComplete
-        ? "Human review required"
-        : "Review incomplete";
+  const reviewState: ReviewStatus = job?.status === "completed" && !findingsLoaded
+    ? "Loading"
+    : deriveReviewStatus({
+        jobStatus: job?.status ?? null,
+        mustFixCount: findingsLoaded ? counts.must_fix : null,
+        checkStatuses: Object.fromEntries(
+          (job?.check_results_json ?? []).map((check) => [check.check_id, check.status]),
+        ),
+        creativeCoverage: creativeAssessment?.coverage.percent ?? null,
+        creativeScoreAvailable: typeof creativeAssessment?.score === "number",
+        creativeStopHold: hasCreativeStopHold,
+        notVerifiedChecks,
+        labelRightsComplete: rightsComplete,
+      });
   const verdictExplanation = job?.status === "failed"
       ? "Checks failed. Resolve the error and run them again."
       : job?.status === "cancelled"
@@ -621,6 +659,8 @@ export default function ReviewReport({
           ? "Must-fix findings block a ready candidate, regardless of the creative score."
           : hasCreativeStopHold
             ? "A Meta Ad stop/hold condition was identified. Resolve it before human review."
+            : notVerifiedChecks.length > 0
+              ? "Required visual references are missing; these checks are not verified and block ready status."
             : !technicalChecksComplete
               ? "One or more technical checks are incomplete."
               : visualCheck?.status !== "complete"
@@ -656,6 +696,69 @@ export default function ReviewReport({
   const comparisonAfter = versions.find(
     (version) => version.asset.id === comparisonSelection.afterId,
   );
+  useEffect(() => {
+    let active = true;
+    if (!comparisonBefore || !comparisonAfter) {
+      setConfirmedVersionMatches([]);
+      setVersionMatchDrafts({});
+      setVersionMatchError("");
+      return () => {
+        active = false;
+      };
+    }
+    if (comparisonBefore.asset.version >= comparisonAfter.asset.version) {
+      setConfirmedVersionMatches([]);
+      setVersionMatchDrafts({});
+      setVersionMatchError("Choose an earlier version first, then a later version.");
+      return () => {
+        active = false;
+      };
+    }
+
+    setVersionMatchLoading(true);
+    setVersionMatchError("");
+    compareReviewVersions(
+      projectId,
+      comparisonBefore.asset.version,
+      comparisonAfter.asset.version,
+    )
+      .then((response) => {
+        if (!active) return;
+        const confirmed = response.confirmed_matches;
+        setConfirmedVersionMatches(confirmed);
+        const draftMatches: Record<string, string> = {};
+        const assignedAfter = new Set(confirmed.map((match) => match.after_finding_id));
+        for (const match of confirmed) {
+          draftMatches[match.before_finding_id] = match.after_finding_id;
+        }
+        for (const beforeFinding of comparisonBefore.findings) {
+          if (draftMatches[beforeFinding.id]) continue;
+          const suggestion = comparisonAfter.findings.find(
+            (afterFinding) =>
+              !assignedAfter.has(afterFinding.id) &&
+              afterFinding.comparison_key === beforeFinding.comparison_key,
+          );
+          if (suggestion) draftMatches[beforeFinding.id] = suggestion.id;
+        }
+        setVersionMatchDrafts(draftMatches);
+      })
+      .catch((error: unknown) => {
+        if (!active) return;
+        setVersionMatchError(displayError(error, "Could not load confirmed version matches."));
+      })
+      .finally(() => {
+        if (active) setVersionMatchLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [
+    comparisonAfter,
+    comparisonBefore,
+    projectId,
+    versionsRefresh,
+  ]);
   const currentVersion =
     versions.find((version) => version.asset.id === job?.main_asset_id) ?? null;
 
@@ -695,7 +798,6 @@ export default function ReviewReport({
       setCreativeSaveError("Add a reason for each criterion marked not applicable.");
       return;
     }
-
     const marks: CreativeDirectorCriterionMark[] = CREATIVE_DIRECTOR_CRITERION_IDS.map(
       (criterionId) => {
         const draft = creativeDirectorDrafts[criterionId];
@@ -729,6 +831,35 @@ export default function ReviewReport({
     }
   }
 
+  async function saveVersionFindingMatch(beforeFindingId: string) {
+    if (!comparisonBefore || !comparisonAfter) return;
+    const afterFindingId = versionMatchDrafts[beforeFindingId];
+    if (!afterFindingId) return;
+    setVersionMatchSaving(beforeFindingId);
+    setVersionMatchError("");
+    try {
+      const saved = await confirmVersionFindingMatch(
+        projectId,
+        comparisonBefore.asset.version,
+        comparisonAfter.asset.version,
+        beforeFindingId,
+        afterFindingId,
+      );
+      setConfirmedVersionMatches((current) => [
+        ...current.filter(
+          (match) =>
+            match.before_finding_id !== saved.before_finding_id &&
+            match.after_finding_id !== saved.after_finding_id,
+        ),
+        saved,
+      ]);
+    } catch (error) {
+      setVersionMatchError(displayError(error, "Could not confirm this finding match. Try again."));
+    } finally {
+      setVersionMatchSaving(null);
+    }
+  }
+
   function setAIGeneratedStatus(status: AIGeneratedContentStatus) {
     setRights((current) => ({
       ...current,
@@ -756,6 +887,7 @@ export default function ReviewReport({
       setRights(response.checklist);
       setRightsDirty(false);
       setRightsSaveMessage("Label and rights checks saved.");
+      onRightsChecklistState(response.complete);
     } catch (error) {
       setRightsError(displayError(error, "Could not save label and rights checks. Try again."));
     } finally {
@@ -796,30 +928,70 @@ export default function ReviewReport({
       return;
     }
 
-    setVersionUploadFilename(file.name);
+    pendingVersionUploadRef.current = {
+      file,
+      filename: file.name,
+      assetId: null,
+      jobId: null,
+      assetIdempotencyKey: crypto.randomUUID(),
+      jobIdempotencyKey: crypto.randomUUID(),
+      validated: false,
+    };
+    await continueVersionUpload();
+  }
+
+  async function continueVersionUpload() {
+    const pending = pendingVersionUploadRef.current;
+    if (!pending) return;
+    setVersionUploadFilename(pending.filename);
     setVersionUploadProgress(0);
     setVersionUploadError("");
     setVersionUploadState("uploading");
     try {
-      const asset = await uploadRevisedVersion(
-        projectId,
-        file,
-        crypto.randomUUID(),
-        setVersionUploadProgress,
-      );
-      setVersionUploadState("validating");
-      await validateVideoAsset(asset.id);
+      if (!pending.assetId) {
+        const asset = await uploadRevisedVersion(
+          projectId,
+          pending.file,
+          pending.assetIdempotencyKey,
+          setVersionUploadProgress,
+        );
+        pending.assetId = asset.id;
+        setVersionsRefresh((current) => current + 1);
+      }
+      if (!pending.validated) {
+        setVersionUploadState("validating");
+        await validateVideoAsset(pending.assetId);
+        pending.validated = true;
+      }
       setVersionUploadState("starting");
-      const newJob = await startReviewJob(projectId, asset.id, crypto.randomUUID());
+      let newJob: ReviewJobResponse;
+      if (pending.jobId) {
+        newJob = await retryReviewJob(pending.jobId);
+      } else {
+        try {
+          newJob = await startReviewJob(
+            projectId,
+            pending.assetId,
+            pending.jobIdempotencyKey,
+          );
+        } catch (error) {
+          if (error instanceof ReviewApiError && error.resourceId) {
+            pending.jobId = error.resourceId;
+          }
+          throw error;
+        }
+      }
       if (newJob.status === "failed") {
+        pending.jobId = newJob.id;
         throw new Error("The new review job could not be started.");
       }
       onReviewJobStarted(newJob);
       setVersionUploadState("queued");
       setVersionsRefresh((current) => current + 1);
+      pendingVersionUploadRef.current = null;
     } catch (error) {
       setVersionUploadError(displayError(error, "Could not upload this video version. Try again."));
-      setVersionUploadState("idle");
+      setVersionUploadState("retryable");
     }
   }
 
@@ -937,6 +1109,11 @@ export default function ReviewReport({
           <span className="small muted">Review status</span>
           <h3>{reviewState}</h3>
           <p>{verdictExplanation}</p>
+          {notVerifiedChecks.length > 0 && (
+            <p className="not-verified-status" role="note">
+              {formatNotVerifiedChecks(notVerifiedChecks)}
+            </p>
+          )}
         </div>
         <dl className="finding-counts" aria-label="Finding counts">
           <div className="must-fix">
@@ -1633,7 +1810,12 @@ export default function ReviewReport({
               className="visually-hidden"
               type="file"
               accept=".mp4,.mov,.webm,.m4v,video/mp4,video/quicktime,video/webm"
-              disabled={versionUploadState === "uploading" || versionUploadState === "validating" || versionUploadState === "starting"}
+              disabled={
+                versionUploadState === "uploading" ||
+                versionUploadState === "validating" ||
+                versionUploadState === "starting" ||
+                versionUploadState === "retryable"
+              }
               onChange={(event) => {
                 const file = event.target.files?.[0];
                 event.target.value = "";
@@ -1651,11 +1833,31 @@ export default function ReviewReport({
                   ? `Validating ${versionUploadFilename}…`
                   : versionUploadState === "starting"
                     ? "Starting review…"
+                    : versionUploadState === "retryable"
+                      ? `The version ${versionUploadFilename} is saved. Retry continues validation or review setup for the same version.`
                     : `Review started for ${versionUploadFilename}. Progress is shown above.`}
             </p>
             {versionUploadState === "uploading" && (
               <progress className="submission-progress-bar" max={100} value={versionUploadProgress} />
             )}
+          </div>
+        )}
+        {versionUploadState === "retryable" && (
+          <div className="version-upload-retry-actions">
+            <button type="button" className="btn primary" onClick={() => void continueVersionUpload()}>
+              Retry same version
+            </button>
+            <button
+              type="button"
+              className="btn ghost"
+              onClick={() => {
+                pendingVersionUploadRef.current = null;
+                setVersionUploadState("idle");
+                setVersionUploadError("");
+              }}
+            >
+              Choose a different video (creates a separate version)
+            </button>
           </div>
         )}
         {versionUploadError && <p className="error-message" role="alert">{versionUploadError}</p>}
@@ -1705,7 +1907,14 @@ export default function ReviewReport({
                   }
                 >
                   {versions.map((version) => (
-                    <option key={version.asset.id} value={version.asset.id} disabled={version.asset.id === comparisonSelection.afterId}>
+                    <option
+                      key={version.asset.id}
+                      value={version.asset.id}
+                      disabled={
+                        version.asset.id === comparisonSelection.afterId ||
+                        (comparisonAfter !== undefined && version.asset.version >= comparisonAfter.asset.version)
+                      }
+                    >
                       v{version.asset.version}
                     </option>
                   ))}
@@ -1721,7 +1930,14 @@ export default function ReviewReport({
                   }
                 >
                   {versions.map((version) => (
-                    <option key={version.asset.id} value={version.asset.id} disabled={version.asset.id === comparisonSelection.beforeId}>
+                    <option
+                      key={version.asset.id}
+                      value={version.asset.id}
+                      disabled={
+                        version.asset.id === comparisonSelection.beforeId ||
+                        (comparisonBefore !== undefined && version.asset.version <= comparisonBefore.asset.version)
+                      }
+                    >
                       v{version.asset.version}
                     </option>
                   ))}
@@ -1731,8 +1947,10 @@ export default function ReviewReport({
             {comparisonBefore && comparisonAfter ? (
               <>
                 <p className="small muted">
-                  Findings are not classified as fixed, remaining or new because historical review-context snapshots are unavailable.
+                  Unmatched findings are provisional resolved/new candidates. Confirm suggested same-key matches to mark findings still open; AI wording can change between reviews.
                 </p>
+                {versionMatchLoading && <p className="small muted" role="status">Loading confirmed matches…</p>}
+                {versionMatchError && <p className="error-message" role="alert">{versionMatchError}</p>}
                 <div className="version-preview-grid">
                   {[comparisonBefore, comparisonAfter].map((version) => (
                     <article className="version-preview" key={version.asset.id}>
@@ -1765,15 +1983,91 @@ export default function ReviewReport({
                       )}
                       {version.findings.length > 0 ? (
                         <ul className="version-finding-list">
-                          {version.findings.map((finding) => (
-                            <li key={finding.id}>
-                              <span className={`finding-severity ${finding.severity}`}>
-                                {finding.severity.replaceAll("_", " ")}
-                              </span>
-                              <span>{finding.title}</span>
-                              <span className="small muted">{finding.review_status}</span>
-                            </li>
-                          ))}
+                          {version.findings.map((finding) => {
+                            const isBefore = version.asset.id === comparisonBefore.asset.id;
+                            const confirmedMatch = isBefore
+                              ? confirmedVersionMatches.find(
+                                  (match) => match.before_finding_id === finding.id,
+                                )
+                              : confirmedVersionMatches.find(
+                                  (match) => match.after_finding_id === finding.id,
+                                );
+                            const matchStatus = confirmedMatch
+                              ? "Still open · match confirmed"
+                              : isBefore
+                                ? "Potentially resolved · no match confirmed"
+                                : "Potentially new · no match confirmed";
+                            const draftAfterId = versionMatchDrafts[finding.id] ?? "";
+                            const selectedAfterIsConfirmed = confirmedVersionMatches.some(
+                              (match) =>
+                                match.before_finding_id === finding.id &&
+                                match.after_finding_id === draftAfterId,
+                            );
+                            return (
+                              <li key={finding.id} className="version-finding-item">
+                                <span className={`finding-severity ${finding.severity}`}>
+                                  {finding.severity.replaceAll("_", " ")}
+                                </span>
+                                <span className="version-finding-title">{finding.title}</span>
+                                <span className="small muted">{finding.review_status}</span>
+                                <span className="version-match-status">{matchStatus}</span>
+                                {isBefore && (
+                                  <div className="version-match-controls">
+                                    <label htmlFor={`match-${finding.id}`}>
+                                      Confirm as still open in v{comparisonAfter.asset.version}
+                                    </label>
+                                    <select
+                                      id={`match-${finding.id}`}
+                                      className="select"
+                                      value={draftAfterId}
+                                      disabled={versionMatchLoading || versionMatchSaving === finding.id}
+                                      onChange={(event) =>
+                                        setVersionMatchDrafts((current) => ({
+                                          ...current,
+                                          [finding.id]: event.target.value,
+                                        }))
+                                      }
+                                    >
+                                      <option value="">No match</option>
+                                      {comparisonAfter.findings.map((candidate) => {
+                                        const usedByAnother = confirmedVersionMatches.some(
+                                          (match) =>
+                                            match.after_finding_id === candidate.id &&
+                                            match.before_finding_id !== finding.id,
+                                        );
+                                        return (
+                                          <option
+                                            key={candidate.id}
+                                            value={candidate.id}
+                                            disabled={usedByAnother}
+                                          >
+                                            {candidate.title}
+                                          </option>
+                                        );
+                                      })}
+                                    </select>
+                                    <button
+                                      type="button"
+                                      className="btn ghost"
+                                      disabled={
+                                        !draftAfterId ||
+                                        selectedAfterIsConfirmed ||
+                                        versionMatchLoading ||
+                                        versionMatchSaving === finding.id
+                                      }
+                                      onClick={() => void saveVersionFindingMatch(finding.id)}
+                                    >
+                                      {versionMatchSaving === finding.id
+                                        ? "Saving match…"
+                                        : selectedAfterIsConfirmed
+                                          ? "Match confirmed"
+                                          : "Confirm match"}
+                                    </button>
+                                  </div>
+                                )}
+                              </li>
+                            );
+                          })}
                         </ul>
                       ) : (
                         <p className="small muted">

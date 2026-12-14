@@ -185,6 +185,39 @@ class ReviewerDecision(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
 
+class VersionFindingMatch(Base):
+    __tablename__ = "version_finding_matches"
+    __table_args__ = (
+        UniqueConstraint(
+            "workspace_id",
+            "project_id",
+            "before_version",
+            "after_version",
+            "before_finding_id",
+            name="uq_version_match_before",
+        ),
+        UniqueConstraint(
+            "workspace_id",
+            "project_id",
+            "before_version",
+            "after_version",
+            "after_finding_id",
+            name="uq_version_match_after",
+        ),
+        Index("ix_version_matches_workspace_project", "workspace_id", "project_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    workspace_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), nullable=False)
+    before_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    after_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    before_finding_id: Mapped[str] = mapped_column(ForeignKey("findings.id", ondelete="CASCADE"), nullable=False)
+    after_finding_id: Mapped[str] = mapped_column(ForeignKey("findings.id", ondelete="CASCADE"), nullable=False)
+    reviewer_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
 class ConsentRecord(Base):
     __tablename__ = "consent_records"
 
