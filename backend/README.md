@@ -62,6 +62,12 @@ The label/rights checklist response includes rule-based AI-label guidance derive
 
 Creative Effectiveness uses the criteria and descriptions from sections 4.1 and 4.6, rating each applicable AI-assessed criterion from 0 to 4 with timestamp evidence and a suggested fix. Meta Ad weights vary by objective for awareness, sales/conversions, retargeting and app installs; Lead generation and Traffic retain the default weights. The exact weights used are saved with the assessment and shown in the report. Brand Film emotion and craft are not AI-rated; Gemini supplies questions and moments for creative-director marks, which are saved on the job. The score uses only scored weights; coverage reports scored weight over applicable weight. Meta Ad stop/hold conditions are reported separately and block ready status, as do missing required checks and must-fix findings. Score bands are 85+ ready candidate, 70-84 targeted revision, and below 70 deeper review; these are not approvals. Human review is always required. The model does not make legal determinations or verify external claim truth.
 
+## Editing review rubrics
+
+Rubrics are editable JSON files in `app/rubrics/`, for example `meta_ad.v1.json` and `brand_film.v1.json`. To change criteria or weights without changing code, edit the corresponding JSON and restart the API/worker. Each file must have unique criterion and stop/hold IDs, required labels/questions, and default weights totaling 100; each objective-specific weight map must include every criterion and also total 100. Invalid configuration is rejected and reviews that cannot load their selected rubric remain incomplete.
+
+To publish a rubric change while keeping old reviews reproducible, copy the file to the next version name (for example `meta_ad.v2.json`), update its `version`, then edit the new file. Do not overwrite or remove versions used by existing jobs. New jobs select the highest available version for their video type; each job, finding, and creative-effectiveness result records its rubric version. Authenticated clients can read the versioned profiles from `GET /api/v1/rubrics`.
+
 Vertical Meta ads on Reels receive an additional essential-text safe-zone review. Pilot margins are top 14%, bottom 35% and each side 6%; configure per-placement percentages with `ARTICOG_SAFE_ZONE_CONFIG_JSON` as a JSON object such as `{"reels":{"top":14,"bottom":35,"side":6}}`. These percentages apply only to Reels placements.
 
 Audio is not evaluated by the frame-based visual pass, while the creative-effectiveness pass analyzes audio together with the complete video. The model does not provide legal advice or overall approval. A reviewer or admin may approve only a report whose current status is "Human review required"; the approval records the authenticated user, timestamp, job and asset version, and is invalidated when the video version or review findings change. Review decisions also retain the acting user's identity. Technical checks remain independently recorded, and the worker does not approve or edit videos.
@@ -91,6 +97,7 @@ All paths below are prefixed with `/api/v1`. Interactive OpenAPI documentation i
 | `GET` | `/assets/{asset_id}/download` | Download with a user session or unexpired signed URL |
 | `DELETE` | `/assets/{asset_id}` | Admin-only delete with `X-Confirm-Delete: yes` |
 | `POST` | `/projects/{project_id}/jobs` | Validate video and request an idempotent queued review |
+| `GET` | `/rubrics` | Read validated, versioned review rubric profiles |
 | `GET` | `/jobs/{job_id}` | Read job status, stage, progress, per-check completeness and cost fields |
 | `POST` | `/jobs/{job_id}/cancel` | Request cancellation |
 | `POST` | `/jobs/{job_id}/retry` | Retry a failed job |

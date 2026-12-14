@@ -121,9 +121,24 @@ class CreativeEffectivenessTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.measured_values["score"], 63.75)
         self.assertEqual(result.measured_values["coverage"]["percent"], 100)
         self.assertEqual(len(result.measured_values["criteria"]), 7)
+        self.assertEqual(result.measured_values["rubric_id"], "meta_ad")
+        self.assertEqual(result.measured_values["rubric_version"], 1)
         self.assertEqual(len(result.measured_values["stop_hold_flags"]), 1)
         self.assertEqual(provider.video_path, self.video_path)
         self.assertIn("The video, spoken words, on-screen text", provider.prompt)
+
+    async def test_unavailable_rubric_version_makes_creative_check_incomplete(self) -> None:
+        result = await run_creative_effectiveness(
+            self.video_path,
+            20.0,
+            self.project,
+            MockCreativeProvider(CreativeAssessmentBatch(criteria=[])),
+            rubric_version=99,
+        )
+
+        self.assertEqual(result.status, TechnicalCheckStatus.INCOMPLETE)
+        self.assertEqual(result.error_code, "RUBRIC_CONFIGURATION_INVALID")
+        self.assertEqual(result.measured_values["criteria"], [])
 
     async def test_brand_film_leaves_emotion_and_craft_to_creative_director(self) -> None:
         self.project.video_type = "brand_film"

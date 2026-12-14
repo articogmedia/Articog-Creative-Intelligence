@@ -163,6 +163,20 @@ class ReviewApiTests(unittest.TestCase):
             unauthenticated.close()
         self.assertEqual(self.client.get("/health").json()["status"], "ok")
 
+    def test_rubric_endpoint_requires_authentication_and_returns_versioned_profiles(self) -> None:
+        unauthenticated = TestClient(app)
+        try:
+            self.assertEqual(unauthenticated.get("/api/v1/rubrics").status_code, 401)
+        finally:
+            unauthenticated.close()
+
+        response = self.client.get("/api/v1/rubrics", headers=self.auth)
+        self.assertEqual(response.status_code, 200, response.text)
+        profiles = {profile["rubric_id"]: profile for profile in response.json()}
+        self.assertEqual(set(profiles), {"meta_ad", "brand_film"})
+        self.assertEqual(profiles["meta_ad"]["version"], 1)
+        self.assertEqual(sum(item["weight"] for item in profiles["meta_ad"]["criteria"]), 100)
+
     def test_login_cookie_logout_and_login_rate_limit(self) -> None:
         client = TestClient(app)
         try:
@@ -1393,6 +1407,7 @@ class ReviewApiTests(unittest.TestCase):
         self.assertEqual(retried_job.status_code, 202, retried_job.text)
         self.assertEqual(retried_job.json()["project_id"], project["id"])
         self.assertEqual(retried_job.json()["main_asset_id"], revised_asset["id"])
+        self.assertEqual(retried_job.json()["rubric_version"], 1)
         self.assertEqual(retried_job.json()["status"], "queued")
         repeated_start = self.client.post(
             f"/api/v1/projects/{project['id']}/jobs",
@@ -1561,6 +1576,7 @@ class ReviewApiTests(unittest.TestCase):
             "measured-check-key-00000000000000000000000000000000",
         )
         self.assertEqual(finding_read["category"], "technical")
+        self.assertEqual(finding_read["rubric_version"], 1)
         self.assertEqual(finding_read["suggested_fix"], "Review the interval.")
         evidence = finding_read["evidence"][0]
         self.assertEqual(evidence["evidence_class"], "A")

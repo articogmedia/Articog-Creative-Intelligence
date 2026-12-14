@@ -1,14 +1,16 @@
 "use client";
 
-import { useRef, useState, type ChangeEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type ChangeEvent } from "react";
 import {
   getProject,
+  getRubrics,
   retryReviewJob,
   submitReview,
   ReviewApiError,
   ReviewSubmissionError,
   type SubmissionProgress,
   type SubmissionResult,
+  type RubricProfileResponse,
 } from "../lib/api";
 import {
   ASSET_CATEGORIES,
@@ -18,7 +20,7 @@ import {
   type ReviewFormData,
   type VideoType,
 } from "../reviews/types";
-import { getReviewRubric, REVIEW_RUBRICS } from "../reviews/rubrics";
+import { getReviewRubric } from "../reviews/rubrics";
 
 type ReviewWizardProps = {
   step: number;
@@ -236,6 +238,8 @@ export default function ReviewWizard({
   onCancel,
   onComplete,
 }: ReviewWizardProps) {
+  const [rubricProfiles, setRubricProfiles] = useState<RubricProfileResponse[] | null>(null);
+  const [rubricError, setRubricError] = useState("");
   const [validationMessage, setValidationMessage] = useState("");
   const [assetErrors, setAssetErrors] = useState<Partial<Record<AssetCategory, string>>>({});
   const [confirmed, setConfirmed] = useState(false);
@@ -249,6 +253,19 @@ export default function ReviewWizard({
     job: "",
     assets: new Map<string, string>(),
   });
+
+  const loadRubrics = useCallback(async () => {
+    setRubricError("");
+    try {
+      setRubricProfiles(await getRubrics());
+    } catch {
+      setRubricError("Review criteria could not be loaded.");
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadRubrics();
+  }, [loadRubrics]);
 
   function updateField<K extends keyof ReviewFormData>(field: K, value: ReviewFormData[K]) {
     onDataChange({ ...data, [field]: value });
@@ -397,6 +414,11 @@ export default function ReviewWizard({
             <p className="small muted">
               Choose the format that best describes this video.
             </p>
+            {rubricError && (
+              <p className="error-message" role="alert">
+                {rubricError} <button type="button" className="text-button" onClick={() => void loadRubrics()}>Retry</button>
+              </p>
+            )}
             <div className="grid type-grid wizard-options">
               {VIDEO_TYPE_OPTIONS.map(({ name, description, purpose }) => (
                 <button
@@ -417,14 +439,22 @@ export default function ReviewWizard({
                   <p>{description}</p>
                   <p className="type-purpose">{purpose}</p>
                   <ul className="criteria-list">
-                    {(name === "Meta Ad"
-                      ? getReviewRubric("meta_ad", data.objective)
-                      : REVIEW_RUBRICS.brand_film
-                    ).map((criterion) => (
+                    {(rubricProfiles === null && !rubricError) && (
+                      <li>Loading criteria…</li>
+                    )}
+                    {rubricProfiles
+                      ?.filter((rubric) => rubric.rubric_id === (name === "Meta Ad" ? "meta_ad" : "brand_film"))
+                      .sort((left, right) => right.version - left.version)
+                      .slice(0, 1)
+                      .flatMap((rubric) => getReviewRubric(
+                        rubric,
+                        name === "Meta Ad" ? data.objective : "",
+                      ))
+                      .map((criterion) => (
                       <li key={criterion.id}>
                         <strong>{criterion.label} ({criterion.weight}%)</strong>: {criterion.description}
                       </li>
-                    ))}
+                      ))}
                   </ul>
                   {data.videoType === name && (
                     <div className="small selected-label">Selected</div>

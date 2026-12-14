@@ -52,6 +52,7 @@ def _read_finding(
         description=finding.description,
         suggested_fix=finding.suggested_fix,
         confidence=finding.confidence,
+        rubric_version=finding.rubric_version,
         human_verification_required=finding.human_verification_required,
         evidence=[
             {

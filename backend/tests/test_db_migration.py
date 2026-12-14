@@ -4,6 +4,7 @@ from pathlib import Path
 
 from sqlalchemy import create_engine, text
 
+from app.db.migrate_rubric_versions import migrate_rubric_versions
 from app.db.migrate_technical_checks import migrate_technical_checks
 
 
@@ -85,6 +86,43 @@ class TechnicalChecksMigrationTests(unittest.TestCase):
             self.assertEqual(evidence.end_seconds, evidence.start_seconds)
             self.assertEqual(evidence.evidence_class, "A")
             self.assertEqual(job.check_results_json, "[]")
+
+    def test_rubric_version_migration_preserves_legacy_rows_and_is_idempotent(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="articog-rubric-migration-") as directory:
+            engine = create_engine(f"sqlite:///{(Path(directory) / 'legacy.db').as_posix()}")
+            with engine.begin() as connection:
+                connection.execute(text("CREATE TABLE review_jobs (id TEXT PRIMARY KEY)"))
+                connection.execute(text("INSERT INTO review_jobs (id) VALUES ('job-1')"))
+                connection.execute(text("CREATE TABLE findings (id TEXT PRIMARY KEY)"))
+                connection.execute(text("INSERT INTO findings (id) VALUES ('finding-1')"))
+
+            migrate_rubric_versions(engine)
+            migrate_rubric_versions(engine)
+            with engine.connect() as connection:
+                job_version = connection.execute(
+                    text("SELECT rubric_version FROM review_jobs WHERE id = 'job-1'")
+                ).scalar_one()
+                finding_version = connection.execute(
+                    text("SELECT rubric_version FROM findings WHERE id = 'finding-1'")
+                ).scalar_one()
+
+            self.assertEqual(job_version, 1)
+            self.assertEqual(finding_version, 1)
+            engine.dispose()
+
+    def test_rubric_version_migration_ignores_absent_tables(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="articog-rubric-migration-") as directory:
+            engine = create_engine(f"sqlite:///{(Path(directory) / 'partial.db').as_posix()}")
+            with engine.begin() as connection:
+                connection.execute(text("CREATE TABLE review_jobs (id TEXT PRIMARY KEY)"))
+            migrate_rubric_versions(engine)
+            with engine.connect() as connection:
+                names = {
+                    row[1]
+                    for row in connection.execute(text("PRAGMA table_info(review_jobs)"))
+                }
+            self.assertIn("rubric_version", names)
+            engine.dispose()
 
 
 if __name__ == "__main__":

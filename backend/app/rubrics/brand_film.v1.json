@@ -1,0 +1,45 @@
+{
+  "rubric_id": "brand_film",
+  "version": 1,
+  "criteria": [
+    {
+      "id": "emotion",
+      "label": "Emotion",
+      "question": "What should the viewer feel, and does it build to a clear moment?",
+      "weight": 25,
+      "creative_director_marks": true
+    },
+    {
+      "id": "story",
+      "label": "Story",
+      "question": "Is there a person, a change and a reason to care?",
+      "weight": 20
+    },
+    {
+      "id": "brand_fit",
+      "label": "Brand fit",
+      "question": "Could this film belong to any other company? Are the brand's own colours, sounds, characters or style present?",
+      "weight": 20
+    },
+    {
+      "id": "craft",
+      "label": "Craft",
+      "question": "Light, framing, performance, design, music and sound.",
+      "weight": 20,
+      "creative_director_marks": true
+    },
+    {
+      "id": "one_memorable_idea",
+      "label": "One memorable idea",
+      "question": "Can the film be described in one sentence a day later?",
+      "weight": 10
+    },
+    {
+      "id": "ending",
+      "label": "Ending",
+      "question": "Does the brand's arrival feel earned?",
+      "weight": 5
+    }
+  ],
+  "stop_hold_rules": []
+}

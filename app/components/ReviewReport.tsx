@@ -37,10 +37,7 @@ import {
   type VersionSummaryResponse,
   type UserRole,
 } from "../lib/api";
-import {
-  CREATIVE_DIRECTOR_RATING_OPTIONS,
-  getReviewRubric,
-} from "../reviews/rubrics";
+import { CREATIVE_DIRECTOR_RATING_OPTIONS } from "../reviews/rubrics";
 import {
   deriveReviewStatus,
   formatNotVerifiedChecks,
@@ -85,6 +82,8 @@ type CreativeStopHoldFlag = {
   evidence: CreativeMoment[];
 };
 type CreativeEffectivenessAssessment = {
+  rubric_id: string | null;
+  rubric_version: number | null;
   score: number | null;
   coverage: {
     scored_weight: number;
@@ -225,6 +224,9 @@ function parseCreativeAssessment(value: unknown): CreativeEffectivenessAssessmen
     : [];
 
   return {
+    rubric_id: typeof value.rubric_id === "string" ? value.rubric_id : null,
+    rubric_version:
+      typeof value.rubric_version === "number" ? value.rubric_version : null,
     score,
     coverage: {
       scored_weight: scoredWeight,
@@ -1893,51 +1895,53 @@ export default function ReviewReport({
           </div>
         )}
         <div className="creative-criteria-list">
-          {getReviewRubric(videoType, project?.objective ?? "").map((criterion) => {
-            const result = creativeAssessment?.criteria.find(
-              (item) => item.criterion_id === criterion.id,
-            );
+          {(creativeAssessment?.rubric_version ?? job?.rubric_version) !== undefined && (
+              <p className="small muted">
+                Rubric version {creativeAssessment?.rubric_version ?? job?.rubric_version}
+              </p>
+            )}
+          {creativeAssessment?.criteria.map((criterion) => {
             const directorId =
-              criterion.id === "emotion" || criterion.id === "craft"
-                ? criterion.id
+              criterion.criterion_id === "emotion" || criterion.criterion_id === "craft"
+                ? criterion.criterion_id
                 : null;
-            const isDirectorCriterion = criterion.creativeDirectorMarks === true && directorId !== null;
+            const isDirectorCriterion = criterion.creative_director_marks && directorId !== null;
             const directorDraft = directorId ? creativeDirectorDrafts[directorId] : null;
-            const statusText = result?.assessment_status === "scored"
-              ? `Rated ${result.rating}/4${result.assessed_by ? ` · ${result.assessed_by === "ai" ? "AI" : "Creative director"}` : ""}`
-              : result?.assessment_status === "not_applicable"
+            const statusText = criterion.assessment_status === "scored"
+              ? `Rated ${criterion.rating}/4${criterion.assessed_by ? ` · ${criterion.assessed_by === "ai" ? "AI" : "Creative director"}` : ""}`
+              : criterion.assessment_status === "not_applicable"
                 ? "Not applicable"
                 : isDirectorCriterion
                   ? "Creative director mark required"
                   : "Not assessed";
 
             return (
-              <article className="creative-criterion" key={criterion.id}>
+              <article className="creative-criterion" key={criterion.criterion_id}>
                 <div className="creative-criterion-heading">
                   <div>
                     <h4>{criterion.label}</h4>
-                    <p>{result?.description ?? criterion.description}</p>
+                    <p>{criterion.description}</p>
                   </div>
                   <div className="creative-criterion-meta">
-                    <span>{result?.weight ?? criterion.weight}%</span>
-                    <span className={`check-state ${result?.assessment_status === "scored" || result?.assessment_status === "not_applicable" ? "checked" : "incomplete"}`}>
+                    <span>{criterion.weight}%</span>
+                    <span className={`check-state ${criterion.assessment_status === "scored" || criterion.assessment_status === "not_applicable" ? "checked" : "incomplete"}`}>
                       {statusText}
                     </span>
                   </div>
                 </div>
-                {result?.assessment_status === "not_applicable" && result.not_applicable_reason && (
-                  <p className="small muted">Not applicable: {result.not_applicable_reason}</p>
+                {criterion.assessment_status === "not_applicable" && criterion.not_applicable_reason && (
+                  <p className="small muted">Not applicable: {criterion.not_applicable_reason}</p>
                 )}
-                {result?.rating !== null && result?.rating !== undefined && (
-                  <p className="creative-rating">Rating: <strong>{result.rating}/4</strong></p>
+                {criterion.rating !== null && (
+                  <p className="creative-rating">Rating: <strong>{criterion.rating}/4</strong></p>
                 )}
-                {result?.assessment_error && (
-                  <p className="small muted">{result.assessment_error}</p>
+                {criterion.assessment_error && (
+                  <p className="small muted">{criterion.assessment_error}</p>
                 )}
-                {result?.evidence.length ? (
+                {criterion.evidence.length ? (
                   <ul className="creative-evidence-list">
-                    {result.evidence.map((moment, index) => (
-                      <li key={`${criterion.id}-evidence-${moment.start_seconds}-${index}`}>
+                    {criterion.evidence.map((moment, index) => (
+                      <li key={`${criterion.criterion_id}-evidence-${moment.start_seconds}-${index}`}>
                         <button type="button" className="creative-time-link" onClick={() => onSeek(moment.start_seconds)}>
                           {moment.start_seconds.toFixed(2)}–{moment.end_seconds.toFixed(2)}s
                         </button>
@@ -1946,20 +1950,20 @@ export default function ReviewReport({
                     ))}
                   </ul>
                 ) : null}
-                {result?.suggested_fix && (
-                  <p className="creative-suggested-fix"><strong>Suggested fix:</strong> {result.suggested_fix}</p>
+                {criterion.suggested_fix && (
+                  <p className="creative-suggested-fix"><strong>Suggested fix:</strong> {criterion.suggested_fix}</p>
                 )}
                 {isDirectorCriterion && (
                   <div className="creative-director-input">
-                    {result?.question ? (
-                      <p><strong>Creative director question:</strong> {result.question}</p>
+                    {criterion.question ? (
+                      <p><strong>Creative director question:</strong> {criterion.question}</p>
                     ) : (
                       <p className="small muted">AI guidance is unavailable; the creative director can still add a mark after reviewing the video.</p>
                     )}
-                    {result?.moments.length ? (
+                    {criterion.moments.length ? (
                       <ul className="creative-evidence-list">
-                        {result.moments.map((moment, index) => (
-                          <li key={`${criterion.id}-moment-${moment.start_seconds}-${index}`}>
+                        {criterion.moments.map((moment, index) => (
+                          <li key={`${criterion.criterion_id}-moment-${moment.start_seconds}-${index}`}>
                             <button type="button" className="creative-time-link" onClick={() => onSeek(moment.start_seconds)}>
                               {moment.start_seconds.toFixed(2)}–{moment.end_seconds.toFixed(2)}s
                             </button>
@@ -1968,9 +1972,9 @@ export default function ReviewReport({
                         ))}
                       </ul>
                     ) : null}
-                    <label htmlFor={`creative-director-${criterion.id}`}>Creative director mark</label>
+                    <label htmlFor={`creative-director-${criterion.criterion_id}`}>Creative director mark</label>
                     <select
-                      id={`creative-director-${criterion.id}`}
+                      id={`creative-director-${criterion.criterion_id}`}
                       className="select creative-director-select"
                       value={directorDraft?.notApplicable ? "not_applicable" : directorDraft?.rating ?? ""}
                       disabled={creativeSaving || job?.status !== "completed"}

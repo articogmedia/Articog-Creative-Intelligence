@@ -111,6 +111,7 @@ class ReviewJob(Base):
     progress: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     retry_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     check_results_json: Mapped[list[dict]] = mapped_column(JSON, default=list, nullable=False)
+    rubric_version: Mapped[int] = mapped_column(Integer, default=1, server_default="1", nullable=False)
     error_code: Mapped[str | None] = mapped_column(String(80), nullable=True)
     cost_micros: Mapped[int | None] = mapped_column(Integer, nullable=True)
     cost_currency: Mapped[str | None] = mapped_column(String(3), nullable=True)
@@ -175,6 +176,7 @@ class Finding(Base):
     description: Mapped[str] = mapped_column(Text, nullable=False)
     suggested_fix: Mapped[str] = mapped_column("recommendation", Text, nullable=False)
     confidence: Mapped[float] = mapped_column(nullable=False)
+    rubric_version: Mapped[int] = mapped_column(Integer, default=1, server_default="1", nullable=False)
     human_verification_required: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
     evidence: Mapped[list["EvidenceRecord"]] = relationship(

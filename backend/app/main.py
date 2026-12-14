@@ -14,6 +14,7 @@ from app.api.routes.jobs import router as jobs_router
 from app.api.routes.label_rights import router as label_rights_router
 from app.api.routes.projects import router as projects_router
 from app.api.routes.retention import router as retention_router
+from app.api.routes.rubrics import router as rubrics_router
 from app.api.routes.versions import router as versions_router
 from app.core.config import get_settings
 
@@ -66,5 +67,6 @@ for router in (
     label_rights_router,
     versions_router,
     retention_router,
+    rubrics_router,
 ):
     app.include_router(router, prefix="/api/v1")

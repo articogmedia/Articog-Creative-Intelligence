@@ -307,6 +307,7 @@ class ReviewJobRead(ApiSchema):
     stage: str
     progress: int = Field(ge=0, le=100)
     retry_count: int
+    rubric_version: int = Field(ge=1)
     check_results_json: list[TechnicalCheckRead] = Field(default_factory=list)
     error_code: str | None
     cost_micros: int | None
@@ -403,6 +404,7 @@ class FindingRead(ApiSchema):
     description: str
     suggested_fix: str = Field(min_length=1)
     confidence: float = Field(ge=0, le=1)
+    rubric_version: int = Field(ge=1)
     human_verification_required: bool = False
     evidence: list[Evidence]
 

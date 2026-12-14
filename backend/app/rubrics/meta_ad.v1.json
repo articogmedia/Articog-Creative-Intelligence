@@ -1,0 +1,104 @@
+{
+  "rubric_id": "meta_ad",
+  "version": 1,
+  "criteria": [
+    {
+      "id": "hook",
+      "label": "Hook",
+      "question": "Does the first 3 seconds show the problem, product or result to the right person?",
+      "weight": 25
+    },
+    {
+      "id": "offer_and_benefit",
+      "label": "Benefit and relevance",
+      "question": "Can a stranger say what is offered and why it helps after one viewing?",
+      "weight": 20
+    },
+    {
+      "id": "proof",
+      "label": "Proof and objections",
+      "question": "Is there a demonstration, result, number or real reason to believe, and are likely objections addressed?",
+      "weight": 15
+    },
+    {
+      "id": "call_to_action",
+      "label": "CTA and action clarity",
+      "question": "Is there one clear next step, seen and spoken?",
+      "weight": 15
+    },
+    {
+      "id": "early_branding",
+      "label": "Brand and memorability",
+      "question": "Can viewers tell whose ad it is and remember the brand without a forced logo?",
+      "weight": 5
+    },
+    {
+      "id": "pace",
+      "label": "Pace and creative fit",
+      "question": "Does the pacing fit the placement and leave no stretch where nothing new happens?",
+      "weight": 10
+    },
+    {
+      "id": "sound_on_and_sound_off",
+      "label": "Sound-off and placement",
+      "question": "Does the message work on mute, and is essential text clear in the intended placement?",
+      "weight": 10
+    }
+  ],
+  "stop_hold_rules": [
+    {
+      "id": "unsupported_material_claim",
+      "label": "Unsupported material claim"
+    },
+    {
+      "id": "wrong_product",
+      "label": "Wrong product"
+    },
+    {
+      "id": "unresolved_required_disclosure",
+      "label": "Unresolved required disclosure"
+    },
+    {
+      "id": "essential_text_hidden_by_placement_ui",
+      "label": "Essential text hidden by placement UI"
+    }
+  ],
+  "objective_weights": {
+    "awareness": {
+      "hook": 20,
+      "offer_and_benefit": 15,
+      "proof": 10,
+      "call_to_action": 5,
+      "early_branding": 25,
+      "pace": 15,
+      "sound_on_and_sound_off": 10
+    },
+    "sales": {
+      "hook": 15,
+      "offer_and_benefit": 20,
+      "proof": 20,
+      "call_to_action": 20,
+      "early_branding": 10,
+      "pace": 5,
+      "sound_on_and_sound_off": 10
+    },
+    "retargeting": {
+      "hook": 10,
+      "offer_and_benefit": 15,
+      "proof": 25,
+      "call_to_action": 25,
+      "early_branding": 10,
+      "pace": 5,
+      "sound_on_and_sound_off": 10
+    },
+    "app_install": {
+      "hook": 20,
+      "offer_and_benefit": 20,
+      "proof": 15,
+      "call_to_action": 20,
+      "early_branding": 10,
+      "pace": 5,
+      "sound_on_and_sound_off": 10
+    }
+  }
+}

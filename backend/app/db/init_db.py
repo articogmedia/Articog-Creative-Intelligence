@@ -1,6 +1,7 @@
 from app.db import models
 from app.db.migrate_technical_checks import migrate_technical_checks
 from app.db.migrate_retention import migrate_retention_fields
+from app.db.migrate_rubric_versions import migrate_rubric_versions
 from app.db.session import engine
 
 
@@ -10,6 +11,7 @@ def initialize_database() -> None:
     models.Base.metadata.create_all(bind=engine)
     migrate_technical_checks(engine)
     migrate_retention_fields(engine)
+    migrate_rubric_versions(engine)
 
 
 if __name__ == "__main__":

@@ -1,3 +1,4 @@
+import logging
 from uuid import UUID
 
 from fastapi import APIRouter, Header, HTTPException, Response, status
@@ -15,8 +16,10 @@ from app.services.ai.creative_effectiveness import apply_creative_director_marks
 from app.services.approvals import invalidate_project_approval
 from app.services.jobs.queue import QueueUnavailable, cancel_review, enqueue_review
 from app.services.projects import get_project
+from app.services.rubrics import RubricConfigurationError, get_rubric_profile
 
 router = APIRouter(tags=["review jobs"])
+logger = logging.getLogger("articog.api.jobs")
 
 
 @router.post(
@@ -54,6 +57,18 @@ def start_review_job(
         response.status_code = status.HTTP_200_OK
         return existing
 
+    try:
+        rubric_version = get_rubric_profile(project.video_type).version
+    except RubricConfigurationError as error:
+        logger.exception("Could not load active rubric for project %s.", project.id)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "code": "RUBRIC_CONFIGURATION_INVALID",
+                "message": "A valid rubric is not available for this review.",
+            },
+        ) from error
+
     asset = session.scalar(
         select(Asset).where(
             Asset.id == str(payload.main_asset_id),
@@ -73,6 +88,7 @@ def start_review_job(
         project_id=project.id,
         main_asset_id=asset.id,
         idempotency_key=idempotency_key,
+        rubric_version=rubric_version,
     )
     session.add(job)
     session.commit()

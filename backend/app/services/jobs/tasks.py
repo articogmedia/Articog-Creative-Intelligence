@@ -212,6 +212,7 @@ def process_review_job(job_id: str) -> None:
                     project,
                     approved_script,
                     script_error_code,
+                    rubric_version=job.rubric_version,
                 )
             )
             _save_report(
@@ -296,6 +297,7 @@ def _save_report(
             description=draft.description,
             suggested_fix=draft.suggested_fix,
             confidence=1.0,
+            rubric_version=job.rubric_version,
         )
         session.add(finding)
         session.flush()
@@ -361,6 +363,7 @@ def _save_visual_findings(
             suggested_fix=draft.suggested_fix,
             confidence=draft.confidence,
             human_verification_required=draft.human_verification_required,
+            rubric_version=job.rubric_version,
         )
         session.add(finding)
         session.flush()

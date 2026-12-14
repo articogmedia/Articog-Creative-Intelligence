@@ -128,11 +128,26 @@ export type ReviewJobResponse = {
   id: string;
   project_id: string;
   main_asset_id: string;
+  rubric_version: number;
   status: "queued" | "running" | "completed" | "failed" | "cancelled";
   progress: number;
   stage: string;
   error_code: string | null;
   check_results_json: TechnicalCheckResponse[];
+};
+
+export type RubricProfileResponse = {
+  rubric_id: "meta_ad" | "brand_film";
+  version: number;
+  criteria: {
+    id: string;
+    label: string;
+    question: string;
+    weight: number;
+    creative_director_marks: boolean;
+  }[];
+  stop_hold_rules: { id: string; label: string }[];
+  objective_weights: Record<string, Record<string, number>>;
 };
 
 export type ReviewApprovalResponse = {
@@ -212,6 +227,10 @@ export function getApiHealth(): Promise<{ status: string; service: string; proce
   return fetch("/api/backend/health", { cache: "no-store" }).then((response) =>
     parseResponse<{ status: string; service: string; processing: string }>(response),
   );
+}
+
+export function getRubrics(): Promise<RubricProfileResponse[]> {
+  return requestJson("/rubrics", "GET");
 }
 
 export function loginUser(email: string, password: string): Promise<{ user: AuthUserResponse }> {
@@ -522,6 +541,7 @@ export type FindingResponse = {
   description: string;
   suggested_fix: string;
   confidence: number;
+  rubric_version: number;
   human_verification_required: boolean;
   evidence: Array<{
     id: string | null;

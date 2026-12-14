@@ -213,6 +213,11 @@ class ReviewJobProcessingTests(unittest.TestCase):
 
     def test_visual_findings_are_saved_with_model_observation_evidence(self) -> None:
         job_id, _ = self._create_job(source=self.videos["clean"])
+        with self.session_factory() as session:
+            job = session.get(ReviewJob, job_id)
+            self.assertIsNotNone(job)
+            job.rubric_version = 7
+            session.commit()
         draft = FindingOutput(
             code="VISUAL_TEXT_CROPPED",
             severity=FindingSeverity.SHOULD_FIX,
@@ -315,6 +320,7 @@ class ReviewJobProcessingTests(unittest.TestCase):
             self.assertIsNotNone(finding)
             self.assertEqual(finding.code, "VISUAL_TEXT_CROPPED")
             self.assertEqual(finding.confidence, 0.8)
+            self.assertEqual(finding.rubric_version, 7)
             evidence = session.scalar(
                 select(EvidenceRecord).where(EvidenceRecord.finding_id == finding.id)
             )
@@ -326,6 +332,7 @@ class ReviewJobProcessingTests(unittest.TestCase):
 
             job = session.get(ReviewJob, job_id)
             self.assertIsNotNone(job)
+            self.assertEqual(job.rubric_version, 7)
             visual_checks = {
                 result["check_id"]: result
                 for result in job.check_results_json

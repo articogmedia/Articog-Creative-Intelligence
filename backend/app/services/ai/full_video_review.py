@@ -227,6 +227,7 @@ async def run_full_video_assessments(
     project: Project,
     approved_script: str | None,
     script_error_code: str | None = None,
+    rubric_version: int | None = None,
 ) -> FullVideoAssessmentOutcome:
     gemini = GeminiProvider()
     settings = get_settings()
@@ -253,6 +254,7 @@ async def run_full_video_assessments(
                 duration_seconds,
                 project,
                 provider=provider,
+                rubric_version=rubric_version,
             )
         except Exception:
             logger.exception("Creative-effectiveness review failed independently.")
@@ -260,6 +262,7 @@ async def run_full_video_assessments(
                 project,
                 "CREATIVE_REVIEW_FAILED",
                 "Creative-effectiveness review failed; see server logs for details.",
+                rubric_version,
             )
 
         try:
