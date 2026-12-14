@@ -10,3 +10,5 @@ storage/
 backend/private_assets/
 backend/articog.db
 *.db
+
+tsconfig.tsbuildinfo
