@@ -115,10 +115,34 @@ class LabelRightsChecklistData(ApiSchema):
         return self
 
 
+class AILabelGuidanceStatus(StrEnum):
+    LIKELY_NEEDED = "likely_needed"
+    CHECK_NEEDED = "check_needed"
+    NOT_INDICATED = "not_indicated"
+
+
+AILabelGuidanceRuleId = Literal[
+    "india_asci",
+    "india_it_rules",
+    "new_york_ai_person",
+    "california_ai_performer",
+    "us_ftc_testimonial",
+]
+
+
+class AILabelGuidanceItem(ApiSchema):
+    rule_id: AILabelGuidanceRuleId
+    label: str
+    status: AILabelGuidanceStatus
+    reason: str
+    note: str | None = None
+
+
 class LabelRightsChecklistRead(ApiSchema):
     project_id: UUID
     checklist: LabelRightsChecklistData
     complete: bool
+    guidance: list[AILabelGuidanceItem] = Field(default_factory=list)
 
 
 class ProjectCreateRequest(ApiSchema):

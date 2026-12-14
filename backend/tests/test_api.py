@@ -299,6 +299,7 @@ class ReviewApiTests(unittest.TestCase):
                         "visual_country_details",
                         "order_of_events",
                         "speech_lip_sync",
+                        "attention_risk",
                     )
                 )
                 if include_creative:
@@ -444,6 +445,7 @@ class ReviewApiTests(unittest.TestCase):
                 "visual_country_details",
                 "order_of_events",
                 "speech_lip_sync",
+                "attention_risk",
             )
         ]
         check_results.extend(
@@ -692,6 +694,7 @@ class ReviewApiTests(unittest.TestCase):
                 "visual_country_details",
                 "order_of_events",
                 "speech_lip_sync",
+                "attention_risk",
             )
         ]
         check_results.append(
@@ -1447,6 +1450,9 @@ class ReviewApiTests(unittest.TestCase):
         self.assertFalse(default.json()["complete"])
         self.assertEqual(default.json()["checklist"]["ai_generated_content"], "not_checked")
         self.assertEqual(default.json()["checklist"]["india_asci_label"], "not_checked")
+        default_guidance = {item["rule_id"]: item for item in default.json()["guidance"]}
+        self.assertEqual(default_guidance["india_asci"]["status"], "check_needed")
+        self.assertIn("not complete", default_guidance["india_asci"]["reason"])
 
         check_fields = (
             "india_asci_label",
@@ -1478,6 +1484,9 @@ class ReviewApiTests(unittest.TestCase):
         self.assertEqual(saved.status_code, 200, saved.text)
         self.assertTrue(saved.json()["complete"])
         self.assertEqual(saved.json()["checklist"]["ai_generated_components"], ["person", "voice"])
+        saved_guidance = {item["rule_id"]: item for item in saved.json()["guidance"]}
+        self.assertEqual(saved_guidance["india_asci"]["status"], "likely_needed")
+        self.assertEqual(saved_guidance["india_it_rules"]["status"], "likely_needed")
 
         failed_checklist = {**checklist, "music_license": "failed"}
         failed = self.client.patch(
@@ -1996,6 +2005,30 @@ class GeminiAdapterTests(unittest.IsolatedAsyncioTestCase):
                 self.Response(200, {"candidates": [{"content": {"parts": [{"text": '{"criteria":[],"stop_hold_flags":[]}'}]}}]}),
                 self.Response(200, {"candidates": [{"content": {"parts": [{"text": '{"findings":[]}'}]}}]}),
                 self.Response(200, {"candidates": [{"content": {"parts": [{"text": '{"findings":[]}'}]}}]}),
+                self.Response(
+                    200,
+                    {
+                        "candidates": [
+                            {
+                                "content": {
+                                    "parts": [
+                                        {
+                                            "text": (
+                                                '{"notes":['
+                                                '{"dimension":"hook_timing","assessment":"unclear","start_seconds":0,"end_seconds":1,"observation":"Hook note."},'
+                                                '{"dimension":"information_density","assessment":"unclear","start_seconds":1,"end_seconds":2,"observation":"Density note."},'
+                                                '{"dimension":"repetitive_beats","assessment":"unclear","start_seconds":2,"end_seconds":3,"observation":"Repetition note."},'
+                                                '{"dimension":"payoff","assessment":"unclear","start_seconds":3,"end_seconds":4,"observation":"Payoff note."},'
+                                                '{"dimension":"share_rewatch","assessment":"unclear","start_seconds":4,"end_seconds":5,"observation":"Share note."}'
+                                                ']}'
+                                            )
+                                        }
+                                    ]
+                                }
+                            }
+                        ]
+                    },
+                ),
             ],
         )
         client_factory.return_value = client
@@ -2007,10 +2040,14 @@ class GeminiAdapterTests(unittest.IsolatedAsyncioTestCase):
             await provider.generate_creative_assessment_with_video("creative prompt", uploaded_video)
             await provider.generate_full_video_findings_with_video("order prompt", uploaded_video)
             await provider.generate_full_video_findings_with_video("speech prompt", uploaded_video)
+            await provider.generate_attention_risk_with_video("attention prompt", uploaded_video)
             await provider.delete_uploaded_video(uploaded_video)
 
         self.assertEqual(bytes(client.uploaded_bytes), b"whole-video-with-audio")
-        self.assertEqual([call[0] for call in client.calls], ["POST", "POST", "POST", "POST", "POST", "DELETE"])
+        self.assertEqual(
+            [call[0] for call in client.calls],
+            ["POST", "POST", "POST", "POST", "POST", "POST", "DELETE"],
+        )
         requests = [
             call[2]["json"]
             for call in client.calls
@@ -2018,7 +2055,7 @@ class GeminiAdapterTests(unittest.IsolatedAsyncioTestCase):
             and "json" in call[2]
             and "generationConfig" in call[2]["json"]
         ]
-        self.assertEqual(len(requests), 3)
+        self.assertEqual(len(requests), 4)
         for request in requests:
             file_part = request["contents"][0]["parts"][1]["file_data"]
             self.assertEqual(file_part["file_uri"], uploaded_video.file_uri)

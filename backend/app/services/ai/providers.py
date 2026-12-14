@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol, Sequence
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.schemas.reviews import Evidence, FindingSeverity
 
@@ -32,6 +32,34 @@ class CreativeAssessmentBatch(BaseModel):
 
     criteria: list[dict[str, Any]]
     stop_hold_flags: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class AttentionRiskNote(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    dimension: Literal[
+        "hook_timing",
+        "information_density",
+        "repetitive_beats",
+        "payoff",
+        "share_rewatch",
+    ]
+    assessment: Literal["attention_risk", "potential_strength", "unclear"]
+    start_seconds: float = Field(ge=0, allow_inf_nan=False)
+    end_seconds: float = Field(ge=0, allow_inf_nan=False)
+    observation: str = Field(min_length=1, max_length=1200)
+
+    @model_validator(mode="after")
+    def validate_time_range(self) -> "AttentionRiskNote":
+        if self.end_seconds < self.start_seconds:
+            raise ValueError("An attention note must end at or after its start.")
+        return self
+
+
+class AttentionRiskBatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    notes: list[AttentionRiskNote] = Field(min_length=5, max_length=10)
 
 
 @dataclass(frozen=True)

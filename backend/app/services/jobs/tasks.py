@@ -14,7 +14,7 @@ from app.schemas.reviews import AssetCategory, JobStatus
 from app.services.ai.providers import FindingOutput
 from app.services.ai.creative_effectiveness import CreativeEffectivenessOutcome
 from app.services.ai.full_video_review import (
-    FullVideoReviewOutcome,
+    FullVideoAssessmentOutcome,
     run_full_video_assessments,
 )
 from app.services.ai.visual_review import (
@@ -203,7 +203,7 @@ def process_review_job(job_id: str) -> None:
                 report,
                 visual_review,
                 full_video_assessment.creative_effectiveness,
-                full_video_assessment.reviewers,
+                full_video_assessment,
             )
         except ReviewCancelled:
             session.refresh(job)
@@ -238,7 +238,7 @@ def _save_report(
     report: TechnicalChecksReport,
     visual_review: VisualReviewOutcome,
     creative_effectiveness: CreativeEffectivenessOutcome,
-    full_video_review: FullVideoReviewOutcome,
+    full_video_assessment: FullVideoAssessmentOutcome,
 ) -> None:
     session.refresh(job)
     if job.status == JobStatus.CANCELLED.value:
@@ -246,7 +246,7 @@ def _save_report(
     job.check_results_json = (
         serialize_check_results(report.checks)
         + visual_review.as_check_results()
-        + full_video_review.as_check_results()
+        + full_video_assessment.as_check_results()
         + [creative_effectiveness.as_check_result()]
     )
     asset.metadata_json = report.metadata or None
@@ -300,7 +300,7 @@ def _save_report(
         session,
         job,
         asset,
-        full_video_review.findings,
+        full_video_assessment.reviewers.findings,
         existing_keys,
         category="review",
     )

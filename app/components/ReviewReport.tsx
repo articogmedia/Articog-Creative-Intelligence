@@ -20,6 +20,7 @@ import {
   uploadRevisedVersion,
   validateVideoAsset,
   saveLabelRightsChecklist,
+  type AILabelGuidanceItem,
   type AIGeneratedComponent,
   type AIGeneratedContentStatus,
   type FindingResponse,
@@ -88,6 +89,13 @@ type CreativeEffectivenessAssessment = {
   criteria: CreativeCriterionAssessment[];
   stop_hold_flags: CreativeStopHoldFlag[];
   assessment_issues: string[];
+};
+type AttentionRiskNote = {
+  dimension: "hook_timing" | "information_density" | "repetitive_beats" | "payoff" | "share_rewatch";
+  assessment: "attention_risk" | "potential_strength" | "unclear";
+  start_seconds: number;
+  end_seconds: number;
+  observation: string;
 };
 type CreativeDirectorDraft = {
   rating: string;
@@ -222,6 +230,56 @@ function parseCreativeAssessment(value: unknown): CreativeEffectivenessAssessmen
     stop_hold_flags: stopHoldFlags,
     assessment_issues: assessmentIssues,
   };
+}
+
+function parseAttentionRiskNotes(value: unknown): AttentionRiskNote[] {
+  if (!isRecord(value) || !Array.isArray(value.notes)) return [];
+  return value.notes.flatMap((item) => {
+    if (
+      !isRecord(item) ||
+      !isAttentionDimension(item.dimension) ||
+      !isAttentionAssessment(item.assessment) ||
+      typeof item.start_seconds !== "number" ||
+      !Number.isFinite(item.start_seconds) ||
+      typeof item.end_seconds !== "number" ||
+      !Number.isFinite(item.end_seconds) ||
+      typeof item.observation !== "string"
+    ) {
+      return [];
+    }
+    return [{
+      dimension: item.dimension,
+      assessment: item.assessment,
+      start_seconds: item.start_seconds,
+      end_seconds: item.end_seconds,
+      observation: item.observation,
+    }];
+  });
+}
+
+function isAttentionDimension(value: unknown): value is AttentionRiskNote["dimension"] {
+  return (
+    value === "hook_timing" ||
+    value === "information_density" ||
+    value === "repetitive_beats" ||
+    value === "payoff" ||
+    value === "share_rewatch"
+  );
+}
+
+function isAttentionAssessment(value: unknown): value is AttentionRiskNote["assessment"] {
+  return value === "attention_risk" || value === "potential_strength" || value === "unclear";
+}
+
+function aiLabelStatusLabel(status: AILabelGuidanceItem["status"]): string {
+  switch (status) {
+    case "likely_needed":
+      return "Likely needed";
+    case "check_needed":
+      return "Check needed";
+    case "not_indicated":
+      return "Not indicated";
+  }
 }
 
 function parseCreativeDirectorDrafts(snapshot: string): Record<"emotion" | "craft", CreativeDirectorDraft> {
@@ -403,6 +461,7 @@ export default function ReviewReport({
   const [projectState, setProjectState] = useState<"loading" | "loaded" | "error">("loading");
   const [projectError, setProjectError] = useState("");
   const [rights, setRights] = useState<LabelRightsChecklistData>(EMPTY_CHECKLIST);
+  const [rightsGuidance, setRightsGuidance] = useState<AILabelGuidanceItem[]>([]);
   const [rightsLoadState, setRightsLoadState] = useState<"loading" | "loaded" | "error">("loading");
   const [rightsError, setRightsError] = useState("");
   const [rightsSaving, setRightsSaving] = useState(false);
@@ -452,6 +511,7 @@ export default function ReviewReport({
     setProjectState("loading");
     setProjectError("");
     setRights(EMPTY_CHECKLIST);
+    setRightsGuidance([]);
     setRightsLoadState("loading");
     setRightsError("");
     onRightsChecklistState(false, false);
@@ -473,6 +533,7 @@ export default function ReviewReport({
       .then((response) => {
         if (!active) return;
         setRights(response.checklist);
+        setRightsGuidance(response.guidance);
         setRightsLoadState("loaded");
         onRightsChecklistState(
           response.complete,
@@ -592,6 +653,8 @@ export default function ReviewReport({
 
   const creativeCheck = getCheck(job, "creative_effectiveness");
   const creativeAssessment = parseCreativeAssessment(creativeCheck?.measured_values);
+  const attentionRiskCheck = getCheck(job, "attention_risk");
+  const attentionRiskNotes = parseAttentionRiskNotes(attentionRiskCheck?.measured_values);
   const creativeDirectorMarkSnapshot = JSON.stringify(
     creativeAssessment?.criteria
       .filter((criterion) => criterion.creative_director_marks)
@@ -629,11 +692,17 @@ export default function ReviewReport({
   };
   const technicalState = getAnalysisState(job, REQUIRED_CHECKS);
   const visualState = getAnalysisState(job, ["visual_review"]);
-  const fullVideoState = getAnalysisState(job, ["order_of_events", "speech_lip_sync"]);
+  const attentionRiskState = getAnalysisState(job, ["attention_risk"]);
+  const fullVideoState = getAnalysisState(job, [
+    "order_of_events",
+    "speech_lip_sync",
+    "attention_risk",
+  ]);
   const requiredAiReviewIds = [
     "visual_country_details",
     "order_of_events",
     "speech_lip_sync",
+    "attention_risk",
   ];
   const aiReviewChecksComplete = requiredAiReviewIds.every(
     (checkId) => getCheck(job, checkId)?.status === "complete",
@@ -949,6 +1018,7 @@ export default function ReviewReport({
     try {
       const response = await saveLabelRightsChecklist(projectId, rights);
       setRights(response.checklist);
+      setRightsGuidance(response.guidance);
       setApprovalRefresh((current) => current + 1);
       setRightsDirty(false);
       setRightsSaveMessage("Label and rights checks saved.");
@@ -1120,6 +1190,7 @@ export default function ReviewReport({
             review_status: decisionStatuses[finding.id] ?? finding.review_status,
           })),
           label_rights_checklist: rights,
+          ai_label_guidance: rightsGuidance,
         },
         null,
         2,
@@ -1614,6 +1685,45 @@ export default function ReviewReport({
         )}
       </section>
 
+      <section className="report-rubric attention-risk-panel" aria-label="Estimated attention risk">
+        <div className="attention-risk-heading">
+          <h3 className="section-title">Attention risk (estimated)</h3>
+          <span className={`check-state ${checkStateClass(attentionRiskState)}`}>{attentionRiskState}</span>
+        </div>
+        <p className="small muted">
+          Qualitative, time-coded notes on hook timing, information density, repetitive beats, payoff, and share/rewatch potential. This is not a virality score, probability, or view prediction.
+        </p>
+        {attentionRiskNotes.length ? (
+          <ul className="attention-risk-notes">
+            {attentionRiskNotes.map((note, index) => (
+              <li className="attention-risk-note" key={`${note.dimension}-${note.start_seconds}-${index}`}>
+                <div className="attention-risk-heading">
+                  <h4>{note.dimension === "share_rewatch" ? "Share / rewatch" : note.dimension.replaceAll("_", " ")}</h4>
+                  <span className={`attention-risk-assessment ${note.assessment}`}>
+                    {note.assessment.replaceAll("_", " ")}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="finding-time-button"
+                  onClick={() => onSeek(note.start_seconds)}
+                  aria-label={`Jump video to ${note.start_seconds.toFixed(2)} seconds`}
+                >
+                  {note.start_seconds.toFixed(2)}–{note.end_seconds.toFixed(2)}s
+                </button>
+                <p>{note.observation}</p>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="small muted">
+            {attentionRiskCheck?.status === "complete"
+              ? "The completed check did not return any attention notes."
+              : attentionRiskCheck?.message ?? "Attention-risk assessment has not run."}
+          </p>
+        )}
+      </section>
+
       <section className="report-rubric creative-effectiveness" aria-label="Creative effectiveness">
         <div className="section-heading">
           <h3 className="section-title">Creative Effectiveness</h3>
@@ -1864,7 +1974,7 @@ export default function ReviewReport({
           </span>
         </div>
         <p className="small muted">
-          For human and legal review. This checklist is not legal advice.
+          AI-label guidance is based on the saved AI-made components, territory and checklist. This is not legal advice; counsel must confirm applicability and wording.
         </p>
         {rightsLoadState === "error" ? (
           <div className="error-message" role="alert">
@@ -1877,6 +1987,31 @@ export default function ReviewReport({
           <p className="small muted" role="status">Loading saved checks…</p>
         ) : (
           <>
+            <div className="ai-label-guidance" aria-label="AI label guidance">
+              <h4>AI label guidance</h4>
+              {rightsDirty && (
+                <p className="small muted" role="status">
+                  Showing guidance from the last saved checklist. Save changes to refresh it.
+                </p>
+              )}
+              <ul>
+                {rightsGuidance.map((item) => (
+                  <li key={item.rule_id}>
+                    <div className="ai-label-guidance-heading">
+                      <strong>{item.label}</strong>
+                      <span className={`ai-guidance-status ${item.status}`}>
+                        {aiLabelStatusLabel(item.status)}
+                      </span>
+                    </div>
+                    <p>{item.reason}</p>
+                    {item.note && <p className="small muted">{item.note}</p>}
+                  </li>
+                ))}
+              </ul>
+              <p className="small muted">
+                These are triage prompts, not legal conclusions. Have counsel confirm requirements and final disclosures.
+              </p>
+            </div>
             <div className="rights-ai-row">
               <label htmlFor="ai-generated-content">AI-made people, voices, places, products or events</label>
               <select

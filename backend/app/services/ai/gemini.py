@@ -18,6 +18,7 @@ from app.services.ai.providers import (
     AIProviderRateLimited,
     AIProviderTimeout,
     AIProviderUnavailable,
+    AttentionRiskBatch,
     CreativeAssessmentBatch,
     FindingBatch,
     ProviderImage,
@@ -154,6 +155,47 @@ _FINDING_RESPONSE_SCHEMA = {
                             },
                         },
                     },
+                },
+            },
+        }
+    },
+}
+
+_ATTENTION_RISK_RESPONSE_SCHEMA = {
+    "type": "OBJECT",
+    "required": ["notes"],
+    "properties": {
+        "notes": {
+            "type": "ARRAY",
+            "minItems": 5,
+            "maxItems": 10,
+            "items": {
+                "type": "OBJECT",
+                "required": [
+                    "dimension",
+                    "assessment",
+                    "start_seconds",
+                    "end_seconds",
+                    "observation",
+                ],
+                "properties": {
+                    "dimension": {
+                        "type": "STRING",
+                        "enum": [
+                            "hook_timing",
+                            "information_density",
+                            "repetitive_beats",
+                            "payoff",
+                            "share_rewatch",
+                        ],
+                    },
+                    "assessment": {
+                        "type": "STRING",
+                        "enum": ["attention_risk", "potential_strength", "unclear"],
+                    },
+                    "start_seconds": {"type": "NUMBER"},
+                    "end_seconds": {"type": "NUMBER"},
+                    "observation": {"type": "STRING"},
                 },
             },
         }
@@ -390,6 +432,33 @@ class GeminiProvider:
         except (ValueError, KeyError, IndexError, TypeError) as error:
             raise AIProviderInvalidResponse(
                 "Gemini returned a response that did not match the full-video findings schema."
+            ) from error
+
+    async def generate_attention_risk_with_video(
+        self,
+        prompt: str,
+        uploaded_video: UploadedGeminiVideo,
+    ) -> AttentionRiskBatch:
+        settings = get_settings()
+        if not settings.gemini_api_key:
+            raise AIProviderUnavailable("Gemini is not configured; no attention-risk review was generated.")
+        response_body = await self._generate_video_content(
+            prompt,
+            uploaded_video,
+            _ATTENTION_RISK_RESPONSE_SCHEMA,
+            settings.gemini_creative_timeout_seconds,
+            "Gemini could not assess attention risks in the video.",
+        )
+        try:
+            response_text = "".join(
+                part["text"]
+                for part in response_body["candidates"][0]["content"]["parts"]
+                if isinstance(part.get("text"), str)
+            )
+            return AttentionRiskBatch.model_validate(json.loads(response_text))
+        except (ValueError, KeyError, IndexError, TypeError) as error:
+            raise AIProviderInvalidResponse(
+                "Gemini returned a response that did not match the attention-risk schema."
             ) from error
 
     async def generate_full_video_findings(

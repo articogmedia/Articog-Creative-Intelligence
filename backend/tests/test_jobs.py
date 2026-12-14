@@ -23,6 +23,7 @@ from app.schemas.reviews import (
 )
 from app.services.ai.providers import FindingOutput
 from app.services.ai.creative_effectiveness import CreativeEffectivenessOutcome
+from app.services.ai.attention_risk import AttentionRiskOutcome
 from app.services.ai.full_video_review import (
     FullVideoAssessmentOutcome,
     FullVideoCheckOutcome,
@@ -261,6 +262,12 @@ class ReviewJobProcessingTests(unittest.TestCase):
                     "reference_backed",
                     [],
                 ),
+            ),
+            attention_risk=AttentionRiskOutcome(
+                TechnicalCheckStatus.COMPLETE,
+                "Attention-risk notes complete.",
+                None,
+                [],
             ),
         )
 

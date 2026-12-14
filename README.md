@@ -7,10 +7,12 @@ Articog is a video-review workspace for Meta Ads and Brand Films. The Next.js ap
 - Uploaded videos are validated with ffprobe. Background review jobs run deterministic technical checks for metadata, black/frozen frames, silence, and loudness.
 - When `GEMINI_API_KEY` is configured, the worker runs separate checks for characters, product/brand, objects, hands/contact, place/light, and visible text using selected timestamped frames and relevant uploaded references. It extracts approved-script text from TXT, DOCX, and PDF files. Missing references are reported as not verified; files are treated as data, and size-limited. A failed focused check does not discard findings from successful checks.
 - Creative Effectiveness sends the complete video, including audio, to Gemini via the Files API. Meta Ads and Brand Films are assessed against the weighted criteria in sections 4.1 and 4.6, with 0-4 ratings, timestamp evidence, suggested fixes, score, and coverage. Brand Film emotion and craft receive AI questions and timestamped moments for creative-director marks. Missing criteria stay out of the score and lower coverage; a missing required check blocks ready status. Meta Ad stop/hold flags and must-fix findings take precedence over a score. A score is never approval.
+- AI-label guidance uses the project's territory, selected AI-generated components, and label/rights checklist to show "likely needed," "check needed," or "not indicated" with a reason for India ASCI, India IT Rules, New York, California, and US FTC considerations. California's reported 1 Jan 2027 item is explicitly unconfirmed. This is not legal advice; counsel must confirm applicability.
+- Attention risk is presented as qualitative, time-coded notes on hook timing, information density, repetitive beats, payoff, and share/rewatch chances. It does not produce a virality score, probability, or view prediction.
 - Findings include evidence and suggested fixes. Reviewers can accept, reject, or mark findings intentional; rejected and intentional findings require a reason and are excluded from must-fix totals.
 - Uploading a revised video keeps it in the same project, creates a new version, and can start a new review job. Version history and comparisons are available in Review Details.
 
-The app does not review full-video motion with Gemini, provide legal advice, or approve videos. A completed review is not an approval; human review remains required.
+The app does not provide legal advice or approve videos. A completed review is not an approval; human review remains required. AI-label guidance is informational only and counsel must confirm legal applicability.
 
 ## Run locally
 

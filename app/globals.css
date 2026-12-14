@@ -2285,6 +2285,110 @@ textarea:focus-visible,
   line-height: 1.5;
 }
 
+.ai-label-guidance {
+  display: grid;
+  gap: 9px;
+  margin: 12px 0 16px;
+  border: 1px solid #333;
+  border-radius: var(--radius);
+  padding: 12px;
+  background: #101010;
+}
+
+.ai-label-guidance h4,
+.attention-risk-heading h4 {
+  margin: 0;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.ai-label-guidance > p,
+.ai-label-guidance li p,
+.attention-risk-note p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.55;
+}
+
+.ai-label-guidance ul,
+.attention-risk-notes {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ai-label-guidance li {
+  display: grid;
+  gap: 5px;
+  border-top: 1px solid #292929;
+  padding-top: 8px;
+}
+
+.ai-label-guidance-heading,
+.attention-risk-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.ai-label-guidance-heading strong {
+  color: var(--soft);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.ai-guidance-status,
+.attention-risk-assessment {
+  width: fit-content;
+  border: 1px solid #414141;
+  border-radius: 999px;
+  padding: 3px 8px;
+  color: var(--soft);
+  font-size: 9px;
+  text-transform: capitalize;
+}
+
+.ai-guidance-status.likely_needed,
+.attention-risk-assessment.attention_risk {
+  border-color: #9a4a35;
+  color: #ffad95;
+}
+
+.ai-guidance-status.check_needed,
+.attention-risk-assessment.unclear {
+  border-color: #8a6c34;
+  color: #e8ca85;
+}
+
+.ai-guidance-status.not_indicated,
+.attention-risk-assessment.potential_strength {
+  border-color: #42644c;
+  color: #a4d5ae;
+}
+
+.attention-risk-notes {
+  margin-top: 14px;
+}
+
+.attention-risk-note {
+  display: grid;
+  gap: 7px;
+  border-top: 1px solid #292929;
+  padding-top: 10px;
+}
+
+.attention-risk-note h4 {
+  margin: 0;
+  color: var(--soft);
+  font-size: 11px;
+  font-weight: 500;
+}
+
 .rights-ai-row,
 .rights-item {
   display: grid;

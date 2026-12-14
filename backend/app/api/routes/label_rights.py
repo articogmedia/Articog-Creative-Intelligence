@@ -4,7 +4,7 @@ from fastapi import APIRouter
 from sqlalchemy import select
 
 from app.api.deps import SessionDep, WorkspaceDep
-from app.db.models import ConsentRecord
+from app.db.models import ConsentRecord, Project
 from app.schemas.reviews import (
     AIGeneratedContentStatus,
     LabelRightsChecklistData,
@@ -12,6 +12,7 @@ from app.schemas.reviews import (
     RightsCheckStatus,
 )
 from app.services.approvals import invalidate_project_approval
+from app.services.ai_label_guidance import derive_ai_label_guidance
 from app.services.projects import get_project
 
 router = APIRouter(tags=["label and rights"])
@@ -29,7 +30,7 @@ def _is_checklist_complete(checklist: LabelRightsChecklistData) -> bool:
 
 
 def _read_checklist(
-    project_id: UUID,
+    project: Project,
     record: ConsentRecord | None,
 ) -> LabelRightsChecklistRead:
     checklist = (
@@ -38,9 +39,10 @@ def _read_checklist(
         else LabelRightsChecklistData()
     )
     return LabelRightsChecklistRead(
-        project_id=project_id,
+        project_id=UUID(project.id),
         checklist=checklist,
         complete=_is_checklist_complete(checklist),
+        guidance=derive_ai_label_guidance(project, checklist),
     )
 
 
@@ -69,7 +71,7 @@ def get_label_rights_checklist(
 ) -> LabelRightsChecklistRead:
     project = get_project(session, workspace.workspace_id, project_id)
     record = _get_checklist_record(workspace.workspace_id, UUID(project.id), session)
-    return _read_checklist(project_id, record)
+    return _read_checklist(project, record)
 
 
 @router.patch(
@@ -102,4 +104,4 @@ def save_label_rights_checklist(
         record.details_json = details
     session.commit()
     session.refresh(record)
-    return _read_checklist(project_id, record)
+    return _read_checklist(project, record)

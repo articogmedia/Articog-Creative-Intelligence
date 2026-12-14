@@ -46,6 +46,19 @@ export type ProjectSummaryResponse = {
 export type RightsCheckStatus = "not_checked" | "confirmed" | "not_applicable" | "failed";
 export type AIGeneratedContentStatus = "not_checked" | "none" | "present";
 export type AIGeneratedComponent = "person" | "voice" | "place" | "product" | "event";
+export type AILabelGuidanceStatus = "likely_needed" | "check_needed" | "not_indicated";
+export type AILabelGuidanceItem = {
+  rule_id:
+    | "india_asci"
+    | "india_it_rules"
+    | "new_york_ai_person"
+    | "california_ai_performer"
+    | "us_ftc_testimonial";
+  label: string;
+  status: AILabelGuidanceStatus;
+  reason: string;
+  note: string | null;
+};
 
 export type LabelRightsChecklistData = {
   ai_generated_content: AIGeneratedContentStatus;
@@ -71,6 +84,7 @@ export type LabelRightsChecklistResponse = {
   project_id: string;
   checklist: LabelRightsChecklistData;
   complete: boolean;
+  guidance: AILabelGuidanceItem[];
 };
 
 export type AssetResponse = {

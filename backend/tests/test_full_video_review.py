@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 from app.schemas.reviews import Evidence, EvidenceClass, FindingSeverity, TechnicalCheckStatus
 from app.services.ai.creative_effectiveness import CreativeAssessmentBatch
+from app.services.ai.providers import AttentionRiskBatch, AttentionRiskNote
 from app.services.ai.full_video_review import (
     run_full_video_assessments,
     run_order_of_events,
@@ -112,6 +113,33 @@ class FullVideoReviewTests(unittest.IsolatedAsyncioTestCase):
                     raise AIProviderTimeout("Timed out.")
                 return FindingBatch(findings=[self.speech_finding()])
 
+            async def generate_attention_risk_with_video(
+                self,
+                prompt: str,
+                uploaded: UploadedGeminiVideo,
+            ) -> AttentionRiskBatch:
+                del prompt
+                calls.append(("attention_risk", uploaded.file_name))
+                dimensions = (
+                    "hook_timing",
+                    "information_density",
+                    "repetitive_beats",
+                    "payoff",
+                    "share_rewatch",
+                )
+                return AttentionRiskBatch(
+                    notes=[
+                        AttentionRiskNote(
+                            dimension=dimension,
+                            assessment="unclear",
+                            start_seconds=1.0,
+                            end_seconds=2.0,
+                            observation=f"Qualitative note for {dimension}.",
+                        )
+                        for dimension in dimensions
+                    ]
+                )
+
             def speech_finding(self) -> FindingOutput:
                 return FullVideoReviewTests.speech_finding(self)
 
@@ -129,13 +157,18 @@ class FullVideoReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([name for name, _ in calls if name == "upload"], ["upload"])
         self.assertEqual([name for name, _ in calls if name == "delete"], ["delete"])
         self.assertEqual(
-            [file_name for name, file_name in calls if name in {"creative", "order_of_events", "speech_lip_sync"}],
-            ["files/shared-video", "files/shared-video", "files/shared-video"],
+            [
+                file_name
+                for name, file_name in calls
+                if name in {"creative", "order_of_events", "speech_lip_sync", "attention_risk"}
+            ],
+            ["files/shared-video", "files/shared-video", "files/shared-video", "files/shared-video"],
         )
         self.assertEqual(result.creative_effectiveness.status, TechnicalCheckStatus.COMPLETE)
         self.assertEqual(result.reviewers.order_of_events.status, TechnicalCheckStatus.INCOMPLETE)
         self.assertEqual(result.reviewers.speech_lip_sync.status, TechnicalCheckStatus.COMPLETE)
         self.assertTrue(result.reviewers.speech_lip_sync.findings[0].human_verification_required)
+        self.assertEqual(result.attention_risk.status, TechnicalCheckStatus.COMPLETE)
 
     async def test_missing_script_marks_both_script_based_checks_not_verified(self) -> None:
         class Provider:

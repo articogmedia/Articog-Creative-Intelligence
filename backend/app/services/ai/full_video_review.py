@@ -9,6 +9,11 @@ from typing import Protocol
 from app.core.config import get_settings
 from app.db.models import Project
 from app.schemas.reviews import EvidenceClass, TechnicalCheckStatus
+from app.services.ai.attention_risk import (
+    AttentionRiskOutcome,
+    AttentionRiskProvider,
+    run_attention_risk,
+)
 from app.services.ai.creative_effectiveness import (
     CreativeEffectivenessOutcome,
     CreativeEffectivenessProvider,
@@ -22,6 +27,7 @@ from app.services.ai.providers import (
     AIProviderRateLimited,
     AIProviderTimeout,
     AIProviderUnavailable,
+    AttentionRiskBatch,
     CreativeAssessmentBatch,
     FindingBatch,
     FindingOutput,
@@ -40,6 +46,7 @@ class FullVideoReviewProvider(Protocol):
 class FullVideoAssessmentProvider(
     CreativeEffectivenessProvider,
     FullVideoReviewProvider,
+    AttentionRiskProvider,
     Protocol,
 ):
     pass
@@ -62,6 +69,14 @@ class _SharedGeminiVideoProvider(FullVideoAssessmentProvider):
         del video_path
         return await self.provider.generate_full_video_findings_with_video(prompt, self.video)
 
+    async def generate_attention_risk(
+        self,
+        prompt: str,
+        video_path: Path,
+    ) -> AttentionRiskBatch:
+        del video_path
+        return await self.provider.generate_attention_risk_with_video(prompt, self.video)
+
 
 class _FailedGeminiVideoProvider(FullVideoAssessmentProvider):
     def __init__(self, error: AIProviderError) -> None:
@@ -76,6 +91,14 @@ class _FailedGeminiVideoProvider(FullVideoAssessmentProvider):
         raise self.error
 
     async def generate_full_video_findings(self, prompt: str, video_path: Path) -> FindingBatch:
+        del prompt, video_path
+        raise self.error
+
+    async def generate_attention_risk(
+        self,
+        prompt: str,
+        video_path: Path,
+    ) -> AttentionRiskBatch:
         del prompt, video_path
         raise self.error
 
@@ -122,6 +145,13 @@ class FullVideoReviewOutcome:
 class FullVideoAssessmentOutcome:
     creative_effectiveness: CreativeEffectivenessOutcome
     reviewers: FullVideoReviewOutcome
+    attention_risk: AttentionRiskOutcome
+
+    def as_check_results(self) -> list[dict[str, object]]:
+        return [
+            *self.reviewers.as_check_results(),
+            self.attention_risk.as_check_result(),
+        ]
 
 
 def build_order_of_events_prompt(project: Project, approved_script: str, duration_seconds: float) -> str:
@@ -254,9 +284,26 @@ async def run_full_video_assessments(
                 "reference_backed" if approved_script else "not_verified",
             )
 
+        try:
+            attention_risk = await run_attention_risk(
+                video_path,
+                duration_seconds,
+                project,
+                provider,
+            )
+        except Exception:
+            logger.exception("Estimated attention-risk review failed independently.")
+            attention_risk = AttentionRiskOutcome(
+                TechnicalCheckStatus.INCOMPLETE,
+                "Estimated attention-risk review failed; see server logs for details.",
+                "ATTENTION_RISK_REVIEW_FAILED",
+                [],
+            )
+
         return FullVideoAssessmentOutcome(
             creative_effectiveness=creative,
             reviewers=FullVideoReviewOutcome(order_of_events, speech_lip_sync),
+            attention_risk=attention_risk,
         )
     finally:
         if uploaded_video is not None:
