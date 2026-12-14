@@ -650,7 +650,7 @@ export default function Home() {
       )}
       <aside className={`sidebar ${mobileMenuOpen ? "open" : ""}`} aria-label="Main navigation">
         <div className="brand">
-          <Image src="/articog-logo-white.png" alt="Articog" width={142} height={32} priority />
+          <Image src="/articog-logo-white.png" alt="Articog" width={128} height={128} priority />
         </div>
         <nav className="nav-group" aria-label="Primary">
           <div className="nav-label">Workspace</div>
@@ -678,7 +678,7 @@ export default function Home() {
         </div>
       </aside>
 
-      <main className="main">
+      <main className={`main ${page === "Dashboard" ? "dashboard-main" : ""}`}>
         <div className="topbar">
           <button
             className="mobile-menu-button"
@@ -724,12 +724,30 @@ export default function Home() {
 
         {page === "Dashboard" && (
           <div className="dashboard-page">
+            {projectsError && (
+              <div className="dashboard-load-error dashboard-load-error-top" role="alert">
+                <p>{projectsError}</p>
+                <button
+                  className="btn ghost"
+                  type="button"
+                  onClick={() => setLoadAttempt((attempt) => attempt + 1)}
+                >
+                  Retry
+                </button>
+              </div>
+            )}
             <section className="grid stats" aria-label="Review summary">
               {dashboardSummaryItems.map((item) => (
                 <MetricCard
                   key={item.label}
                   label={item.label}
-                  value={projectsLoaded && !projectsError ? String(item.value ?? "—") : "—"}
+                  value={
+                    projectsError
+                      ? "Unavailable"
+                      : projectsLoaded
+                        ? String(item.value ?? "—")
+                        : "Loading"
+                  }
                   note={item.note}
                   icon={item.icon}
                   active={dashboardStatusFilter === item.filter}
@@ -794,18 +812,9 @@ export default function Home() {
                   </div>
                 )}
                 {projectsError ? (
-                  <div className="dashboard-load-error" role="alert">
-                    <p>{projectsError}</p>
-                    <button
-                      className="btn ghost"
-                      type="button"
-                      onClick={() => setLoadAttempt((attempt) => attempt + 1)}
-                    >
-                      Try again
-                    </button>
-                  </div>
+                  <p className="small muted" role="status">Recent reviews are unavailable until loading succeeds.</p>
                 ) : !projectsLoaded ? (
-                  <p className="small muted" role="status">Loading reviews…</p>
+                  <p className="small muted" role="status">Loading</p>
                 ) : reviews.length === 0 ? (
                   <div className="empty-state review-empty-state">
                     <FolderOpen size={18} aria-hidden="true" />
