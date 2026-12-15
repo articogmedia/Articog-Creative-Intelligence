@@ -52,6 +52,13 @@ class Settings(BaseSettings):
     media_timeout_seconds: int = 120
     gemini_api_key: str = ""
     gemini_model: str = "gemini-3.8-flash"
+    gemini_model_prices_json: str = Field(
+        default='{"gemini-3.8-flash":{"input_usd_per_million_tokens":0.1,"output_usd_per_million_tokens":0.4}}',
+        validation_alias="GEMINI_MODEL_PRICES_JSON",
+    )
+    gemini_job_cost_limit_usd: float = Field(default=2.0, gt=0)
+    review_estimate_fixed_seconds: int = Field(default=75, ge=0)
+    review_estimate_seconds_per_video_minute: int = Field(default=35, ge=0)
     gemini_timeout_seconds: float = 30.0
     gemini_file_upload_timeout_seconds: float = 1800.0
     gemini_file_processing_timeout_seconds: float = 180.0

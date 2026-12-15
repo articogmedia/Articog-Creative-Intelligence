@@ -32,6 +32,7 @@ class CreativeAssessmentBatch(BaseModel):
 
     criteria: list[dict[str, Any]]
     stop_hold_flags: list[dict[str, Any]] = Field(default_factory=list)
+    policy_risk_flags: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class AttentionRiskNote(BaseModel):

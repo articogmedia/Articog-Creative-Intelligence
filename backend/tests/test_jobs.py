@@ -24,6 +24,7 @@ from app.schemas.reviews import (
 from app.services.ai.providers import FindingOutput
 from app.services.ai.creative_effectiveness import CreativeEffectivenessOutcome
 from app.services.ai.attention_risk import AttentionRiskOutcome
+from app.services.ai.costs import ReviewJobCostTracker
 from app.services.ai.full_video_review import (
     FullVideoAssessmentOutcome,
     FullVideoCheckOutcome,
@@ -65,6 +66,7 @@ class ReviewJobProcessingTests(unittest.TestCase):
             ffprobe_bin=ffprobe,
             media_timeout_seconds=30,
             gemini_api_key="",
+            gemini_job_cost_limit_usd=2.0,
         )
         cls.engine = create_engine(f"sqlite:///{(cls.root / 'jobs.db').as_posix()}")
         cls.session_factory = sessionmaker(bind=cls.engine, expire_on_commit=False)
@@ -411,6 +413,136 @@ class ReviewJobProcessingTests(unittest.TestCase):
         self.assertEqual(captured_references[0].category, AssetCategory.CHARACTER_REFERENCE_SHEETS.value)
         self.assertEqual(captured_references[0].filename, "character-reference.png")
         self.assertEqual(captured_references[0].path, reference_path)
+
+    def test_overlapping_same_issue_from_two_reviewers_keeps_both_evidence(self) -> None:
+        job_id, _ = self._create_job(source=self.videos["clean"])
+        with self.session_factory() as session:
+            job = session.get(ReviewJob, job_id)
+            asset = session.get(Asset, job.main_asset_id)
+            self.assertIsNotNone(job)
+            self.assertIsNotNone(asset)
+
+            def draft(code: str, start: float, end: float) -> FindingOutput:
+                return FindingOutput(
+                    code=code,
+                    severity=FindingSeverity.SHOULD_FIX,
+                    title="Brand logo disappears after a cut",
+                    description="The brand logo is absent after the scene changes.",
+                    suggested_fix="Keep the brand mark visible through the cut.",
+                    confidence=0.9,
+                    evidence=[
+                        Evidence(
+                            start_seconds=start,
+                            end_seconds=end,
+                            evidence_type="gemini_video_observation",
+                            evidence_class=EvidenceClass.MODEL_OBSERVATION,
+                            quote_or_observation=f"Logo is missing from {start} to {end} seconds.",
+                        )
+                    ],
+                )
+
+            tasks._save_visual_findings(
+                session,
+                job,
+                asset,
+                [draft("VISUAL_PRODUCT_BRAND_LOGO", 1.0, 3.0)],
+                set(),
+                category="visual",
+            )
+            tasks._save_visual_findings(
+                session,
+                job,
+                asset,
+                [draft("ORDER_OF_EVENTS_BRAND_LOGO", 2.0, 4.0)],
+                set(),
+                category="review",
+            )
+            tasks._save_visual_findings(
+                session,
+                job,
+                asset,
+                [draft("ORDER_OF_EVENTS_BRAND_LOGO", 10.0, 12.0)],
+                set(),
+                category="review",
+            )
+            session.commit()
+
+            findings = session.scalars(
+                select(Finding)
+                .where(Finding.job_id == job_id)
+                .order_by(Finding.created_at, Finding.id)
+            ).all()
+            self.assertEqual(len(findings), 2)
+            merged = next(finding for finding in findings if len(finding.evidence) == 2)
+            self.assertEqual(
+                {item.reviewer for item in merged.evidence},
+                {
+                    "Visual reviewer: Visual: product and brand",
+                    "Full-video reviewer: Full video: order of events",
+                },
+            )
+
+    def test_saving_report_marks_job_incomplete_when_cost_limit_is_reached(self) -> None:
+        job_id, _ = self._create_job(source=self.videos["clean"])
+        with self.session_factory() as session:
+            job = session.get(ReviewJob, job_id)
+            asset = session.get(Asset, job.main_asset_id)
+            self.assertIsNotNone(job)
+            self.assertIsNotNone(asset)
+            tracker = ReviewJobCostTracker(session, job, limit_micros=100)
+            tracker.blocked = True
+            tracker.failure_code = "COST_LIMIT_EXCEEDED"
+            creative = CreativeEffectivenessOutcome(
+                TechnicalCheckStatus.INCOMPLETE,
+                "Creative assessment was stopped at the cost limit.",
+                "COST_LIMIT_EXCEEDED",
+                {},
+            )
+            full_video = FullVideoAssessmentOutcome(
+                creative,
+                FullVideoReviewOutcome(
+                    FullVideoCheckOutcome(
+                        "order_of_events",
+                        TechnicalCheckStatus.INCOMPLETE,
+                        "Stopped at cost limit.",
+                        "COST_LIMIT_EXCEEDED",
+                        "reference_backed",
+                        [],
+                    ),
+                    FullVideoCheckOutcome(
+                        "speech_lip_sync",
+                        TechnicalCheckStatus.INCOMPLETE,
+                        "Stopped at cost limit.",
+                        "COST_LIMIT_EXCEEDED",
+                        "reference_backed",
+                        [],
+                    ),
+                ),
+                AttentionRiskOutcome(
+                    TechnicalCheckStatus.INCOMPLETE,
+                    "Stopped at cost limit.",
+                    "COST_LIMIT_EXCEEDED",
+                    [],
+                ),
+            )
+            tasks._save_report(
+                session,
+                job,
+                asset,
+                SimpleNamespace(checks=[], metadata={}, findings=[]),
+                VisualReviewOutcome(
+                    TechnicalCheckStatus.INCOMPLETE,
+                    "Stopped at cost limit.",
+                    "COST_LIMIT_EXCEEDED",
+                    [],
+                ),
+                creative,
+                full_video,
+                tracker,
+            )
+            self.assertEqual(job.status, JobStatus.INCOMPLETE.value)
+            self.assertEqual(job.error_code, "COST_LIMIT_EXCEEDED")
+            self.assertEqual(job.stage, "incomplete")
 
     def test_ffmpeg_frame_extraction_returns_actual_timestamps(self) -> None:
         with tempfile.TemporaryDirectory(prefix="articog-frame-test-", dir=self.root) as directory:

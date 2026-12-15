@@ -6,6 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.db.models import Asset, AssetDeletionLog, Project, ReviewJob, utc_now
+from app.services.audit import record_audit_event
 from app.services.uploads import delete_storage_file
 
 logger = logging.getLogger("articog.retention")
@@ -141,6 +142,19 @@ def _delete_candidates(
                 reason=reason,
                 deleted_by_user_id=user_id,
             )
+        )
+        record_audit_event(
+            session,
+            workspace_id=asset.workspace_id,
+            actor_user_id=user_id,
+            action="asset.deleted",
+            entity_type="asset",
+            entity_id=asset.id,
+            details={
+                "project_id": asset.project_id,
+                "category": asset.category,
+                "reason": reason,
+            },
         )
         logger.info(
             "Deleted project asset content.",

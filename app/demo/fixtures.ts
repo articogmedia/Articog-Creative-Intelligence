@@ -515,6 +515,11 @@ export const demoMetaJob: ReviewJobResponse = {
   progress: 100,
   stage: "completed",
   error_code: null,
+  cost_micros: 0,
+  cost_currency: "USD",
+  estimated_cost_micros: 0,
+  estimated_duration_seconds: 90,
+  cost_limit_micros: 2_000_000,
   check_results_json: createChecks(64),
 };
 
@@ -534,6 +539,11 @@ export const demoBrandJob: ReviewJobResponse = {
   progress: 100,
   stage: "completed",
   error_code: null,
+  cost_micros: 0,
+  cost_currency: "USD",
+  estimated_cost_micros: 0,
+  estimated_duration_seconds: 90,
+  cost_limit_micros: 2_000_000,
   check_results_json: createChecks(78, true),
 };
 

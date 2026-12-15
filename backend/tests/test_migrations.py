@@ -4,10 +4,33 @@ from pathlib import Path
 
 from sqlalchemy import create_engine, inspect, text
 
+from app.db.migrate_cost_audit import migrate_cost_and_evidence_fields
+from app.db.migrate_outcome_records import migrate_outcome_records
 from app.db.migrate_retention import migrate_retention_fields
 
 
 class ExistingDatabaseMigrationTests(unittest.TestCase):
+    def test_cost_and_reviewer_evidence_fields_migrate_idempotently(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="articog-cost-migration-tests-") as directory:
+            engine = create_engine(f"sqlite:///{(Path(directory) / 'legacy.db').as_posix()}")
+            with engine.begin() as connection:
+                connection.execute(text("CREATE TABLE review_jobs (id VARCHAR(36) PRIMARY KEY)"))
+                connection.execute(text("CREATE TABLE evidence (id VARCHAR(36) PRIMARY KEY)"))
+
+            migrate_cost_and_evidence_fields(engine)
+            migrate_cost_and_evidence_fields(engine)
+
+            inspector = inspect(engine)
+            self.assertTrue(
+                {
+                    "estimated_cost_micros",
+                    "estimated_duration_seconds",
+                    "cost_limit_micros",
+                }.issubset({col["name"] for col in inspector.get_columns("review_jobs")})
+            )
+            self.assertIn("reviewer", {col["name"] for col in inspector.get_columns("evidence")})
+            engine.dispose()
+
     def test_retention_and_reviewer_identity_columns_migrate_idempotently(self) -> None:
         with tempfile.TemporaryDirectory(prefix="articog-migration-tests-") as directory:
             engine = create_engine(f"sqlite:///{(Path(directory) / 'legacy.db').as_posix()}")
@@ -33,6 +56,39 @@ class ExistingDatabaseMigrationTests(unittest.TestCase):
                         "reviewer_user_id",
                         {col["name"] for col in inspector.get_columns(table)},
                     )
+            engine.dispose()
+
+    def test_outcome_record_columns_migrate_idempotently(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="articog-outcome-migration-tests-") as directory:
+            engine = create_engine(f"sqlite:///{(Path(directory) / 'legacy.db').as_posix()}")
+            with engine.begin() as connection:
+                connection.execute(
+                    text("CREATE TABLE outcome_records (id VARCHAR(36) PRIMARY KEY)")
+                )
+
+            migrate_outcome_records(engine)
+            migrate_outcome_records(engine)
+
+            columns = {
+                column["name"]
+                for column in inspect(engine).get_columns("outcome_records")
+            }
+            self.assertTrue(
+                {
+                    "creative_version_hash",
+                    "platform_account",
+                    "goal",
+                    "metric_definition",
+                    "observation_horizon",
+                    "spend",
+                    "audience",
+                    "placements",
+                    "consent",
+                    "client_id",
+                    "media_hash",
+                    "version",
+                }.issubset(columns)
+            )
             engine.dispose()
 
 

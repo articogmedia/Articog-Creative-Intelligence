@@ -2,7 +2,7 @@ import json
 import logging
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol, Sequence
+from typing import Literal, Protocol, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -63,6 +63,15 @@ class _StopHoldOutput(BaseModel):
 
     flag_id: str = Field(min_length=1, max_length=64)
     issue: str = Field(min_length=1, max_length=1000)
+    evidence: list[_CreativeMoment] = Field(min_length=1)
+
+
+class _PolicyRiskOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    severity: Literal["HIGH_RISK", "BAN_RISK"]
+    rule: str = Field(min_length=1, max_length=1000)
+    fix: str = Field(min_length=1, max_length=1000)
     evidence: list[_CreativeMoment] = Field(min_length=1)
 
 
@@ -172,7 +181,12 @@ def build_creative_effectiveness_prompt(
         "do not make a legal determination. For material claims, assess whether support is present in "
         "the supplied video/context, not whether an external claim is true. Do not guess product identity "
         "when the supplied context cannot verify it.\n"
-        "Return JSON with exactly two top-level arrays: criteria and stop_hold_flags. Each criterion "
+        "For Meta Ads, return policy_risk_flags for concrete, observable ad-policy risks. "
+        "Use only HIGH_RISK or BAN_RISK, a concise rule, a concrete fix, and timestamped evidence. "
+        "Do not make legal determinations or infer external facts. Use an empty array for Brand Films "
+        "and when no concrete risk is supported.\n"
+        "Return JSON with exactly three top-level arrays: criteria, stop_hold_flags, and "
+        "policy_risk_flags. Each criterion "
         "must contain criterion_id, applicable, not_applicable_reason, rating, evidence, suggested_fix, "
         "question, and moments. For creative-director-marked criteria omit rating and suggested_fix. "
         "Each stop_hold_flag must contain flag_id, issue, and evidence. Use an "
@@ -454,6 +468,30 @@ def _build_assessment_values(
                 "evidence": evidence,
             }
         )
+
+    if video_type != "meta_ad" and batch.policy_risk_flags:
+        issues.append("Brand Films must not return Meta policy-risk flags.")
+    else:
+        policy_risk_flags: list[dict[str, object]] = []
+        for raw in batch.policy_risk_flags:
+            try:
+                flag = _PolicyRiskOutput.model_validate(raw)
+            except ValidationError:
+                issues.append("Gemini returned a malformed Meta policy-risk flag.")
+                continue
+            evidence = _valid_moments(flag.evidence, duration_seconds)
+            if not evidence:
+                issues.append("Gemini returned a Meta policy-risk flag without valid evidence.")
+                continue
+            policy_risk_flags.append(
+                {
+                    "flag_id": "meta_policy_risk",
+                    "label": "Meta policy risk",
+                    "issue": f"{flag.severity}: {flag.rule}. Suggested fix: {flag.fix}",
+                    "evidence": evidence,
+                }
+            )
+        stop_hold_flags.extend(policy_risk_flags)
 
     values: dict[str, object] = {
         "video_type": video_type,

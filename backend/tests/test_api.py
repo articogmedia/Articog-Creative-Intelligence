@@ -34,6 +34,7 @@ from app.services.ai.providers import (
 )
 from app.services.ai.gemini import GeminiProvider
 from app.services.auth import hash_password
+from app.services.rubrics import get_rubric_profile
 
 TEST_PASSWORD = "Correct-Horse-Battery"
 TEST_PASSWORD_HASH = hash_password(TEST_PASSWORD)
@@ -212,6 +213,22 @@ class ReviewApiTests(unittest.TestCase):
         self.assertEqual(fresh_client.post("/api/v1/auth/logout").status_code, 204)
         self.assertEqual(fresh_client.get("/api/v1/auth/me").status_code, 401)
         fresh_client.close()
+
+    def test_audit_log_is_workspace_scoped_and_admin_only(self) -> None:
+        admin_response = self.client.get("/api/v1/audit-logs", headers=self.auth)
+        self.assertEqual(admin_response.status_code, 200, admin_response.text)
+        admin_events = admin_response.json()["events"]
+        self.assertTrue(any(event["action"] == "auth.login" for event in admin_events))
+        self.assertTrue(all(event["actor_email"] != "other-admin@example.test" for event in admin_events))
+        self.assertEqual(
+            self.reviewer_client.get("/api/v1/audit-logs", headers=self.auth).status_code,
+            403,
+        )
+        other_workspace_events = self.other_client.get("/api/v1/audit-logs").json()["events"]
+        self.assertTrue(other_workspace_events)
+        self.assertTrue(
+            all(event["actor_email"] == "other-admin@example.test" for event in other_workspace_events)
+        )
 
     def test_login_rejects_duplicate_email_across_workspaces(self) -> None:
         with SessionLocal() as session:
@@ -988,6 +1005,17 @@ class ReviewApiTests(unittest.TestCase):
             )
             self.assertIsNotNone(stored_decision)
             self.assertEqual(stored_decision.reviewer_user_id, self.admin_user_id)
+        with SessionLocal() as session:
+            audit_actions = {
+                event.action
+                for event in session.scalars(
+                    select(models.AuditLog).where(
+                        models.AuditLog.workspace_id == "workspace-a"
+                    )
+                ).all()
+            }
+        self.assertIn("review.approved", audit_actions)
+        self.assertIn("finding.decision_changed", audit_actions)
         current_approval = self.client.get(
             f"/api/v1/projects/{project['id']}/approval",
             headers=self.auth,
@@ -1274,6 +1302,10 @@ class ReviewApiTests(unittest.TestCase):
             deletion = session.query(models.AssetDeletionLog).one()
             self.assertEqual(deletion.reason, "manual")
             self.assertEqual(deletion.deleted_by_user_id, self.admin_user_id)
+            self.assertEqual(
+                session.query(models.AuditLog).filter_by(action="asset.deleted").count(),
+                1,
+            )
 
         query = parse_qs(signed_path.query)
         query["signature"] = ["0" * 64]
@@ -1298,6 +1330,14 @@ class ReviewApiTests(unittest.TestCase):
         self.assertEqual(validation.status_code, 200)
         self.assertTrue(validation.json()["valid"])
 
+        estimate_response = self.client.get(
+            "/api/v1/jobs/estimate?video_type=meta_ad&duration_seconds=10",
+        )
+        self.assertEqual(estimate_response.status_code, 200, estimate_response.text)
+        estimate = estimate_response.json()
+        self.assertGreater(estimate["estimated_cost_micros"], 0)
+        self.assertGreater(estimate["estimated_duration_seconds"], 0)
+
         job_response = self.client.post(
             f"/api/v1/projects/{project['id']}/jobs",
             headers={**self.auth, "Idempotency-Key": "review-job-key-00001"},
@@ -1309,6 +1349,28 @@ class ReviewApiTests(unittest.TestCase):
             job = session.query(ReviewJob).one()
             self.assertEqual(job.status, "failed")
             self.assertEqual(job.error_code, "QUEUE_NOT_CONFIGURED")
+            self.assertGreater(job.estimated_cost_micros, 0)
+            self.assertGreater(job.estimated_duration_seconds, 0)
+            self.assertGreater(job.cost_limit_micros, 0)
+            self.assertEqual(job.cost_currency, "USD")
+
+        updated_rubric = get_rubric_profile("meta_ad").model_copy(update={"version": 2})
+        with (
+            patch("app.api.routes.jobs.get_rubric_profile", return_value=updated_rubric),
+            patch("app.api.routes.jobs.enqueue_review", return_value="rubric-change-task"),
+        ):
+            updated_job = self.client.post(
+                f"/api/v1/projects/{project['id']}/jobs",
+                headers={**self.auth, "Idempotency-Key": "rubric-version-job-0001"},
+                json={"main_asset_id": asset["id"]},
+            )
+        self.assertEqual(updated_job.status_code, 202, updated_job.text)
+        self.assertEqual(updated_job.json()["rubric_version"], 2)
+        with SessionLocal() as session:
+            self.assertEqual(
+                session.query(models.AuditLog).filter_by(action="rubric.changed").count(),
+                1,
+            )
 
         retained = self.client.delete(f"/api/v1/assets/{asset['id']}", headers=self.auth)
         self.assertEqual(retained.status_code, 409)

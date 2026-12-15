@@ -10,6 +10,7 @@ from app.core.config import get_settings
 from app.core.security import SESSION_COOKIE_NAME, hash_session_token, validate_request_origin
 from app.db.models import LoginAttempt, LoginSession, User, utc_now
 from app.schemas.reviews import AuthLoginRead, AuthLoginRequest, AuthUserRead
+from app.services.audit import record_audit_event
 from app.services.auth import hash_password, normalize_email, verify_password
 
 router = APIRouter(prefix="/auth", tags=["authentication"])
@@ -96,6 +97,15 @@ def login(
         expires_at=now + SESSION_DURATION,
     )
     session.add(login_session)
+    record_audit_event(
+        session,
+        workspace_id=user.workspace_id,
+        actor_user_id=user.id,
+        actor_email=user.email,
+        action="auth.login",
+        entity_type="user",
+        entity_id=user.id,
+    )
     session.commit()
     response.set_cookie(
         key=SESSION_COOKIE_NAME,

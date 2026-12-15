@@ -14,6 +14,7 @@ from app.core.config import get_settings
 from app.schemas.reviews import FindingSeverity, VideoType
 from app.services.media.checks_config import PILOT_THRESHOLDS, TechnicalThresholds
 from app.services.media.ffmpeg import probe_video
+from app.services.media.motion import MotionCutRhythmFailure, measure_motion_cut_rhythm
 
 
 @dataclass(frozen=True)
@@ -78,7 +79,13 @@ def run_technical_checks(
         checks.append(_incomplete("metadata", code, message))
         checks.extend(
             _incomplete(check_id, "METADATA_UNAVAILABLE", "This check requires video metadata.")
-            for check_id in ("black_frames", "frozen_frames", "silence", "loudness")
+            for check_id in (
+                "motion_cut_rhythm",
+                "black_frames",
+                "frozen_frames",
+                "silence",
+                "loudness",
+            )
         )
         return TechnicalChecksReport(metadata={}, findings=[], checks=checks)
 
@@ -105,7 +112,10 @@ def run_technical_checks(
         )
     )
 
-    on_stage("checking_black_frames", 20)
+    on_stage("checking_motion_cut_rhythm", 20)
+    checks.append(_motion_cut_rhythm_check(video_path))
+
+    on_stage("checking_black_frames", 38)
     try:
         black_log = _run_filter(
             video_path,
@@ -152,7 +162,7 @@ def run_technical_checks(
     except MediaCheckFailure as error:
         checks.append(_incomplete("black_frames", error.code, str(error)))
 
-    on_stage("checking_frozen_frames", 38)
+    on_stage("checking_frozen_frames", 50)
     try:
         freeze_log = _run_filter(
             video_path,
@@ -200,7 +210,7 @@ def run_technical_checks(
 
     duration = float(metadata["duration_seconds"])
     if not metadata.get("has_audio", bool(metadata.get("audio_codec"))):
-        on_stage("checking_silence", 58)
+        on_stage("checking_silence", 65)
         findings.append(
             _finding(
                 code="AUDIO_STREAM_MISSING",
@@ -222,7 +232,7 @@ def run_technical_checks(
         )
         on_stage("checking_loudness", 76)
     else:
-        on_stage("checking_silence", 58)
+        on_stage("checking_silence", 65)
         try:
             silence_log = _run_filter(
                 video_path,
@@ -336,6 +346,40 @@ def run_technical_checks(
 
 def serialize_check_results(checks: list[TechnicalCheckResult]) -> list[dict[str, object]]:
     return [asdict(check) for check in checks]
+
+
+def _motion_cut_rhythm_check(video_path: Path) -> TechnicalCheckResult:
+    try:
+        rhythm = measure_motion_cut_rhythm(video_path)
+    except MotionCutRhythmFailure as error:
+        return _incomplete("motion_cut_rhythm", error.code, str(error))
+    return TechnicalCheckResult(
+        check_id="motion_cut_rhythm",
+        status="complete",
+        message=(
+            f"Motion/cut-rhythm check completed; "
+            f"{len(rhythm.cut_timestamps)} cut(s) and "
+            f"{len(rhythm.motion_per_second)} sampled motion interval(s) measured."
+        ),
+        measured_values={
+            "duration_seconds": rhythm.duration_seconds,
+            "cut_timestamps": rhythm.cut_timestamps,
+            "motion_per_second": rhythm.motion_per_second,
+            "hook_motion_score": rhythm.hook_motion_score,
+            "pacing_score": rhythm.pacing_score,
+            "cut_rate_per_minute": rhythm.cut_rate_per_minute,
+            "motion_discontinuities": [
+                {
+                    "frame_index_a": item.frame_index_a,
+                    "frame_index_b": item.frame_index_b,
+                    "diff": item.diff,
+                    "baseline": item.baseline,
+                    "ratio": item.ratio,
+                }
+                for item in rhythm.motion_discontinuities
+            ],
+        },
+    )
 
 
 def _metadata_findings(

@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import ReviewWizard from "./components/ReviewWizard";
 import ReviewReport from "./components/ReviewReport";
+import AdminAuditLog from "./components/AdminAuditLog";
 import FindingThumbnail from "./components/FindingThumbnail";
 import {
   getCurrentUser,
@@ -70,6 +71,68 @@ type Review = {
 
 type DashboardStatusFilter = "all" | "ready" | "must-fix" | "failed" | "incomplete";
 type ReviewTypeFilter = "all" | "Meta Ad" | "Brand Film";
+type EstimatedAttentionNote = {
+  dimension:
+    | "hook_timing"
+    | "information_density"
+    | "repetitive_beats"
+    | "payoff"
+    | "share_rewatch";
+  assessment: "attention_risk" | "potential_strength" | "unclear";
+  start_seconds: number;
+  end_seconds: number;
+  observation: string;
+};
+
+function parseEstimatedAttentionNotes(value: unknown): EstimatedAttentionNote[] {
+  if (
+    typeof value !== "object" ||
+    value === null ||
+    !("notes" in value) ||
+    !Array.isArray(value.notes)
+  ) {
+    return [];
+  }
+  return value.notes.flatMap((item) => {
+    if (
+      typeof item !== "object" ||
+      item === null ||
+      !("dimension" in item) ||
+      !("assessment" in item) ||
+      !("start_seconds" in item) ||
+      !("end_seconds" in item) ||
+      !("observation" in item) ||
+      typeof item.start_seconds !== "number" ||
+      typeof item.end_seconds !== "number" ||
+      typeof item.observation !== "string"
+    ) {
+      return [];
+    }
+    if (
+      item.dimension !== "hook_timing" &&
+      item.dimension !== "information_density" &&
+      item.dimension !== "repetitive_beats" &&
+      item.dimension !== "payoff" &&
+      item.dimension !== "share_rewatch"
+    ) {
+      return [];
+    }
+    if (
+      item.assessment !== "attention_risk" &&
+      item.assessment !== "potential_strength" &&
+      item.assessment !== "unclear"
+    ) {
+      return [];
+    }
+    return [{
+      dimension: item.dimension,
+      assessment: item.assessment,
+      start_seconds: item.start_seconds,
+      end_seconds: item.end_seconds,
+      observation: item.observation,
+    }];
+  });
+}
 
 const navigation: {
   name: "Dashboard" | "New Review" | "Projects";
@@ -397,7 +460,7 @@ export default function Home() {
         const job = await getReviewJob(jobId);
         if (!active) return;
         setDetailJob(job);
-        if (job.status === "completed") {
+        if (job.status === "completed" || job.status === "incomplete") {
           const result = await getFindings(jobId);
           if (!active) return;
           setDetailFindings(result.findings);
@@ -463,6 +526,12 @@ export default function Home() {
   );
   const detailCreativeCheck = detailJob?.check_results_json.find(
     (check) => check.check_id === "creative_effectiveness",
+  );
+  const attentionRiskCheck = detailJob?.check_results_json.find(
+    (check) => check.check_id === "attention_risk",
+  );
+  const estimatedAttentionNotes = parseEstimatedAttentionNotes(
+    attentionRiskCheck?.measured_values,
   );
   const creativeMeasuredValues = detailCreativeCheck?.measured_values;
   const creativeCoverageValue =
@@ -622,6 +691,8 @@ export default function Home() {
       ? `Technical checks are still running (${detailJob.progress}% complete).`
       : detailJob?.status === "failed"
         ? "Technical checks could not finish. Check that the video is playable, then start a new review."
+        : detailJob?.status === "incomplete"
+          ? `The review stopped incomplete${detailJob.error_code === "COST_LIMIT_EXCEEDED" ? " because it reached its configured cost limit" : ""}.`
         : detailJob?.status === "cancelled"
           ? "Technical checks were cancelled. Start a new review to run them again."
           : detailJob?.status === "completed" && incompleteChecks.length > 0
@@ -933,6 +1004,7 @@ export default function Home() {
                 </ol>
               </section>
             </div>
+            {currentUser?.role === "admin" && <AdminAuditLog />}
             <p className="footer-note">
               ARTICOG CREATIVE INTELLIGENCE · INTERNAL PRODUCT PREVIEW · HUMAN REVIEW REMAINS THE FINAL AUTHORITY
             </p>
@@ -1003,6 +1075,59 @@ export default function Home() {
                   {videoError && videoUrl && <p className="error-message" role="alert">{videoError}</p>}
                 </section>
 
+                <section
+                  className="estimated-attention-timeline"
+                  aria-label="Estimated attention timeline"
+                >
+                  <h3 className="section-title">Estimated attention timeline</h3>
+                  <p className="small muted">
+                    Estimated interest-risk markers from the existing attention-risk notes.
+                    This is qualitative, not a virality score, probability or view prediction.
+                  </p>
+                  {estimatedAttentionNotes.length > 0 && videoDuration ? (
+                    <>
+                      <div className="attention-timeline-line" aria-label="Estimated attention markers">
+                        {estimatedAttentionNotes.map((note, index) => {
+                          const position = Math.max(
+                            0,
+                            Math.min(100, (note.start_seconds / videoDuration) * 100),
+                          );
+                          return (
+                            <button
+                              type="button"
+                              className={`attention-timeline-marker ${note.assessment}`}
+                              style={{ left: `${position}%` }}
+                              key={`${note.dimension}-${note.start_seconds}-${index}`}
+                              onClick={() => seekToFinding(note.start_seconds)}
+                              aria-label={`${note.dimension.replaceAll("_", " ")} at ${note.start_seconds.toFixed(2)} seconds: ${note.observation}`}
+                            >
+                              <span>{note.dimension === "share_rewatch" ? "Share / rewatch" : note.dimension.replaceAll("_", " ")}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <ul className="attention-timeline-reasons">
+                        {estimatedAttentionNotes.map((note, index) => (
+                          <li key={`${note.dimension}-${note.start_seconds}-${index}`}>
+                            <button
+                              type="button"
+                              className="finding-time-button"
+                              onClick={() => seekToFinding(note.start_seconds)}
+                            >
+                              {note.start_seconds.toFixed(2)}–{note.end_seconds.toFixed(2)}s
+                            </button>
+                            <span>{note.observation}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </>
+                  ) : (
+                    <p className="small muted">
+                      No estimated attention timeline is available yet.
+                    </p>
+                  )}
+                </section>
+
                 {findingsLoaded && selectedFinding && (
                   <section className="selected-finding-panel" aria-label="Selected finding">
                     <div className="selected-finding-frame">
@@ -1064,6 +1189,7 @@ export default function Home() {
                   onReviewJobStarted={onReviewJobStarted}
                   onCreativeAssessmentUpdated={(updatedJob) => setDetailJob(updatedJob)}
                   currentUserRole={currentUser?.role ?? null}
+                  clientId={currentUser?.workspace_id ?? null}
                   onProjectAssetsDeleted={handleProjectAssetsDeleted}
                   onRightsChecklistState={handleRightsChecklistState}
                   onRetryFindings={() => setDetailRetry((attempt) => attempt + 1)}

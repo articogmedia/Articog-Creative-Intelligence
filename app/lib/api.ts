@@ -120,6 +120,17 @@ export type AssetDeletionLogResponse = {
   deleted_by_user_id: string | null;
 };
 
+export type AuditLogEventResponse = {
+  id: string;
+  actor_user_id: string | null;
+  actor_email: string;
+  action: string;
+  entity_type: string;
+  entity_id: string | null;
+  details_json: Record<string, unknown>;
+  created_at: string;
+};
+
 export type SignedAssetUrlResponse = {
   url: string;
   expires_at: string;
@@ -130,11 +141,23 @@ export type ReviewJobResponse = {
   project_id: string;
   main_asset_id: string;
   rubric_version: number;
-  status: "queued" | "running" | "completed" | "failed" | "cancelled";
+  status: "queued" | "running" | "completed" | "incomplete" | "failed" | "cancelled";
   progress: number;
   stage: string;
   error_code: string | null;
+  cost_micros: number | null;
+  cost_currency: string | null;
+  estimated_cost_micros: number | null;
+  estimated_duration_seconds: number | null;
+  cost_limit_micros: number | null;
   check_results_json: TechnicalCheckResponse[];
+};
+
+export type ReviewEstimateResponse = {
+  estimated_cost_micros: number;
+  cost_limit_micros: number;
+  estimated_duration_seconds: number;
+  cost_currency: string;
 };
 
 export type RubricProfileResponse = {
@@ -160,6 +183,33 @@ export type ReviewApprovalResponse = {
   reviewer_name: string | null;
   reviewer_email: string | null;
   approved_at: string;
+};
+
+export type OutcomeRecordResponse = {
+  id: string;
+  project_id: string;
+  asset_id: string | null;
+  creative_version_hash: string;
+  platform_account: string;
+  goal: string;
+  metric_definition: string;
+  observation_horizon: string;
+  spend: string;
+  audience: string;
+  placements: string;
+  consent: boolean;
+  client_id: string;
+  media_hash: string;
+  version: number;
+  metric_name: string;
+  metric_value: Record<string, unknown>;
+  observed_at: string;
+};
+
+export type OutcomePredictionStatusResponse = {
+  posted_videos_with_outcomes: number;
+  required_posted_videos: number;
+  prediction_available: boolean;
 };
 
 export type TechnicalCheckResponse = {
@@ -405,6 +455,18 @@ export function startReviewJob(
   );
 }
 
+export function getReviewEstimate(
+  videoType: "meta_ad" | "brand_film",
+  durationSeconds: number,
+): Promise<ReviewEstimateResponse> {
+  if (isDemoMode()) return demoUnavailable();
+  const query = new URLSearchParams({
+    video_type: videoType,
+    duration_seconds: String(durationSeconds),
+  });
+  return requestJson(`/jobs/estimate?${query.toString()}`, "GET");
+}
+
 export async function submitReview(
   data: ReviewFormData,
   keys: IdempotencyKeys,
@@ -512,6 +574,11 @@ export function getProjectSummary(): Promise<ProjectSummaryResponse> {
   return requestJson("/projects/summary", "GET");
 }
 
+export function getAuditLog(): Promise<{ events: AuditLogEventResponse[] }> {
+  if (isDemoMode()) return demoUnavailable();
+  return requestJson("/audit-logs?limit=100", "GET");
+}
+
 export function updateProjectContext(
   projectId: string,
   context: Partial<{
@@ -613,6 +680,7 @@ export type FindingResponse = {
     evidence_type: string;
     evidence_class: "A" | "B" | "C" | "D" | "E";
     quote_or_observation: string;
+    reviewer?: string | null;
   }>;
 };
 
@@ -691,6 +759,34 @@ export type VersionFindingMatchResponse = {
 export function getProjectVersionHistory(projectId: string): Promise<VersionHistoryResponse> {
   if (isDemoMode()) return demoValue(demoFixtures.getDemoVersions(projectId));
   return requestJson(`/projects/${projectId}/versions`, "GET");
+}
+
+export function getOutcomeRecords(projectId: string): Promise<OutcomeRecordResponse[]> {
+  if (isDemoMode()) return demoUnavailable();
+  return requestJson(`/projects/${projectId}/outcomes`, "GET");
+}
+
+export function getOutcomePredictionStatus(
+  projectId: string,
+): Promise<OutcomePredictionStatusResponse> {
+  if (isDemoMode()) return demoUnavailable();
+  return requestJson(`/projects/${projectId}/outcomes/prediction-status`, "GET");
+}
+
+export function importOutcomeCsv(
+  projectId: string,
+  assetId: string,
+  clientId: string,
+  csvText: string,
+  consent: boolean,
+): Promise<{ imported_count: number; records: OutcomeRecordResponse[] }> {
+  if (isDemoMode()) return demoUnavailable();
+  return requestJson(`/projects/${projectId}/outcomes/import`, "POST", {
+    asset_id: assetId,
+    client_id: clientId,
+    csv_text: csvText,
+    consent,
+  });
 }
 
 export function compareReviewVersions(

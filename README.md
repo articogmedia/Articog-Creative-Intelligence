@@ -58,6 +58,8 @@ celery -A app.services.jobs.tasks.celery_app beat --loglevel=INFO
 
 The first local OCR/transcription run downloads the selected models into package-managed caches. Pre-warm models before running workers without outbound network access. Set `GEMINI_API_KEY` in `backend/.env` to enable the separate Gemini-based review checks; local scene detection, OCR, and transcription do not require paid inference APIs. The key stays in the backend process. Configure `GEMINI_MODEL`, request timeouts, and Files API upload/processing timeouts as needed.
 
+The review setup estimates cost and processing time from the selected video's duration and configured model prices before submission. Set `GEMINI_MODEL_PRICES_JSON` to current input/output USD prices for `GEMINI_MODEL`, and choose `GEMINI_JOB_COST_LIMIT_USD`; the sample prices in environment examples are illustrative, not provider quotes. Each paid response is metered from returned token usage. A reached cap stops subsequent paid calls and marks the review incomplete.
+
 3. In a second terminal at the project root:
 
 ```powershell
@@ -66,6 +68,21 @@ npm run dev
 ```
 
 Open http://localhost:3000 and sign in with the account created above. API routes, health, media downloads, and application pages require a session; interactive API documentation is disabled.
+
+## Run with Docker Compose
+
+Docker Compose builds the Next.js website and the shared backend image, then starts the API, Redis, Celery worker, and Celery Beat. From the project root, copy `.env.compose.example` to `.env`. Generate a unique signing secret (for example, `python -c "import secrets; print(secrets.token_urlsafe(48))"`) and put it in `ASSET_SIGNING_SECRET` in `.env`; keep this file private. Set `GEMINI_API_KEY` there to enable Gemini checks, and set `ALLOWED_ORIGINS` to a JSON list of trusted website origins. Never put secrets in `NEXT_PUBLIC_*` variables or commit `.env`.
+
+```powershell
+Copy-Item .env.compose.example .env
+# Edit .env and set ASSET_SIGNING_SECRET before starting.
+docker compose up --build -d
+docker compose exec api python -m app.cli create-user --workspace-id local-workspace --email admin@example.com --name "Workspace Admin" --role admin
+```
+
+The create-user command prompts for a password. Open http://localhost:3000 and sign in. Compose health checks cover Redis, the API listener, the worker and Beat broker/worker connectivity, and the website; dependent services wait for healthy prerequisites. The API initializes the configured database before accepting requests. Existing `DATABASE_URL` support is retained: by default, API, worker, and Beat share the persistent `sqlite-data` volume at `/data/articog.db`; for PostgreSQL, set `DATABASE_URL` in `.env` to the same `postgresql+psycopg://...` connection string for every service. The included Redis container is internal to the Compose network; `REDIS_URL` can be overridden for an external broker.
+
+Uploaded files persist in the shared `private-assets` volume. The worker's OCR/transcription model downloads persist in `model-cache`. Back up the SQLite and private-assets volumes together when using the default database. `API_PORT` and `WEB_PORT` can change the published host ports; worker logging can be set with `CELERY_LOG_LEVEL`. This Compose setup does not add a PostgreSQL service, object storage, TLS termination, or production database migration management; configure those separately before production use.
 
 ## Troubleshooting sign-in
 

@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from app.core.config import Settings, get_settings
+from app.services.ai.costs import before_paid_call, record_paid_usage
 from app.services.ai.providers import (
     AIProviderError,
     AIProviderInvalidResponse,
@@ -30,7 +31,7 @@ logger = logging.getLogger("articog.ai.gemini")
 _GEMINI_API_BASE = "https://generativelanguage.googleapis.com"
 _CREATIVE_ASSESSMENT_SCHEMA = {
     "type": "OBJECT",
-    "required": ["criteria", "stop_hold_flags"],
+    "required": ["criteria", "stop_hold_flags", "policy_risk_flags"],
     "properties": {
         "criteria": {
             "type": "ARRAY",
@@ -79,6 +80,33 @@ _CREATIVE_ASSESSMENT_SCHEMA = {
                 "properties": {
                     "flag_id": {"type": "STRING"},
                     "issue": {"type": "STRING"},
+                    "evidence": {
+                        "type": "ARRAY",
+                        "items": {
+                            "type": "OBJECT",
+                            "required": ["start_seconds", "end_seconds", "observation"],
+                            "properties": {
+                                "start_seconds": {"type": "NUMBER"},
+                                "end_seconds": {"type": "NUMBER"},
+                                "observation": {"type": "STRING"},
+                            },
+                        },
+                    },
+                },
+            },
+        },
+        "policy_risk_flags": {
+            "type": "ARRAY",
+            "items": {
+                "type": "OBJECT",
+                "required": ["severity", "rule", "fix", "evidence"],
+                "properties": {
+                    "severity": {
+                        "type": "STRING",
+                        "enum": ["HIGH_RISK", "BAN_RISK"],
+                    },
+                    "rule": {"type": "STRING"},
+                    "fix": {"type": "STRING"},
                     "evidence": {
                         "type": "ARRAY",
                         "items": {
@@ -274,6 +302,7 @@ class GeminiProvider:
             },
         }
         try:
+            before_paid_call()
             async with httpx.AsyncClient(timeout=settings.gemini_timeout_seconds) as client:
                 response = await client.post(
                     url,
@@ -293,7 +322,8 @@ class GeminiProvider:
             raise AIProviderError(f"Gemini rejected the request (HTTP {response.status_code}).")
 
         try:
-            response_body = response.json()
+            response_body = _response_json(response)
+            record_paid_usage(response_body.get("usageMetadata"))
             text = response_body["candidates"][0]["content"]["parts"][0]["text"]
             return FindingBatch.model_validate(json.loads(text))
         except (ValueError, KeyError, IndexError, TypeError) as error:
@@ -482,6 +512,7 @@ class GeminiProvider:
     ) -> dict:
         settings = get_settings()
         try:
+            before_paid_call()
             async with httpx.AsyncClient(timeout=timeout_seconds) as client:
                 response = await client.post(
                     f"{_GEMINI_API_BASE}/v1beta/models/{settings.gemini_model}:generateContent",
@@ -511,7 +542,9 @@ class GeminiProvider:
         except httpx.RequestError as error:
             raise AIProviderUnavailable("Gemini could not be reached for full-video review.") from error
         _raise_for_response(response, failure_message)
-        return _response_json(response)
+        body = _response_json(response)
+        record_paid_usage(body.get("usageMetadata"))
+        return body
 
     async def delete_uploaded_video(self, uploaded_video: UploadedGeminiVideo) -> None:
         await self._delete_uploaded_file(uploaded_video.file_name, get_settings())

@@ -25,6 +25,7 @@ class JobStatus(StrEnum):
     QUEUED = "queued"
     RUNNING = "running"
     COMPLETED = "completed"
+    INCOMPLETE = "incomplete"
     FAILED = "failed"
     CANCELLED = "cancelled"
 
@@ -151,6 +152,45 @@ class LabelRightsChecklistRead(ApiSchema):
     guidance: list[AILabelGuidanceItem] = Field(default_factory=list)
 
 
+class OutcomeCsvImportRequest(ApiSchema):
+    asset_id: UUID
+    client_id: str = Field(min_length=1, max_length=128)
+    csv_text: str = Field(min_length=1, max_length=1_048_576)
+    consent: bool = Field(strict=True)
+
+
+class OutcomeRecordRead(ApiSchema):
+    id: UUID
+    project_id: UUID
+    asset_id: UUID | None
+    creative_version_hash: str
+    platform_account: str
+    goal: str
+    metric_definition: str
+    observation_horizon: str
+    spend: str
+    audience: str
+    placements: str
+    consent: bool
+    client_id: str
+    media_hash: str
+    version: int
+    metric_name: str
+    metric_value: dict[str, Any]
+    observed_at: datetime
+
+
+class OutcomeCsvImportResponse(ApiSchema):
+    imported_count: int
+    records: list[OutcomeRecordRead]
+
+
+class OutcomePredictionStatus(ApiSchema):
+    posted_videos_with_outcomes: int
+    required_posted_videos: int = 100
+    prediction_available: bool
+
+
 class ProjectCreateRequest(ApiSchema):
     name: str = Field(min_length=1, max_length=160)
     video_type: VideoType
@@ -262,6 +302,13 @@ class ReviewJobCreate(ApiSchema):
     main_asset_id: UUID
 
 
+class ReviewEstimateRead(ApiSchema):
+    estimated_cost_micros: int = Field(ge=0)
+    cost_limit_micros: int = Field(ge=0)
+    estimated_duration_seconds: int = Field(ge=0)
+    cost_currency: str = Field(pattern=r"^[A-Z]{3}$")
+
+
 class CreativeDirectorCriterionMark(ApiSchema):
     criterion_id: Literal["emotion", "craft"]
     rating: int | None = Field(default=None, ge=0, le=4, strict=True)
@@ -312,8 +359,26 @@ class ReviewJobRead(ApiSchema):
     error_code: str | None
     cost_micros: int | None
     cost_currency: str | None
+    estimated_cost_micros: int | None
+    estimated_duration_seconds: int | None
+    cost_limit_micros: int | None
     created_at: datetime
     updated_at: datetime
+
+
+class AuditLogRead(ApiSchema):
+    id: UUID
+    actor_user_id: str | None
+    actor_email: str
+    action: str
+    entity_type: str
+    entity_id: str | None
+    details_json: dict[str, Any]
+    created_at: datetime
+
+
+class AuditLogListRead(ApiSchema):
+    events: list[AuditLogRead] = Field(default_factory=list)
 
 
 class ReviewApprovalRead(ApiSchema):
@@ -380,6 +445,7 @@ class Evidence(ApiSchema):
     evidence_type: str = Field(min_length=1, max_length=48)
     evidence_class: EvidenceClass = EvidenceClass.MEASURED
     quote_or_observation: str = Field(min_length=1, max_length=2000)
+    reviewer: str | None = Field(default=None, max_length=120)
 
     @model_validator(mode="after")
     def validate_time_range(self) -> "Evidence":

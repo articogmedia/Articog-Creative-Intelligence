@@ -10,7 +10,7 @@ export type ReviewStatus =
   | "Loading";
 
 export type ReviewStatusInput = {
-  jobStatus: "queued" | "running" | "completed" | "failed" | "cancelled" | null;
+  jobStatus: "queued" | "running" | "completed" | "incomplete" | "failed" | "cancelled" | null;
   mustFixCount: number | null;
   checkStatuses: Record<string, string>;
   creativeCoverage: number | null;
@@ -40,6 +40,7 @@ export function deriveReviewStatus(input: ReviewStatusInput): ReviewStatus {
   if (!input.jobStatus) return "Not started";
   if (input.jobStatus === "queued" || input.jobStatus === "running") return "In Progress";
   if (input.jobStatus === "failed") return "Checks failed";
+  if (input.jobStatus === "incomplete") return "Review incomplete";
   if (input.jobStatus === "cancelled") return "Cancelled";
   if ((input.mustFixCount ?? 0) > 0) return "Fix First";
   if (input.creativeStopHold) return "Stop / hold";

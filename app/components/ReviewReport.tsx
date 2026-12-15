@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import FindingThumbnail from "./FindingThumbnail";
 import {
   getProject,
@@ -24,6 +24,9 @@ import {
   uploadRevisedVersion,
   validateVideoAsset,
   saveLabelRightsChecklist,
+  getOutcomeRecords,
+  getOutcomePredictionStatus,
+  importOutcomeCsv,
   type AILabelGuidanceItem,
   type AssetDeletionLogResponse,
   type AIGeneratedComponent,
@@ -37,6 +40,8 @@ import {
   type RightsCheckStatus,
   type VersionSummaryResponse,
   type UserRole,
+  type OutcomePredictionStatusResponse,
+  type OutcomeRecordResponse,
 } from "../lib/api";
 import { CREATIVE_DIRECTOR_RATING_OPTIONS } from "../reviews/rubrics";
 import {
@@ -119,6 +124,22 @@ type PendingVersionUpload = {
 };
 
 const CREATIVE_DIRECTOR_CRITERION_IDS = ["emotion", "craft"] as const;
+const OUTCOME_CSV_COLUMNS = [
+  "creative_version_hash",
+  "platform_account",
+  "goal",
+  "metric_definition",
+  "observation_horizon",
+  "spend",
+  "audience",
+  "placements",
+  "consent",
+  "client_id",
+  "media_hash",
+  "version",
+  "metric_name",
+  "metric_value",
+] as const;
 const EMPTY_CREATIVE_DIRECTOR_DRAFTS: Record<"emotion" | "craft", CreativeDirectorDraft> = {
   emotion: { rating: "", notApplicable: false, reason: "", suggestedFix: "" },
   craft: { rating: "", notApplicable: false, reason: "", suggestedFix: "" },
@@ -381,6 +402,7 @@ function allRequiredChecksComplete(job: ReviewJobResponse | null): boolean {
 function versionStatusLabel(job: ReviewJobResponse | null): string {
   if (!job) return "Not checked";
   if (job.status === "failed") return "Checks failed";
+  if (job.status === "incomplete") return "Review incomplete";
   if (job.status === "running" || job.status === "queued") return "Checks in progress";
   if (job.status === "cancelled") return "Cancelled";
   return job.check_results_json.some((check) => check.status === "incomplete")
@@ -469,6 +491,7 @@ export default function ReviewReport({
   onReviewJobStarted,
   onCreativeAssessmentUpdated,
   currentUserRole,
+  clientId,
   onProjectAssetsDeleted,
   onRightsChecklistState,
   onRetryFindings,
@@ -491,6 +514,7 @@ export default function ReviewReport({
   onReviewJobStarted: (job: ReviewJobResponse) => void;
   onCreativeAssessmentUpdated: (job: ReviewJobResponse) => void;
   currentUserRole: UserRole | null;
+  clientId: string | null;
   onProjectAssetsDeleted: () => void;
   onRightsChecklistState: (complete: boolean, failed: boolean) => void;
   onRetryFindings: () => void;
@@ -509,6 +533,17 @@ export default function ReviewReport({
   const [versions, setVersions] = useState<VersionSummaryResponse[]>([]);
   const [versionsState, setVersionsState] = useState<"loading" | "loaded" | "error">("loading");
   const [versionsError, setVersionsError] = useState("");
+  const [outcomes, setOutcomes] = useState<OutcomeRecordResponse[]>([]);
+  const [outcomesState, setOutcomesState] = useState<"loading" | "loaded" | "error">("loading");
+  const [outcomesError, setOutcomesError] = useState("");
+  const [predictionStatus, setPredictionStatus] =
+    useState<OutcomePredictionStatusResponse | null>(null);
+  const [outcomeCsvText, setOutcomeCsvText] = useState("");
+  const [outcomeCsvFilename, setOutcomeCsvFilename] = useState("");
+  const [outcomeConsent, setOutcomeConsent] = useState(false);
+  const [outcomeImporting, setOutcomeImporting] = useState(false);
+  const [outcomeImportError, setOutcomeImportError] = useState("");
+  const [outcomeImportMessage, setOutcomeImportMessage] = useState("");
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [versionsRefresh, setVersionsRefresh] = useState(0);
   const [approvalRefresh, setApprovalRefresh] = useState(0);
@@ -556,6 +591,8 @@ export default function ReviewReport({
   const [manualDeleteSaving, setManualDeleteSaving] = useState(false);
   const [manualDeleteError, setManualDeleteError] = useState("");
   const [manualDeleteMessage, setManualDeleteMessage] = useState("");
+  const [pdfExporting, setPdfExporting] = useState(false);
+  const [pdfExportError, setPdfExportError] = useState("");
 
   useEffect(() => {
     setDemoMode(isDemoMode());
@@ -661,6 +698,35 @@ export default function ReviewReport({
       active = false;
     };
   }, [projectId, versionsRefresh]);
+
+  useEffect(() => {
+    let active = true;
+    if (demoMode) {
+      setOutcomes([]);
+      setOutcomesState("loaded");
+      setPredictionStatus(null);
+      return () => {
+        active = false;
+      };
+    }
+    setOutcomesState("loading");
+    setOutcomesError("");
+    Promise.all([getOutcomeRecords(projectId), getOutcomePredictionStatus(projectId)])
+      .then(([records, status]) => {
+        if (!active) return;
+        setOutcomes(records);
+        setPredictionStatus(status);
+        setOutcomesState("loaded");
+      })
+      .catch((error: unknown) => {
+        if (!active) return;
+        setOutcomesState("error");
+        setOutcomesError(displayError(error, "Could not load outcome records."));
+      });
+    return () => {
+      active = false;
+    };
+  }, [demoMode, projectId, versionsRefresh]);
 
   useEffect(() => {
     let active = true;
@@ -868,6 +934,10 @@ export default function ReviewReport({
       });
   const verdictExplanation = job?.status === "failed"
       ? "Checks failed. Resolve the error and run them again."
+      : job?.status === "incomplete"
+        ? job.error_code === "COST_LIMIT_EXCEEDED"
+          ? "The configured per-job cost limit was reached. Further paid calls were stopped; review is incomplete."
+          : "Paid-call usage could not be verified, so further paid calls were stopped and the review is incomplete."
       : job?.status === "cancelled"
         ? "Checks were cancelled and have not completed."
         : rightsFailed
@@ -986,6 +1056,53 @@ export default function ReviewReport({
   ]);
   const currentVersion =
     versions.find((version) => version.asset.id === job?.main_asset_id) ?? null;
+
+  async function selectOutcomeCsv(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    setOutcomeImportError("");
+    setOutcomeImportMessage("");
+    if (!file) return;
+    setOutcomeCsvFilename(file.name);
+    try {
+      setOutcomeCsvText(await file.text());
+    } catch {
+      setOutcomeCsvText("");
+      setOutcomeImportError("Could not read the CSV file.");
+    }
+  }
+
+  async function importOutcomes() {
+    if (!currentVersion || !clientId || !outcomeConsent || !outcomeCsvText) {
+      setOutcomeImportError(
+        "Select a creative version, choose a CSV file, and confirm consent.",
+      );
+      return;
+    }
+    setOutcomeImporting(true);
+    setOutcomeImportError("");
+    setOutcomeImportMessage("");
+    try {
+      const response = await importOutcomeCsv(
+        projectId,
+        currentVersion.asset.id,
+        clientId,
+        outcomeCsvText,
+        true,
+      );
+      setOutcomes((current) => [...response.records, ...current]);
+      setOutcomeImportMessage(`${response.imported_count} outcome record(s) imported.`);
+      setOutcomeCsvText("");
+      setOutcomeCsvFilename("");
+      setOutcomeConsent(false);
+      const status = await getOutcomePredictionStatus(projectId);
+      setPredictionStatus(status);
+    } catch (error: unknown) {
+      setOutcomeImportError(displayError(error, "Could not import outcome records."));
+    } finally {
+      setOutcomeImporting(false);
+    }
+  }
 
   const measuredDuration = job?.check_results_json.find((check) => check.check_id === "metadata")
     ?.measured_values.duration_seconds;
@@ -1365,12 +1482,230 @@ export default function ReviewReport({
       finding.evidence[0]?.end_seconds,
       finding.severity,
       finding.title,
-      finding.evidence.map((item) => item.quote_or_observation).join(" | "),
+      finding.evidence
+        .map((item) => `${item.reviewer ? `${item.reviewer}: ` : ""}${item.quote_or_observation}`)
+        .join(" | "),
       finding.suggested_fix,
       decisionStatuses[finding.id] ?? finding.review_status,
     ]);
     const content = [header, ...rows].map((row) => row.map(csvEscape).join(",")).join("\r\n");
     downloadText(`${fileSafeName(project?.name ?? "review")}-findings.csv`, "text/csv;charset=utf-8", content);
+  }
+
+  async function exportReviewPdf() {
+    if (projectState !== "loaded") return;
+    setPdfExportError("");
+    setPdfExporting(true);
+    try {
+      const { jsPDF } = await import("jspdf");
+      const pdf = new jsPDF({ unit: "pt", format: "a4" });
+      const pageWidth = pdf.internal.pageSize.getWidth();
+      const pageHeight = pdf.internal.pageSize.getHeight();
+      const left = 42;
+      const right = 42;
+      const contentWidth = pageWidth - left - right;
+      let y = 44;
+
+      const clean = (value: unknown): string =>
+        String(value ?? "")
+          .replaceAll("\u2013", "-")
+          .replaceAll("\u2014", "-")
+          .replaceAll("\u2018", "'")
+          .replaceAll("\u2019", "'")
+          .replaceAll("\u2026", "...");
+
+      const ensureSpace = (height: number) => {
+        if (y + height <= pageHeight - 44) return;
+        pdf.addPage();
+        y = 44;
+      };
+
+      const writeText = (text: string, size = 10, bold = false, indent = 0) => {
+        pdf.setFont("helvetica", bold ? "bold" : "normal");
+        pdf.setFontSize(size);
+        const lines = pdf.splitTextToSize(clean(text), contentWidth - indent) as string[];
+        ensureSpace(lines.length * (size * 1.35));
+        pdf.text(lines, left + indent, y, { lineHeightFactor: 1.35 });
+        y += lines.length * (size * 1.35) + 4;
+      };
+
+      const writeHeading = (text: string) => {
+        ensureSpace(26);
+        pdf.setDrawColor(210);
+        pdf.setFillColor(244, 246, 248);
+        pdf.roundedRect(left, y - 15, contentWidth, 24, 3, 3, "FD");
+        pdf.setTextColor(35, 45, 55);
+        pdf.setFont("helvetica", "bold");
+        pdf.setFontSize(12);
+        pdf.text(clean(text), left + 8, y + 2);
+        y += 30;
+      };
+
+      pdf.setTextColor(25, 35, 45);
+      pdf.setFont("helvetica", "bold");
+      pdf.setFontSize(18);
+      pdf.text(clean(project?.name ?? "Review report"), left, y);
+      y += 24;
+      pdf.setFont("helvetica", "normal");
+      pdf.setFontSize(9);
+      pdf.setTextColor(90, 100, 110);
+      pdf.text(`Generated ${new Date().toLocaleString()}`, left, y);
+      y += 18;
+
+      writeHeading("Review summary");
+      writeText(`Status: ${approval ? "Approved" : reviewState}`);
+      writeText(verdictExplanation);
+      writeText(`Must fix: ${counts.must_fix}  |  Should fix: ${counts.should_fix}  |  Can accept: ${counts.can_accept}`);
+      if (approval) {
+        writeText(
+          `Approved by ${approval.reviewer_name ?? approval.reviewer_email ?? approval.reviewer_id} on ${new Date(approval.approved_at).toLocaleString()} for version ${approval.asset_version}.`,
+        );
+      }
+      if (demoMode) writeText("Invented sample report. No real video was uploaded or reviewed.");
+
+      writeHeading("Project");
+      const projectLines = [
+        ["Video type", project?.video_type === "meta_ad" ? "Meta ad" : "Brand film"],
+        ["Version", currentVersion ? `v${currentVersion.asset.version} - ${currentVersion.asset.original_filename}` : "Unavailable"],
+        ["Job status", job?.status ?? "Unavailable"],
+        ["Objective", project?.objective],
+        ["Audience", project?.audience],
+        ["Platform placement", project?.platform_placement],
+        ["Territory", project?.territory],
+        ["Language", project?.language],
+        ["Production stage", project?.production_stage],
+        ["Creative brief", project?.creative_brief],
+      ] as const;
+      projectLines.forEach(([label, value]) => {
+        if (value !== null && value !== undefined && String(value).trim()) {
+          writeText(`${label}: ${String(value).trim()}`);
+        }
+      });
+
+      writeHeading("Check results");
+      if ((job?.check_results_json ?? []).length === 0) {
+        writeText("No check results are available.");
+      } else {
+        (job?.check_results_json ?? []).forEach((check) => {
+          writeText(`${check.check_id}: ${check.status}${check.message ? ` - ${check.message}` : ""}`);
+        });
+      }
+
+      writeHeading("Findings");
+      if (sortedFindings.length === 0) {
+        writeText(findingsLoaded ? "No findings were recorded." : "Findings are not loaded yet.");
+      } else {
+        sortedFindings.forEach((finding, index) => {
+          ensureSpace(70);
+          writeText(`${index + 1}. ${finding.title}`, 11, true);
+          const start = findingStart(finding);
+          writeText(
+            `Severity: ${finding.severity.replaceAll("_", " ")} | Status: ${decisionStatuses[finding.id] ?? finding.review_status}${start !== null ? ` | Time: ${start.toFixed(2)}-${finding.evidence[0]?.end_seconds?.toFixed(2) ?? ""}s` : ""}`,
+          );
+          writeText(`Description: ${finding.description}`);
+          writeText(`Suggested fix: ${finding.suggested_fix || "Unavailable"}`);
+          if ((decisionComments[finding.id] ?? finding.review_comment)?.trim()) {
+            writeText(`Review comment: ${(decisionComments[finding.id] ?? finding.review_comment)?.trim()}`);
+          }
+          if (finding.confidence !== null && finding.confidence !== undefined) {
+            writeText(`Confidence: ${Math.round(finding.confidence * 100)}%`);
+          }
+          if (finding.evidence.length) {
+            finding.evidence.forEach((evidence, evidenceIndex) => {
+              const timing =
+                evidence.start_seconds !== null && evidence.end_seconds !== null
+                  ? `${evidence.start_seconds.toFixed(2)}-${evidence.end_seconds.toFixed(2)}s`
+                  : "Time unavailable";
+              writeText(
+                `Evidence ${evidenceIndex + 1}${evidence.reviewer ? ` · ${evidence.reviewer}` : ""} (${timing}): ${evidence.quote_or_observation}`,
+                9,
+                false,
+                12,
+              );
+            });
+          }
+          y += 6;
+        });
+      }
+
+      writeHeading("Creative effectiveness");
+      if (!creativeAssessment) {
+        writeText("No creative effectiveness assessment is available.");
+      } else {
+        writeText(
+          `Weighted score: ${creativeAssessment.score === null ? "Not scored" : `${creativeAssessment.score.toFixed(1)} / 100`} | Coverage: ${creativeAssessment.coverage.percent.toFixed(1)}% (${creativeAssessment.coverage.scored_weight}/${creativeAssessment.coverage.applicable_weight} applicable weight)`,
+        );
+        if (creativeAssessment.rubric_version !== null) {
+          writeText(`Rubric version: ${creativeAssessment.rubric_version}`);
+        }
+        creativeAssessment.stop_hold_flags.forEach((flag) => {
+          writeText(`Stop / hold - ${flag.label}: ${flag.issue}`, 10, true);
+          flag.evidence.forEach((moment) => {
+            writeText(`${moment.start_seconds.toFixed(2)}-${moment.end_seconds.toFixed(2)}s: ${moment.observation}`, 9, false, 12);
+          });
+        });
+        creativeAssessment.criteria.forEach((criterion) => {
+          const rating = criterion.assessment_status === "not_applicable"
+            ? "Not applicable"
+            : criterion.rating !== null
+              ? `${criterion.rating}/4`
+              : criterion.assessment_status.replaceAll("_", " ");
+          writeText(`${criterion.label} (${criterion.weight}%): ${rating}`, 10, true);
+          if (criterion.description) writeText(criterion.description, 9, false, 12);
+          if (criterion.not_applicable_reason) writeText(`Reason: ${criterion.not_applicable_reason}`, 9, false, 12);
+          if (criterion.suggested_fix) writeText(`Suggested fix: ${criterion.suggested_fix}`, 9, false, 12);
+          criterion.evidence.forEach((moment) => {
+            writeText(`${moment.start_seconds.toFixed(2)}-${moment.end_seconds.toFixed(2)}s: ${moment.observation}`, 9, false, 12);
+          });
+        });
+      }
+
+      writeHeading("Attention risk");
+      if (attentionRiskNotes.length === 0) {
+        writeText(attentionRiskCheck?.message ?? "No attention-risk notes are available.");
+      } else {
+        attentionRiskNotes.forEach((note) => {
+          writeText(
+            `${note.dimension.replaceAll("_", " ")} (${note.assessment.replaceAll("_", " ")}) ${note.start_seconds.toFixed(2)}-${note.end_seconds.toFixed(2)}s: ${note.observation}`,
+          );
+        });
+      }
+
+      writeHeading("Label and rights");
+      writeText(`Checklist status: ${rightsLoadState === "loaded" ? (rightsComplete ? "Confirmed" : "Needs confirmation") : rightsLoadState}`);
+      writeText(`AI-made content: ${rights.ai_generated_content.replaceAll("_", " ")}`);
+      if (rights.ai_generated_components.length) {
+        writeText(`AI-made components: ${rights.ai_generated_components.join(", ")}`);
+      }
+      RIGHTS_ITEMS.forEach(({ key, label }) => {
+        const status = rights[key];
+        writeText(`${label}: ${typeof status === "string" ? status.replaceAll("_", " ") : "Not checked"}`);
+      });
+      rightsGuidance.forEach((item) => {
+        writeText(`${item.label}: ${item.status.replaceAll("_", " ")} - ${item.reason}${item.note ? ` ${item.note}` : ""}`, 9);
+      });
+
+      const pageCount = pdf.getNumberOfPages();
+      for (let page = 1; page <= pageCount; page += 1) {
+        pdf.setPage(page);
+        pdf.setFont("helvetica", "normal");
+        pdf.setFontSize(8);
+        pdf.setTextColor(120, 120, 120);
+        pdf.text(
+          `${project?.name ?? "Review report"} | ${page} / ${pageCount}`,
+          pageWidth - right,
+          pageHeight - 24,
+          { align: "right" },
+        );
+      }
+
+      pdf.save(`${fileSafeName(project?.name ?? "review")}-report.pdf`);
+    } catch (error) {
+      console.error("Could not export review PDF", error);
+      setPdfExportError("Could not create the PDF. Please try again.");
+    } finally {
+      setPdfExporting(false);
+    }
   }
 
   return (
@@ -1396,9 +1731,15 @@ export default function ReviewReport({
             </button>
           )}
         </div>
+        {pdfExportError && <p className="error-message" role="alert">{pdfExportError}</p>}
         <div className="report-export-actions">
-          <button type="button" className="btn ghost" onClick={() => window.print()}>
-            Print / save PDF
+          <button
+            type="button"
+            className="btn ghost"
+            disabled={projectState !== "loaded" || pdfExporting}
+            onClick={() => void exportReviewPdf()}
+          >
+            {pdfExporting ? "Creating PDF…" : "Download PDF"}
           </button>
           <button
             type="button"
@@ -1549,6 +1890,8 @@ export default function ReviewReport({
                   ? "Checks are still running. Findings may appear when they finish."
                   : job?.status === "failed"
                     ? "Checks failed. No complete finding set is available."
+                    : job?.status === "incomplete"
+                      ? "The review stopped incomplete. Loading any findings recorded before it stopped…"
                     : job?.status === "cancelled"
                       ? "Checks were cancelled. No complete finding set is available."
                       : "Loading findings…"}
@@ -1699,6 +2042,7 @@ export default function ReviewReport({
                                   {finding.evidence.length ? finding.evidence.map((evidence) => (
                                     <li key={evidence.id ?? `${finding.id}-${evidence.start_seconds}`}>
                                       {evidence.start_seconds.toFixed(2)}–{evidence.end_seconds.toFixed(2)}s · Class {evidence.evidence_class}:{" "}
+                                      {evidence.reviewer ? `${evidence.reviewer}: ` : ""}
                                       {evidence.quote_or_observation}
                                     </li>
                                   )) : <li>Evidence is unavailable.</li>}
@@ -2521,10 +2865,10 @@ export default function ReviewReport({
                         </ul>
                       ) : (
                         <p className="small muted">
-                          {version.job?.status === "completed" &&
+                          {(version.job?.status === "completed" || version.job?.status === "incomplete") &&
                           version.job.check_results_json.some((check) => check.status === "incomplete")
                             ? "No findings recorded; some checks remain incomplete."
-                            : version.job?.status === "completed"
+                            : version.job?.status === "completed" || version.job?.status === "incomplete"
                               ? "No findings recorded for this version."
                             : "Findings are unavailable until checks complete."}
                         </p>
@@ -2536,6 +2880,103 @@ export default function ReviewReport({
             ) : (
               <p className="small muted">Choose two different versions to preview them side by side.</p>
             )}
+          </div>
+        )}
+      </section>
+
+      <section className="report-rubric outcome-record-panel" aria-label="Posted outcome records">
+        <div className="section-heading">
+          <h3 className="section-title">Posted outcome records</h3>
+          <span className="small muted">Exact creative version required</span>
+        </div>
+        <p className="small muted">
+          Import authorized manual exports with consent. Each record is linked to the selected
+          creative version hash, media hash, project, client and version. No virality score,
+          probability or view prediction is generated.
+        </p>
+        <div className="outcome-prediction-status" role="status">
+          <strong>Prediction unavailable</strong>
+          <span className="small muted">
+            {predictionStatus
+              ? `${predictionStatus.posted_videos_with_outcomes} of ${predictionStatus.required_posted_videos} posted videos with outcomes`
+              : "Loading posted-video outcome count…"}
+          </span>
+        </div>
+        <p className="small muted">
+          Required CSV columns: {OUTCOME_CSV_COLUMNS.join(", ")}.
+        </p>
+        <div className="outcome-import-controls">
+          <label className="btn ghost upload-version-button">
+            {outcomeCsvFilename || "Choose outcome CSV"}
+            <input
+              className="visually-hidden"
+              type="file"
+              accept=".csv,text/csv"
+              disabled={demoMode || outcomeImporting || !currentVersion}
+              onChange={(event) => void selectOutcomeCsv(event)}
+            />
+          </label>
+          <label className="outcome-consent">
+            <input
+              type="checkbox"
+              checked={outcomeConsent}
+              disabled={demoMode || outcomeImporting}
+              onChange={(event) => setOutcomeConsent(event.target.checked)}
+            />
+            I have consent to import these authorized outcome records.
+          </label>
+          <button
+            type="button"
+            className="btn primary"
+            disabled={
+              demoMode ||
+              outcomeImporting ||
+              !currentVersion ||
+              !clientId ||
+              !outcomeConsent ||
+              !outcomeCsvText
+            }
+            onClick={() => void importOutcomes()}
+          >
+            {outcomeImporting ? "Importing…" : "Import outcomes"}
+          </button>
+        </div>
+        {outcomeImportError && <p className="error-message" role="alert">{outcomeImportError}</p>}
+        {outcomeImportMessage && <p className="small muted" role="status">{outcomeImportMessage}</p>}
+        {outcomesState === "loading" ? (
+          <p className="small muted" role="status">Loading outcome records…</p>
+        ) : outcomesState === "error" ? (
+          <p className="error-message" role="alert">{outcomesError}</p>
+        ) : outcomes.length === 0 ? (
+          <p className="small muted">No posted outcome records have been imported.</p>
+        ) : (
+          <div className="outcome-record-table-wrapper">
+            <table className="outcome-record-table">
+              <thead>
+                <tr>
+                  <th>Version</th>
+                  <th>Platform / account</th>
+                  <th>Goal</th>
+                  <th>Metric</th>
+                  <th>Observation horizon</th>
+                  <th>Consent</th>
+                  <th>Creative version hash</th>
+                </tr>
+              </thead>
+              <tbody>
+                {outcomes.map((record) => (
+                  <tr key={record.id}>
+                    <td>v{record.version}</td>
+                    <td>{record.platform_account}</td>
+                    <td>{record.goal}</td>
+                    <td>{record.metric_name}</td>
+                    <td>{record.observation_horizon}</td>
+                    <td>{record.consent ? "Confirmed" : "Missing"}</td>
+                    <td className="hash-cell">{record.creative_version_hash}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         )}
       </section>

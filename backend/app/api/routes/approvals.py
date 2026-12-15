@@ -23,6 +23,7 @@ from app.db.models import (
     utc_now,
 )
 from app.schemas.reviews import AssetCategory, ReviewApprovalRead
+from app.services.audit import record_audit_event
 from app.services.projects import get_project
 
 router = APIRouter(tags=["human approval"])
@@ -215,6 +216,15 @@ def approve_review(
         approval.reviewer_id = reviewer.user_id
         approval.reviewer_user_id = reviewer.user_id
         approval.approved_at = utc_now()
+    record_audit_event(
+        session,
+        workspace_id=workspace.workspace_id,
+        actor_user_id=reviewer.user_id,
+        action="review.approved",
+        entity_type="review",
+        entity_id=job.id,
+        details={"project_id": job.project_id, "asset_version": asset.version},
+    )
     session.commit()
     return ReviewApprovalRead(
         project_id=approval.project_id,

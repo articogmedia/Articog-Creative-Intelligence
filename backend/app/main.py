@@ -6,12 +6,14 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.api.routes.approvals import router as approvals_router
+from app.api.routes.audit import router as audit_router
 from app.api.routes.auth import router as auth_router
 from app.api.routes.assets import router as assets_router
 from app.api.routes.findings import router as findings_router
 from app.api.routes.health import router as health_router
 from app.api.routes.jobs import router as jobs_router
 from app.api.routes.label_rights import router as label_rights_router
+from app.api.routes.outcomes import router as outcomes_router
 from app.api.routes.projects import router as projects_router
 from app.api.routes.retention import router as retention_router
 from app.api.routes.rubrics import router as rubrics_router
@@ -68,5 +70,7 @@ for router in (
     versions_router,
     retention_router,
     rubrics_router,
+    audit_router,
+    outcomes_router,
 ):
     app.include_router(router, prefix="/api/v1")

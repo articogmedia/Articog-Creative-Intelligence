@@ -1,18 +1,22 @@
 import logging
 from uuid import UUID
 
-from fastapi import APIRouter, Header, HTTPException, Response, status
+from fastapi import APIRouter, Header, HTTPException, Query, Response, status
 from sqlalchemy import select
 
 from app.api.deps import SessionDep, WorkspaceDep
-from app.db.models import Asset, Project, ReviewJob
+from app.db.models import Asset, Project, ReviewJob, Rubric
 from app.schemas.reviews import (
     CreativeDirectorAssessmentUpdate,
     JobStatus,
+    ReviewEstimateRead,
     ReviewJobCreate,
     ReviewJobRead,
+    VideoType,
 )
 from app.services.ai.creative_effectiveness import apply_creative_director_marks
+from app.services.ai.costs import CostConfigurationError, estimate_review_cost
+from app.services.audit import record_audit_event
 from app.services.approvals import invalidate_project_approval
 from app.services.jobs.queue import QueueUnavailable, cancel_review, enqueue_review
 from app.services.projects import get_project
@@ -20,6 +24,32 @@ from app.services.rubrics import RubricConfigurationError, get_rubric_profile
 
 router = APIRouter(tags=["review jobs"])
 logger = logging.getLogger("articog.api.jobs")
+
+
+@router.get("/jobs/estimate", response_model=ReviewEstimateRead)
+def estimate_review_job(
+    workspace: WorkspaceDep,
+    video_type: VideoType = Query(),
+    duration_seconds: float = Query(gt=0, le=86_400),
+) -> ReviewEstimateRead:
+    del workspace, video_type
+    try:
+        estimate = estimate_review_cost(duration_seconds)
+    except CostConfigurationError as error:
+        logger.exception("Could not estimate review cost because model prices are invalid.")
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "code": "MODEL_PRICES_UNAVAILABLE",
+                "message": "Configure valid prices for the selected Gemini model before starting a review.",
+            },
+        ) from error
+    return ReviewEstimateRead(
+        estimated_cost_micros=estimate.estimated_cost_micros,
+        cost_limit_micros=estimate.cost_limit_micros,
+        estimated_duration_seconds=estimate.estimated_duration_seconds,
+        cost_currency=estimate.cost_currency,
+    )
 
 
 @router.post(
@@ -82,6 +112,67 @@ def start_review_job(
         raise HTTPException(status_code=404, detail={"code": "MAIN_VIDEO_NOT_FOUND"})
     if not asset.validated:
         raise HTTPException(status_code=409, detail={"code": "MAIN_VIDEO_NOT_VALIDATED"})
+    duration_seconds = (
+        asset.metadata_json.get("duration_seconds")
+        if isinstance(asset.metadata_json, dict)
+        else None
+    )
+    if not isinstance(duration_seconds, (int, float)) or isinstance(duration_seconds, bool):
+        raise HTTPException(status_code=409, detail={"code": "VIDEO_METADATA_UNAVAILABLE"})
+    try:
+        estimate = estimate_review_cost(float(duration_seconds))
+    except (CostConfigurationError, ValueError) as error:
+        logger.exception("Could not configure review cost estimate for project %s.", project.id)
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "code": "REVIEW_COST_CONFIGURATION_INVALID",
+                "message": "Review pricing and cost-limit configuration must be valid before starting a review.",
+            },
+        ) from error
+
+    previous_rubric = session.scalar(
+        select(Rubric)
+        .where(
+            Rubric.workspace_id == workspace.workspace_id,
+            Rubric.video_type == project.video_type,
+        )
+        .order_by(Rubric.version.desc())
+        .limit(1)
+    )
+    current_rubric = session.scalar(
+        select(Rubric).where(
+            Rubric.workspace_id == workspace.workspace_id,
+            Rubric.video_type == project.video_type,
+            Rubric.version == rubric_version,
+        )
+    )
+    if current_rubric is None:
+        session.add(
+            Rubric(
+                workspace_id=workspace.workspace_id,
+                video_type=project.video_type,
+                version=rubric_version,
+                criteria_json=[
+                    criterion.model_dump(mode="json")
+                    for criterion in get_rubric_profile(project.video_type).criteria
+                ],
+            )
+        )
+    if previous_rubric is not None and previous_rubric.version != rubric_version:
+        record_audit_event(
+            session,
+            workspace_id=workspace.workspace_id,
+            actor_user_id=workspace.user_id,
+            action="rubric.changed",
+            entity_type="rubric",
+            entity_id=f"{project.video_type}:v{rubric_version}",
+            details={
+                "video_type": project.video_type,
+                "previous_version": previous_rubric.version,
+                "version": rubric_version,
+            },
+        )
 
     job = ReviewJob(
         workspace_id=workspace.workspace_id,
@@ -89,6 +180,11 @@ def start_review_job(
         main_asset_id=asset.id,
         idempotency_key=idempotency_key,
         rubric_version=rubric_version,
+        cost_micros=0,
+        cost_currency=estimate.cost_currency,
+        estimated_cost_micros=estimate.estimated_cost_micros,
+        estimated_duration_seconds=estimate.estimated_duration_seconds,
+        cost_limit_micros=estimate.cost_limit_micros,
     )
     session.add(job)
     session.commit()

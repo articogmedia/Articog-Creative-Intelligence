@@ -1,6 +1,7 @@
 import asyncio
 import hashlib
 import logging
+import re
 from pathlib import Path
 
 from celery import Celery
@@ -13,6 +14,11 @@ from app.db.session import SessionLocal
 from app.schemas.reviews import AssetCategory, JobStatus
 from app.services.ai.providers import FindingOutput
 from app.services.ai.creative_effectiveness import CreativeEffectivenessOutcome
+from app.services.ai.costs import (
+    ReviewJobCostTracker,
+    reset_cost_tracker,
+    set_cost_tracker,
+)
 from app.services.ai.full_video_review import (
     FullVideoAssessmentOutcome,
     run_full_video_assessments,
@@ -87,6 +93,8 @@ def process_review_job(job_id: str) -> None:
         job = session.get(ReviewJob, job_id)
         if job is None:
             return
+        cost_tracker: ReviewJobCostTracker | None = None
+        cost_context_token = None
         try:
             project = session.scalar(
                 select(Project).where(
@@ -109,6 +117,12 @@ def process_review_job(job_id: str) -> None:
                 raise ReviewJobProcessingError("VIDEO_ASSET_NOT_VALIDATED", "The main video is not validated.")
 
             video_path = _private_asset_path(asset.storage_key)
+            job.cost_micros = job.cost_micros or 0
+            job.cost_currency = "USD"
+            if job.cost_limit_micros is None:
+                job.cost_limit_micros = int(get_settings().gemini_job_cost_limit_usd * 1_000_000)
+            cost_tracker = ReviewJobCostTracker(session, job, job.cost_limit_micros)
+            cost_context_token = set_cost_tracker(cost_tracker)
 
             def update_stage(stage: str, progress: int) -> None:
                 session.refresh(job)
@@ -223,6 +237,7 @@ def process_review_job(job_id: str) -> None:
                 visual_review,
                 full_video_assessment.creative_effectiveness,
                 full_video_assessment,
+                cost_tracker,
             )
         except ReviewCancelled:
             session.refresh(job)
@@ -238,6 +253,9 @@ def process_review_job(job_id: str) -> None:
             session.rollback()
             _fail_job(session, job, "REVIEW_PROCESSING_FAILED")
             raise
+        finally:
+            if cost_context_token is not None:
+                reset_cost_tracker(cost_context_token)
 
 
 def _private_asset_path(storage_key: str) -> Path:
@@ -258,6 +276,7 @@ def _save_report(
     visual_review: VisualReviewOutcome,
     creative_effectiveness: CreativeEffectivenessOutcome,
     full_video_assessment: FullVideoAssessmentOutcome,
+    cost_tracker: ReviewJobCostTracker | None = None,
 ) -> None:
     session.refresh(job)
     if job.status == JobStatus.CANCELLED.value:
@@ -327,10 +346,15 @@ def _save_report(
     if len(existing_keys) > initial_finding_count:
         invalidate_project_approval(session, job.workspace_id, job.project_id)
 
-    job.status = JobStatus.COMPLETED.value
-    job.stage = "completed"
+    if cost_tracker is not None and cost_tracker.blocked:
+        job.status = JobStatus.INCOMPLETE.value
+        job.stage = "incomplete"
+        job.error_code = cost_tracker.failure_code or "COST_LIMIT_EXCEEDED"
+    else:
+        job.status = JobStatus.COMPLETED.value
+        job.stage = "completed"
+        job.error_code = None
     job.progress = 100
-    job.error_code = None
     session.commit()
 
 
@@ -344,11 +368,45 @@ def _save_visual_findings(
 ) -> None:
     for draft in findings:
         first_evidence = draft.evidence[0]
+        reviewer = _finding_reviewer(draft.code, category)
         dedupe_key = _finding_key(
             draft.code,
             first_evidence.start_seconds,
             first_evidence.end_seconds,
         )
+        matching_finding = _overlapping_finding_from_another_reviewer(
+            session,
+            job,
+            draft.code,
+            draft.title,
+            first_evidence.start_seconds,
+            first_evidence.end_seconds,
+            reviewer,
+        )
+        if matching_finding is not None:
+            for item in draft.evidence:
+                if not any(
+                    existing.reviewer == reviewer
+                    and existing.start_seconds == item.start_seconds
+                    and existing.end_seconds == item.end_seconds
+                    and existing.quote_or_observation == item.quote_or_observation
+                    for existing in matching_finding.evidence
+                ):
+                    session.add(
+                        EvidenceRecord(
+                            workspace_id=job.workspace_id,
+                            finding_id=matching_finding.id,
+                            asset_id=asset.id,
+                            start_seconds=item.start_seconds,
+                            end_seconds=item.end_seconds,
+                            evidence_type=item.evidence_type,
+                            evidence_class=item.evidence_class.value,
+                            quote_or_observation=item.quote_or_observation,
+                            reviewer=reviewer,
+                        )
+                    )
+            existing_keys.add(dedupe_key)
+            continue
         if dedupe_key in existing_keys:
             continue
         finding = Finding(
@@ -378,9 +436,70 @@ def _save_visual_findings(
                     evidence_type=item.evidence_type,
                     evidence_class=item.evidence_class.value,
                     quote_or_observation=item.quote_or_observation,
+                    reviewer=reviewer,
                 )
             )
         existing_keys.add(dedupe_key)
+
+
+def _overlapping_finding_from_another_reviewer(
+    session: Session,
+    job: ReviewJob,
+    code: str,
+    title: str,
+    start_seconds: float,
+    end_seconds: float,
+    reviewer: str,
+) -> Finding | None:
+    session.flush()
+    candidates = session.scalars(
+        select(Finding)
+        .join(EvidenceRecord, EvidenceRecord.finding_id == Finding.id)
+        .where(
+            Finding.workspace_id == job.workspace_id,
+            Finding.job_id == job.id,
+            EvidenceRecord.start_seconds <= end_seconds,
+            EvidenceRecord.end_seconds >= start_seconds,
+        )
+        .order_by(Finding.created_at, Finding.id)
+    ).unique().all()
+    return next(
+        (
+            candidate
+            for candidate in candidates
+            if (candidate.code == code or _normalized_issue(candidate.title) == _normalized_issue(title))
+            and any(item.reviewer is not None and item.reviewer != reviewer for item in candidate.evidence)
+        ),
+        None,
+    )
+
+
+def _normalized_issue(value: str) -> str:
+    return re.sub(r"\W+", " ", value.casefold()).strip()
+
+
+def _finding_reviewer(code: str, category: str) -> str:
+    prefixes = {
+        "VISUAL_CHARACTERS_": "Visual: characters",
+        "VISUAL_PRODUCT_BRAND_": "Visual: product and brand",
+        "VISUAL_OBJECTS_": "Visual: objects",
+        "VISUAL_HANDS_CONTACT_": "Visual: hands and contact",
+        "VISUAL_PLACE_LIGHT_": "Visual: place and light",
+        "VISUAL_VISIBLE_TEXT_": "Visual: visible text",
+        "VISUAL_COUNTRY_DETAILS_": "Visual: country details",
+        "ORDER_OF_EVENTS_": "Full video: order of events",
+        "SPEECH_LIPSYNC_": "Full video: speech and lip-sync",
+        "SPEECH_TRANSCRIPTION_": "Local: speech transcription",
+    }
+    focus = next(
+        (name for prefix, name in prefixes.items() if code.startswith(prefix)),
+        "review findings",
+    )
+    return {
+        "technical": "Technical checks",
+        "visual": f"Visual reviewer: {focus}",
+        "review": f"Full-video reviewer: {focus}",
+    }.get(category, "Review")
 
 
 def _finding_key(code: str, start_seconds: float, end_seconds: float) -> str:

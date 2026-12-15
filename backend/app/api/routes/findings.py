@@ -13,6 +13,7 @@ from app.schemas.reviews import (
     ReviewerDecisionUpdate,
 )
 from app.services.approvals import invalidate_project_approval
+from app.services.audit import record_audit_event
 
 router = APIRouter(tags=["findings and evidence"])
 
@@ -63,6 +64,7 @@ def _read_finding(
                 "evidence_type": item.evidence_type,
                 "evidence_class": item.evidence_class,
                 "quote_or_observation": item.quote_or_observation,
+                "reviewer": item.reviewer,
             }
             for item in finding.evidence
         ],
@@ -132,6 +134,7 @@ def update_reviewer_decision(
         )
     )
     changed = decision is None
+    previous_decision = decision.decision if decision is not None else None
     if decision is None:
         decision = ReviewerDecision(
             workspace_id=workspace.workspace_id,
@@ -157,6 +160,18 @@ def update_reviewer_decision(
         job = session.get(ReviewJob, finding.job_id)
         if job is not None:
             invalidate_project_approval(session, workspace.workspace_id, job.project_id)
+        record_audit_event(
+            session,
+            workspace_id=workspace.workspace_id,
+            actor_user_id=workspace.user_id,
+            action="finding.decision_changed",
+            entity_type="finding",
+            entity_id=finding.id,
+            details={
+                "previous_decision": previous_decision,
+                "decision": payload.decision.value,
+            },
+        )
     session.commit()
     session.refresh(decision)
     reviewer = decision.reviewer_user

@@ -25,7 +25,7 @@ uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 
 The account command prompts for a password and confirmation; passwords must be at least 12 characters. There is no public signup endpoint. Provision additional users with `python -m app.cli create-user` and one of the `admin`, `reviewer`, or `editor` roles. Users in the same workspace share its projects. To keep existing local data, create a user with the workspace ID previously associated with that data.
 
-Passwords are hashed with scrypt. Successful login creates an opaque server-side session with a 12-hour lifetime and an HttpOnly, SameSite=Lax cookie; the cookie is Secure in production. Five failed login attempts per email in a rolling 15-minute window are rate limited. Only reviewers and admins may approve a report; only admins may manage retention or manually delete project files. Human review decisions and approvals record the authenticated user's ID and, for new actions, their display name/email are returned with the record.
+Passwords are hashed with scrypt. Successful login creates an opaque server-side session with a 12-hour lifetime and an HttpOnly, SameSite=Lax cookie; the cookie is Secure in production. Five failed login attempts per email in a rolling 15-minute window are rate limited. Only reviewers and admins may approve a report; only admins may manage retention or manually delete project files. Human review decisions and approvals record the authenticated user's ID and, for new actions, their display name/email are returned with the record. Audit events for successful logins, approvals, finding-decision changes, newly activated rubric versions, and asset deletions are retained per workspace and visible to admins through the dashboard and `GET /api/v1/audit-logs`.
 
 The worker installs PySceneDetect, Faster Whisper, PaddleOCR, and the CPU PaddlePaddle runtime from `requirements.txt`. Scene-selected frames are processed locally with PaddleOCR, and extracted audio is transcribed locally with Faster Whisper before comparison with the approved script. On first use, the worker downloads the audited model families into package-managed caches; allow outbound access during warm-up or pre-populate those caches for offline workers. Model download or inference failures produce `incomplete` checks. See [DEPENDENCIES.md](../docs/DEPENDENCIES.md) for audited versions, licenses, and model references. These local checks do not replace Gemini-based full-video continuity, speech/lip-sync, creative-effectiveness, or attention-risk checks.
 
@@ -74,6 +74,8 @@ Audio is not evaluated by the frame-based visual pass, while the creative-effect
 
 Set `GEMINI_API_KEY` in `backend/.env` to enable visual, creative-effectiveness, order-of-events, speech/lip-sync, and attention-risk checks. The key stays in the backend process and is never sent to the browser. `GEMINI_MODEL` and the `GEMINI_*_TIMEOUT_SECONDS` settings control model requests, Files API uploads, and video processing.
 
+Before creating a paid review, the API estimates its cost and processing time using the validated video duration and `GEMINI_MODEL_PRICES_JSON`. Configure current input/output USD prices per million tokens for the selected model; the values in `.env.example` are illustrative and must be replaced with current provider pricing. `GEMINI_JOB_COST_LIMIT_USD` snapshots a per-job paid-call limit at job creation. Actual token usage is metered after each paid generate-content response; once the cap is reached, subsequent paid calls are blocked and the job is marked `incomplete`. A provider response that omits billable token usage also blocks later paid calls and marks the job incomplete rather than treating unknown usage as free. Estimates are planning guidance, not a provider quote. `REVIEW_ESTIMATE_FIXED_SECONDS` and `REVIEW_ESTIMATE_SECONDS_PER_VIDEO_MINUTE` configure the time estimate.
+
 `python -m app.db.init_db` preserves existing local SQLite project/job data, creates account/session and deletion-log tables, defaults existing projects to 30-day retention, and adds nullable user-attribution fields while keeping older review records readable. It also applies the existing finding, evidence, and check-result migrations. Do not delete the database to upgrade it. `Base.metadata.create_all` plus these local migrations is not a substitute for reviewed deployment migrations.
 
 ## API surface
@@ -98,6 +100,7 @@ All paths below are prefixed with `/api/v1`. Interactive OpenAPI documentation i
 | `DELETE` | `/assets/{asset_id}` | Admin-only delete with `X-Confirm-Delete: yes` |
 | `POST` | `/projects/{project_id}/jobs` | Validate video and request an idempotent queued review |
 | `GET` | `/rubrics` | Read validated, versioned review rubric profiles |
+| `GET` | `/jobs/estimate?video_type=meta_ad&duration_seconds=15` | Estimate review cost and time before starting |
 | `GET` | `/jobs/{job_id}` | Read job status, stage, progress, per-check completeness and cost fields |
 | `POST` | `/jobs/{job_id}/cancel` | Request cancellation |
 | `POST` | `/jobs/{job_id}/retry` | Retry a failed job |
@@ -106,6 +109,7 @@ All paths below are prefixed with `/api/v1`. Interactive OpenAPI documentation i
 | `GET` | `/projects/{project_id}/approval` | Read a current version-bound human approval, if any |
 | `POST` | `/jobs/{job_id}/approval` | Approve a report currently requiring human review |
 | `GET` | `/projects/{project_id}/versions/compare?before=1&after=2` | Compare uploaded versions and any persisted findings |
+| `GET` | `/audit-logs` | Admin-only, workspace-scoped audit history |
 
 Login is at `POST /auth/login`; `POST /auth/logout` revokes the current session, and `GET /auth/me` returns the authenticated user. All other API requests require the HttpOnly session cookie. Mutating create/upload/job requests require an `Idempotency-Key`. Projects and assets are scoped to the authenticated user's workspace. Local files are stored outside the static web root under `PRIVATE_STORAGE_DIR`, with opaque filenames; original names and storage keys are not returned as public paths.
 
@@ -133,7 +137,7 @@ The API and Next.js client are connected through a same-origin server-side proxy
 - Faster Whisper and PaddleOCR inference run locally on CPU. Their timestamped transcript and position-bearing OCR results are persisted with review checks; scripted comparisons and safe-zone overlaps should be confirmed by a human reviewer.
 - Local filesystem storage is implemented with signed URLs and configurable retention/deletion. S3-compatible private object storage, malware scanning, and production key rotation remain deployment work.
 - Session authentication is implemented for individual users, but federated identity/OIDC and production deployment hardening remain future work.
-- Cost fields and idempotency are modeled, but cost metering and robust cross-process migrations/transactions need production integration.
+- Per-job model usage is metered from provider token-usage responses and capped; input/output prices and estimate assumptions must be kept current with the provider's published rates.
 
 ## Environment variables
 
@@ -148,5 +152,7 @@ See [.env.example](./.env.example). Important values:
 - `DATABASE_URL`: account and session storage is in the configured application database.
 - `REDIS_URL`: optional Redis broker URL for Celery.
 - `GEMINI_API_KEY`, `GEMINI_MODEL`, `GEMINI_TIMEOUT_SECONDS`: server-only provider configuration.
+- `GEMINI_MODEL_PRICES_JSON`, `GEMINI_JOB_COST_LIMIT_USD`: configured model token prices and per-job spending cap.
+- `REVIEW_ESTIMATE_FIXED_SECONDS`, `REVIEW_ESTIMATE_SECONDS_PER_VIDEO_MINUTE`: estimate display assumptions.
 - `MAX_VISUAL_REFERENCE_FILE_BYTES`, `MAX_VISUAL_REFERENCE_TOTAL_BYTES`, `MAX_APPROVED_SCRIPT_BYTES`: limits for files included in Gemini requests and script extraction.
 - `FFMPEG_BIN`, `FFPROBE_BIN`, `MEDIA_TIMEOUT_SECONDS`: media tool configuration.

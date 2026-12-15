@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState, type ChangeEvent } from "react";
 import {
   getProject,
+  getReviewEstimate,
   getRubrics,
   isDemoMode,
   retryReviewJob,
@@ -11,6 +12,7 @@ import {
   ReviewSubmissionError,
   type SubmissionProgress,
   type SubmissionResult,
+  type ReviewEstimateResponse,
   type RubricProfileResponse,
 } from "../lib/api";
 import {
@@ -251,6 +253,10 @@ export default function ReviewWizard({
   const [submissionProgress, setSubmissionProgress] = useState<SubmissionProgress | null>(null);
   const [submissionResult, setSubmissionResult] = useState<SubmissionResult | null>(null);
   const [partialSubmission, setPartialSubmission] = useState<ReviewSubmissionError | null>(null);
+  const [reviewEstimate, setReviewEstimate] = useState<ReviewEstimateResponse | null>(null);
+  const [estimateState, setEstimateState] = useState<"loading" | "ready" | "error">("loading");
+  const [estimateError, setEstimateError] = useState("");
+  const selectedVideo = data.assets["Main video"][0]?.file ?? null;
   const idempotencyKeys = useRef({
     project: "",
     job: "",
@@ -270,6 +276,63 @@ export default function ReviewWizard({
     setDemoMode(isDemoMode());
     void loadRubrics();
   }, [loadRubrics]);
+
+  useEffect(() => {
+    let active = true;
+    let objectUrl: string | null = null;
+    setReviewEstimate(null);
+    setEstimateError("");
+    if (demoMode || !selectedVideo || !data.videoType) {
+      setEstimateState("loading");
+      return () => {
+        active = false;
+      };
+    }
+
+    setEstimateState("loading");
+    objectUrl = URL.createObjectURL(selectedVideo);
+    const video = document.createElement("video");
+    video.preload = "metadata";
+    video.onloadedmetadata = () => {
+      if (!Number.isFinite(video.duration) || video.duration <= 0) {
+        if (active) {
+          setEstimateError("The selected video duration could not be read.");
+          setEstimateState("error");
+        }
+        return;
+      }
+      const videoType = data.videoType === "Meta Ad" ? "meta_ad" : "brand_film";
+      void getReviewEstimate(videoType, video.duration)
+        .then((estimate) => {
+          if (active) {
+            setReviewEstimate(estimate);
+            setEstimateState("ready");
+          }
+        })
+        .catch((error: unknown) => {
+          if (active) {
+            setEstimateError(
+              error instanceof Error ? error.message : "The review estimate could not be loaded.",
+            );
+            setEstimateState("error");
+          }
+        });
+    };
+    video.onerror = () => {
+      if (active) {
+        setEstimateError("The selected video duration could not be read.");
+        setEstimateState("error");
+      }
+    };
+    video.src = objectUrl;
+
+    return () => {
+      active = false;
+      video.removeAttribute("src");
+      video.load();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [data.videoType, demoMode, selectedVideo]);
 
   function updateField<K extends keyof ReviewFormData>(field: K, value: ReviewFormData[K]) {
     onDataChange({ ...data, [field]: value });
@@ -604,12 +667,30 @@ export default function ReviewWizard({
               })}
             </div>
             <div className="cost-estimate">
-              <span>Processing-cost estimate</span>
-              <strong>{demoMode ? "Demo placeholder" : "Not available yet"}</strong>
+              <span>Estimated processing cost and time</span>
+              <strong>
+                {demoMode
+                  ? "Demo placeholder"
+                  : estimateState === "ready" && reviewEstimate
+                    ? `${new Intl.NumberFormat(undefined, {
+                        style: "currency",
+                        currency: reviewEstimate.cost_currency,
+                      }).format(reviewEstimate.estimated_cost_micros / 1_000_000)} · about ${Math.ceil(reviewEstimate.estimated_duration_seconds / 60)} min`
+                    : estimateState === "loading"
+                      ? "Calculating…"
+                      : "Unavailable"}
+              </strong>
               <p>
                 {demoMode
                   ? "No processing will run and no cost will be incurred in demo mode."
-                  : "A cost estimate is not available for this review."}
+                  : estimateState === "ready" && reviewEstimate
+                    ? `Approximate estimate based on ${selectedVideo?.name ?? "the selected video"} and configured model prices. Per-job cap: ${new Intl.NumberFormat(undefined, {
+                        style: "currency",
+                        currency: reviewEstimate.cost_currency,
+                      }).format(reviewEstimate.cost_limit_micros / 1_000_000)}.`
+                    : estimateState === "error"
+                      ? estimateError
+                      : "The estimate uses the selected video's duration and configured model prices."}
               </p>
             </div>
             <p className="local-processing-note">

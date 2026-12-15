@@ -126,6 +126,87 @@ class CreativeEffectivenessTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(result.measured_values["stop_hold_flags"]), 1)
         self.assertEqual(provider.video_path, self.video_path)
         self.assertIn("The video, spoken words, on-screen text", provider.prompt)
+        self.assertIn("policy_risk_flags", provider.prompt)
+
+    async def test_meta_policy_risk_flag_becomes_a_blocking_stop_hold(self) -> None:
+        ids = (
+            "hook",
+            "offer_and_benefit",
+            "proof",
+            "call_to_action",
+            "early_branding",
+            "pace",
+            "sound_on_and_sound_off",
+        )
+        provider = MockCreativeProvider(
+            CreativeAssessmentBatch(
+                criteria=[self.criterion(criterion_id, 3) for criterion_id in ids],
+                policy_risk_flags=[
+                    {
+                        "severity": "BAN_RISK",
+                        "rule": "The ad promotes an unsupported cure claim.",
+                        "fix": "Remove the cure claim and substantiate the product benefit.",
+                        "evidence": [
+                            {
+                                "start_seconds": 4.0,
+                                "end_seconds": 6.0,
+                                "observation": "The speaker says the product cures the condition.",
+                            }
+                        ],
+                    }
+                ],
+            )
+        )
+
+        result = await run_creative_effectiveness(
+            self.video_path,
+            20.0,
+            self.project,
+            provider,
+        )
+
+        self.assertEqual(result.status, TechnicalCheckStatus.COMPLETE)
+        self.assertEqual(len(result.measured_values["stop_hold_flags"]), 1)
+        flag = result.measured_values["stop_hold_flags"][0]
+        self.assertEqual(flag["flag_id"], "meta_policy_risk")
+        self.assertIn("BAN_RISK", flag["issue"])
+
+    async def test_malformed_meta_policy_risk_makes_creative_check_incomplete(self) -> None:
+        ids = (
+            "hook",
+            "offer_and_benefit",
+            "proof",
+            "call_to_action",
+            "early_branding",
+            "pace",
+            "sound_on_and_sound_off",
+        )
+        provider = MockCreativeProvider(
+            CreativeAssessmentBatch(
+                criteria=[self.criterion(criterion_id, 3) for criterion_id in ids],
+                policy_risk_flags=[
+                    {
+                        "severity": "BAN_RISK",
+                        "rule": "Unsupported claim",
+                        "fix": "Remove it",
+                    }
+                ],
+            )
+        )
+
+        result = await run_creative_effectiveness(
+            self.video_path,
+            20.0,
+            self.project,
+            provider,
+        )
+
+        self.assertEqual(result.status, TechnicalCheckStatus.INCOMPLETE)
+        self.assertEqual(result.error_code, "CREATIVE_ASSESSMENT_INCOMPLETE")
+        self.assertIn(
+            "Gemini returned a malformed Meta policy-risk flag.",
+            result.measured_values["assessment_issues"],
+        )
 
     async def test_unavailable_rubric_version_makes_creative_check_incomplete(self) -> None:
         result = await run_creative_effectiveness(

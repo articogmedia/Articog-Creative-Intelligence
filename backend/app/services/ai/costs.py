@@ -1,0 +1,197 @@
+import json
+import math
+from contextvars import ContextVar, Token
+from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation, ROUND_CEILING, ROUND_FLOOR
+from typing import Any
+
+from app.core.config import Settings, get_settings
+from sqlalchemy.orm import Session
+
+from app.db.models import ReviewJob
+from app.services.ai.providers import AIProviderError
+
+VIDEO_TOKENS_PER_SECOND = 263
+IMAGE_TOKENS_PER_FRAME = 258
+MAX_REVIEW_FRAMES = 8
+VIDEO_REVIEW_CALLS = 4
+VIDEO_PROMPT_TOKENS_PER_CALL = 1_500
+VISUAL_PROMPT_TOKENS = 4_000
+VIDEO_OUTPUT_TOKENS_PER_CALL = 1_500
+VISUAL_OUTPUT_TOKENS = 3_000
+
+
+class CostConfigurationError(ValueError):
+    pass
+
+
+class CostLimitExceeded(AIProviderError):
+    pass
+
+
+class CostMeteringUnavailable(AIProviderError):
+    pass
+
+
+class ReviewJobCostTracker:
+    def __init__(self, session: Session, job: ReviewJob, limit_micros: int) -> None:
+        self.session = session
+        self.job = job
+        self.limit_micros = limit_micros
+        self.blocked = False
+        self.failure_code: str | None = None
+
+    def before_paid_call(self) -> None:
+        if self.blocked:
+            if self.failure_code == "COST_METERING_UNAVAILABLE":
+                raise CostMeteringUnavailable(
+                    "Paid calls are blocked because prior usage could not be priced."
+                )
+            raise CostLimitExceeded("The configured per-job cost limit has been reached.")
+        if (self.job.cost_micros or 0) >= self.limit_micros:
+            self.blocked = True
+            self.failure_code = "COST_LIMIT_EXCEEDED"
+            raise CostLimitExceeded("The configured per-job cost limit has been reached.")
+
+    def record_usage(self, usage: object) -> None:
+        try:
+            amount_micros = measured_cost_micros(usage)
+        except (CostConfigurationError, CostMeteringUnavailable) as error:
+            self.blocked = True
+            self.failure_code = "COST_METERING_UNAVAILABLE"
+            if isinstance(error, CostMeteringUnavailable):
+                raise
+            raise CostMeteringUnavailable(
+                "Gemini usage could not be priced with the current model configuration."
+            ) from error
+        self.job.cost_micros = (self.job.cost_micros or 0) + amount_micros
+        self.job.cost_currency = "USD"
+        if self.session.get(ReviewJob, self.job.id) is None:
+            self.blocked = True
+            self.failure_code = "COST_METERING_UNAVAILABLE"
+            raise CostMeteringUnavailable("The review job disappeared during cost metering.")
+        self.session.commit()
+        if self.job.cost_micros >= self.limit_micros:
+            self.blocked = True
+            self.failure_code = "COST_LIMIT_EXCEEDED"
+            raise CostLimitExceeded("The configured per-job cost limit has been reached.")
+
+
+@dataclass(frozen=True)
+class ModelPrices:
+    input_usd_per_million_tokens: Decimal
+    output_usd_per_million_tokens: Decimal
+
+
+@dataclass(frozen=True)
+class ReviewCostEstimate:
+    estimated_cost_micros: int
+    cost_limit_micros: int
+    estimated_duration_seconds: int
+    cost_currency: str = "USD"
+
+
+_CURRENT_TRACKER: ContextVar[ReviewJobCostTracker | None] = ContextVar(
+    "articog_review_cost_tracker",
+    default=None,
+)
+
+
+def set_cost_tracker(tracker: ReviewJobCostTracker) -> Token:
+    return _CURRENT_TRACKER.set(tracker)
+
+
+def reset_cost_tracker(token: Token) -> None:
+    _CURRENT_TRACKER.reset(token)
+
+
+def before_paid_call() -> None:
+    tracker = _CURRENT_TRACKER.get()
+    if tracker is not None:
+        tracker.before_paid_call()
+
+
+def record_paid_usage(usage: object) -> None:
+    tracker = _CURRENT_TRACKER.get()
+    if tracker is not None:
+        tracker.record_usage(usage)
+
+
+def _model_prices(settings: Settings | None = None) -> ModelPrices:
+    settings = settings or get_settings()
+    try:
+        price_table: Any = json.loads(settings.gemini_model_prices_json)
+    except json.JSONDecodeError as error:
+        raise CostConfigurationError("GEMINI_MODEL_PRICES_JSON must be valid JSON.") from error
+    if not isinstance(price_table, dict):
+        raise CostConfigurationError("GEMINI_MODEL_PRICES_JSON must map model names to prices.")
+    model_price = price_table.get(settings.gemini_model)
+    if not isinstance(model_price, dict):
+        raise CostConfigurationError(f"No prices are configured for {settings.gemini_model}.")
+    try:
+        input_price = Decimal(str(model_price["input_usd_per_million_tokens"]))
+        output_price = Decimal(str(model_price["output_usd_per_million_tokens"]))
+    except (KeyError, InvalidOperation, TypeError) as error:
+        raise CostConfigurationError(
+            f"Prices for {settings.gemini_model} require input and output USD per million tokens."
+        ) from error
+    if not input_price.is_finite() or not output_price.is_finite() or min(input_price, output_price) < 0:
+        raise CostConfigurationError("Configured model prices must be finite and non-negative.")
+    return ModelPrices(input_price, output_price)
+
+
+def estimate_review_cost(duration_seconds: float, settings: Settings | None = None) -> ReviewCostEstimate:
+    settings = settings or get_settings()
+    if not math.isfinite(duration_seconds) or duration_seconds <= 0:
+        raise ValueError("Video duration must be a positive finite number.")
+    prices = _model_prices(settings)
+    frame_count = min(MAX_REVIEW_FRAMES, max(1, math.ceil(duration_seconds / 10)))
+    input_tokens = (
+        VIDEO_REVIEW_CALLS * (math.ceil(duration_seconds * VIDEO_TOKENS_PER_SECOND) + VIDEO_PROMPT_TOKENS_PER_CALL)
+        + frame_count * IMAGE_TOKENS_PER_FRAME
+        + VISUAL_PROMPT_TOKENS
+    )
+    output_tokens = VIDEO_REVIEW_CALLS * VIDEO_OUTPUT_TOKENS_PER_CALL + VISUAL_OUTPUT_TOKENS
+    estimated_cost_micros = int(
+        (
+            Decimal(input_tokens) * prices.input_usd_per_million_tokens
+            + Decimal(output_tokens) * prices.output_usd_per_million_tokens
+        ).to_integral_value(rounding=ROUND_CEILING)
+    )
+    cost_limit_micros = int(
+        (Decimal(str(settings.gemini_job_cost_limit_usd)) * Decimal(1_000_000)).to_integral_value(
+            rounding=ROUND_FLOOR
+        )
+    )
+    estimated_duration_seconds = (
+        settings.review_estimate_fixed_seconds
+        + math.ceil(duration_seconds / 60 * settings.review_estimate_seconds_per_video_minute)
+    )
+    return ReviewCostEstimate(
+        estimated_cost_micros=estimated_cost_micros,
+        cost_limit_micros=cost_limit_micros,
+        estimated_duration_seconds=estimated_duration_seconds,
+    )
+
+
+def measured_cost_micros(usage: object, settings: Settings | None = None) -> int:
+    settings = settings or get_settings()
+    if not isinstance(usage, dict):
+        raise CostMeteringUnavailable("Gemini did not return token usage for a paid request.")
+    input_tokens = usage.get("promptTokenCount")
+    output_tokens = usage.get("candidatesTokenCount")
+    if (
+        not isinstance(input_tokens, int)
+        or isinstance(input_tokens, bool)
+        or input_tokens < 0
+        or not isinstance(output_tokens, int)
+        or isinstance(output_tokens, bool)
+        or output_tokens < 0
+    ):
+        raise CostMeteringUnavailable("Gemini returned invalid token usage for a paid request.")
+    prices = _model_prices(settings)
+    amount = (
+        Decimal(input_tokens) * prices.input_usd_per_million_tokens
+        + Decimal(output_tokens) * prices.output_usd_per_million_tokens
+    )
+    return int(amount.to_integral_value(rounding=ROUND_CEILING))

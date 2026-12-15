@@ -1,0 +1,11 @@
+.env
+.env.*
+.venv
+.pytest_cache
+__pycache__
+**/__pycache__
+*.pyc
+*.db
+private_assets
+model-cache
+tests

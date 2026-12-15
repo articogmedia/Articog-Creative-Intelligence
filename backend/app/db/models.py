@@ -115,6 +115,9 @@ class ReviewJob(Base):
     error_code: Mapped[str | None] = mapped_column(String(80), nullable=True)
     cost_micros: Mapped[int | None] = mapped_column(Integer, nullable=True)
     cost_currency: Mapped[str | None] = mapped_column(String(3), nullable=True)
+    estimated_cost_micros: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    estimated_duration_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    cost_limit_micros: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
     project: Mapped[Project] = relationship(back_populates="jobs")
@@ -196,6 +199,7 @@ class EvidenceRecord(Base):
     evidence_type: Mapped[str] = mapped_column(String(48), nullable=False)
     evidence_class: Mapped[str] = mapped_column(String(1), default="A", nullable=False)
     quote_or_observation: Mapped[str] = mapped_column(Text, nullable=False)
+    reviewer: Mapped[str | None] = mapped_column(String(120), nullable=True)
     finding: Mapped[Finding] = relationship(back_populates="evidence")
 
 
@@ -268,7 +272,20 @@ class OutcomeRecord(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     workspace_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
     project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), nullable=False)
+    asset_id: Mapped[str | None] = mapped_column(ForeignKey("assets.id", ondelete="SET NULL"), nullable=True)
     job_id: Mapped[str | None] = mapped_column(ForeignKey("review_jobs.id", ondelete="SET NULL"), nullable=True)
+    creative_version_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    platform_account: Mapped[str] = mapped_column(String(240), nullable=False)
+    goal: Mapped[str] = mapped_column(String(240), nullable=False)
+    metric_definition: Mapped[str] = mapped_column(String(500), nullable=False)
+    observation_horizon: Mapped[str] = mapped_column(String(120), nullable=False)
+    spend: Mapped[str] = mapped_column(String(120), nullable=False)
+    audience: Mapped[str] = mapped_column(String(500), nullable=False)
+    placements: Mapped[str] = mapped_column(String(500), nullable=False)
+    consent: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    client_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    media_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
     metric_name: Mapped[str] = mapped_column(String(120), nullable=False)
     value_json: Mapped[dict] = mapped_column(JSON, nullable=False)
     observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
@@ -328,3 +345,23 @@ class AssetDeletionLog(Base):
     retention_days: Mapped[int] = mapped_column(Integer, nullable=False)
     reason: Mapped[str] = mapped_column(String(24), nullable=False)
     deleted_by_user_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+
+
+class AuditLog(Base):
+    __tablename__ = "audit_logs"
+    __table_args__ = (
+        Index("ix_audit_logs_workspace_created", "workspace_id", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    workspace_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    actor_user_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    actor_email: Mapped[str] = mapped_column(String(320), nullable=False)
+    action: Mapped[str] = mapped_column(String(80), nullable=False)
+    entity_type: Mapped[str] = mapped_column(String(80), nullable=False)
+    entity_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    details_json: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)

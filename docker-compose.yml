@@ -1,0 +1,171 @@
+name: articog
+
+x-backend-environment: &backend-environment
+  ENVIRONMENT: ${ENVIRONMENT:-production}
+  DATABASE_URL: ${DATABASE_URL:-sqlite:////data/articog.db}
+  REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+  ALLOWED_ORIGINS: '${ALLOWED_ORIGINS:-["http://localhost:3000"]}'
+  ASSET_SIGNING_SECRET: ${ASSET_SIGNING_SECRET:?Set ASSET_SIGNING_SECRET in the environment or root .env}
+  PRIVATE_STORAGE_DIR: /var/lib/articog/private_assets
+  ARTICOG_SAFE_ZONE_CONFIG_JSON: ${ARTICOG_SAFE_ZONE_CONFIG_JSON:?Set ARTICOG_SAFE_ZONE_CONFIG_JSON in the root .env}
+  MAX_VIDEO_BYTES: ${MAX_VIDEO_BYTES:-2147483648}
+  MAX_REFERENCE_BYTES: ${MAX_REFERENCE_BYTES:-26214400}
+  MAX_VISUAL_REFERENCE_FILE_BYTES: ${MAX_VISUAL_REFERENCE_FILE_BYTES:-5242880}
+  MAX_VISUAL_REFERENCE_TOTAL_BYTES: ${MAX_VISUAL_REFERENCE_TOTAL_BYTES:-15728640}
+  MAX_APPROVED_SCRIPT_BYTES: ${MAX_APPROVED_SCRIPT_BYTES:-2097152}
+  FFMPEG_BIN: ${FFMPEG_BIN:-ffmpeg}
+  FFPROBE_BIN: ${FFPROBE_BIN:-ffprobe}
+  MEDIA_TIMEOUT_SECONDS: ${MEDIA_TIMEOUT_SECONDS:-120}
+  GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+  GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.8-flash}
+  GEMINI_MODEL_PRICES_JSON: '${GEMINI_MODEL_PRICES_JSON:?Set GEMINI_MODEL_PRICES_JSON in the root .env}'
+  GEMINI_JOB_COST_LIMIT_USD: ${GEMINI_JOB_COST_LIMIT_USD:-2.00}
+  REVIEW_ESTIMATE_FIXED_SECONDS: ${REVIEW_ESTIMATE_FIXED_SECONDS:-75}
+  REVIEW_ESTIMATE_SECONDS_PER_VIDEO_MINUTE: ${REVIEW_ESTIMATE_SECONDS_PER_VIDEO_MINUTE:-35}
+  GEMINI_TIMEOUT_SECONDS: ${GEMINI_TIMEOUT_SECONDS:-30}
+  GEMINI_FILE_UPLOAD_TIMEOUT_SECONDS: ${GEMINI_FILE_UPLOAD_TIMEOUT_SECONDS:-1800}
+  GEMINI_FILE_PROCESSING_TIMEOUT_SECONDS: ${GEMINI_FILE_PROCESSING_TIMEOUT_SECONDS:-180}
+  GEMINI_CREATIVE_TIMEOUT_SECONDS: ${GEMINI_CREATIVE_TIMEOUT_SECONDS:-300}
+
+services:
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  api:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment: *backend-environment
+    command:
+      - sh
+      - -c
+      - python -m app.db.init_db && exec uvicorn app.main:app --host 0.0.0.0 --port 8000
+    ports:
+      - "${API_PORT:-8000}:8000"
+    volumes:
+      - sqlite-data:/data
+      - private-assets:/var/lib/articog/private_assets
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import socket; s=socket.create_connection(('127.0.0.1', 8000), timeout=3); s.close()"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+
+  worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment: *backend-environment
+    command:
+      - celery
+      - -A
+      - app.services.jobs.tasks.celery_app
+      - worker
+      - --loglevel=${CELERY_LOG_LEVEL:-INFO}
+      - --pool=solo
+    volumes:
+      - sqlite-data:/data
+      - private-assets:/var/lib/articog/private_assets
+      - model-cache:/model-cache
+    depends_on:
+      api:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - celery
+        - -A
+        - app.services.jobs.tasks.celery_app
+        - inspect
+        - ping
+        - --timeout=5
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 120s
+
+  beat:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment: *backend-environment
+    command:
+      - celery
+      - -A
+      - app.services.jobs.tasks.celery_app
+      - beat
+      - --loglevel=${CELERY_LOG_LEVEL:-INFO}
+      - --schedule=/data/celerybeat-schedule
+    volumes:
+      - sqlite-data:/data
+    depends_on:
+      api:
+        condition: service_healthy
+      worker:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - celery
+        - -A
+        - app.services.jobs.tasks.celery_app
+        - inspect
+        - ping
+        - --timeout=5
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+  website:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      ARTICOG_API_URL: ${ARTICOG_API_URL:-http://api:8000}
+      DEMO_MODE: ${DEMO_MODE:-false}
+      DEMO_SESSION_SECRET: ${DEMO_SESSION_SECRET:-}
+      PORT: 3000
+    ports:
+      - "${WEB_PORT:-3000}:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3000/login').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+volumes:
+  sqlite-data:
+  private-assets:
+  model-cache:
