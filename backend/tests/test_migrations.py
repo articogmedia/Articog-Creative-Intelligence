@@ -27,6 +27,7 @@ class ExistingDatabaseMigrationTests(unittest.TestCase):
                     "estimated_cost_micros",
                     "estimated_duration_seconds",
                     "cost_limit_micros",
+                    "ai_usage_json",
                 }.issubset({col["name"] for col in inspector.get_columns("review_jobs")})
             )
             self.assertIn("reviewer", {col["name"] for col in inspector.get_columns("evidence")})

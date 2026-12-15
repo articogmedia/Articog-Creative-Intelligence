@@ -7,7 +7,7 @@ import re
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Protocol, Type
+from typing import Awaitable, Callable, Protocol, Type, TypeVar
 
 from pydantic import BaseModel, ValidationError
 from sqlalchemy.orm import Session
@@ -28,6 +28,13 @@ from app.services.ai.creative_effectiveness import (
     validate_creative_assessment_batch,
 )
 from app.services.ai.cache import AIResponseCacheStore, content_hash, prompt_hash
+from app.services.ai.costs import (
+    ai_check_context,
+    cost_block_reason,
+    current_ai_check_id,
+    mark_current_ai_call_cached,
+    track_ai_call,
+)
 from app.services.ai.gemini import GeminiProvider, UploadedGeminiVideo
 from app.services.ai.providers import (
     AIProviderError,
@@ -52,6 +59,7 @@ from app.services.media.transcription import SpeechTranscript, WhisperTranscribe
 logger = logging.getLogger("articog.ai.full_video_review")
 _HUMAN_REVIEW_LANGUAGES = {"telugu", "hindi", "hinglish"}
 _FULL_VIDEO_PROMPT_VERSION = 1
+_T = TypeVar("_T")
 
 
 class FullVideoReviewProvider(Protocol):
@@ -158,6 +166,26 @@ class _CachedFullVideoProvider(FullVideoAssessmentProvider):
         call: Callable[[], object],
         validator: Callable[[BaseModel], None] | None = None,
     ) -> BaseModel:
+        check_id = current_ai_check_id() or operation
+        with track_ai_call(check_id, self.model, _FULL_VIDEO_PROMPT_VERSION):
+            return await self._cached_call_with_audit(
+                operation,
+                prompt,
+                video_path,
+                response_type,
+                call,
+                validator,
+            )
+
+    async def _cached_call_with_audit(
+        self,
+        operation: str,
+        prompt: str,
+        video_path: Path,
+        response_type: Type[BaseModel],
+        call: Callable[[], object],
+        validator: Callable[[BaseModel], None] | None = None,
+    ) -> BaseModel:
         content_hash_value = content_hash(video_path)
         prompt_hash_value = prompt_hash(prompt)
         key = {
@@ -175,6 +203,7 @@ class _CachedFullVideoProvider(FullVideoAssessmentProvider):
                 response = response_type.model_validate(cached)
                 if validator is not None:
                     validator(response)
+                mark_current_ai_call_cached()
                 return response
             except (ValidationError, TypeError, ValueError):
                 logger.warning(
@@ -348,6 +377,15 @@ async def run_full_video_assessments(
     cache_session: Session | None = None,
     workspace_id: str | None = None,
 ) -> FullVideoAssessmentOutcome:
+    blocked_reason = cost_block_reason()
+    if blocked_reason is not None:
+        return incomplete_full_video_assessment(
+            project,
+            rubric_version,
+            blocked_reason[0],
+            blocked_reason[1],
+        )
+
     gemini = GeminiProvider()
     settings = get_settings()
     uploaded_video: UploadedGeminiVideo | None = None
@@ -376,12 +414,15 @@ async def run_full_video_assessments(
 
     try:
         try:
-            creative = await run_creative_effectiveness(
-                video_path,
-                duration_seconds,
-                project,
-                provider=provider,
-                rubric_version=rubric_version,
+            creative = await _with_ai_check(
+                "creative_effectiveness",
+                run_creative_effectiveness(
+                    video_path,
+                    duration_seconds,
+                    project,
+                    provider=provider,
+                    rubric_version=rubric_version,
+                ),
             )
         except Exception:
             logger.exception("Creative-effectiveness review failed independently.")
@@ -392,14 +433,24 @@ async def run_full_video_assessments(
                 rubric_version,
             )
 
-        try:
-            order_of_events = await run_order_of_events(
-                video_path,
-                duration_seconds,
+        if cost_block_reason() is not None:
+            return _stopped_for_cost_limit(
                 project,
-                approved_script,
-                script_error_code,
-                provider,
+                rubric_version,
+                limited_check_id="creative_effectiveness",
+            )
+
+        try:
+            order_of_events = await _with_ai_check(
+                "order_of_events",
+                run_order_of_events(
+                    video_path,
+                    duration_seconds,
+                    project,
+                    approved_script,
+                    script_error_code,
+                    provider,
+                ),
             )
         except Exception:
             logger.exception("Order-of-events review failed independently.")
@@ -410,14 +461,26 @@ async def run_full_video_assessments(
                 "reference_backed" if approved_script else "not_verified",
             )
 
-        try:
-            speech_lip_sync = await run_speech_lip_sync(
-                video_path,
-                duration_seconds,
+        if cost_block_reason() is not None:
+            return _stopped_for_cost_limit(
                 project,
-                approved_script,
-                script_error_code,
-                provider,
+                rubric_version,
+                limited_check_id="order_of_events",
+                creative=creative,
+                order_of_events=order_of_events,
+            )
+
+        try:
+            speech_lip_sync = await _with_ai_check(
+                "speech_lip_sync",
+                run_speech_lip_sync(
+                    video_path,
+                    duration_seconds,
+                    project,
+                    approved_script,
+                    script_error_code,
+                    provider,
+                ),
             )
         except Exception:
             logger.exception("Speech and lip-sync review failed independently.")
@@ -426,6 +489,16 @@ async def run_full_video_assessments(
                 "SPEECH_LIPSYNC_REVIEW_FAILED",
                 "Speech and lip-sync review failed; see server logs for details.",
                 "reference_backed" if approved_script else "not_verified",
+            )
+
+        if cost_block_reason() is not None:
+            return _stopped_for_cost_limit(
+                project,
+                rubric_version,
+                limited_check_id="speech_lip_sync",
+                creative=creative,
+                order_of_events=order_of_events,
+                speech_lip_sync=speech_lip_sync,
             )
 
         try:
@@ -446,11 +519,14 @@ async def run_full_video_assessments(
             )
 
         try:
-            attention_risk = await run_attention_risk(
-                video_path,
-                duration_seconds,
-                project,
-                provider,
+            attention_risk = await _with_ai_check(
+                "attention_risk",
+                run_attention_risk(
+                    video_path,
+                    duration_seconds,
+                    project,
+                    provider,
+                ),
             )
         except Exception:
             logger.exception("Estimated attention-risk review failed independently.")
@@ -458,6 +534,17 @@ async def run_full_video_assessments(
                 TechnicalCheckStatus.INCOMPLETE,
                 "Estimated attention-risk review failed; see server logs for details.",
                 "ATTENTION_RISK_REVIEW_FAILED",
+                [],
+            )
+
+        if cost_block_reason() is not None:
+            reason = cost_block_reason()
+            if reason is None:
+                raise RuntimeError("The cost-limit state changed unexpectedly.")
+            attention_risk = AttentionRiskOutcome(
+                TechnicalCheckStatus.INCOMPLETE,
+                reason[1],
+                reason[0],
                 [],
             )
 
@@ -476,6 +563,87 @@ async def run_full_video_assessments(
                 await gemini.delete_uploaded_video(uploaded_video)
             except Exception:
                 logger.exception("Could not delete the temporary Gemini video upload.")
+
+
+def incomplete_full_video_assessment(
+    project: Project,
+    rubric_version: int | None,
+    error_code: str,
+    message: str,
+) -> FullVideoAssessmentOutcome:
+    return _stopped_for_cost_limit(
+        project,
+        rubric_version,
+        limited_check_id="creative_effectiveness",
+        reason=(error_code, message),
+    )
+
+
+def _stopped_for_cost_limit(
+    project: Project,
+    rubric_version: int | None,
+    *,
+    limited_check_id: str,
+    reason: tuple[str, str] | None = None,
+    creative: CreativeEffectivenessOutcome | None = None,
+    order_of_events: FullVideoCheckOutcome | None = None,
+    speech_lip_sync: FullVideoCheckOutcome | None = None,
+) -> FullVideoAssessmentOutcome:
+    reason = reason or cost_block_reason()
+    if reason is None:
+        raise RuntimeError("Cannot mark a review cost-limited without a blocking reason.")
+    error_code, message = reason
+    if limited_check_id == "creative_effectiveness":
+        creative = incomplete_creative_effectiveness(
+            project,
+            error_code,
+            message,
+            rubric_version,
+        )
+    if limited_check_id == "order_of_events":
+        order_of_events = _mark_cost_limited("order_of_events", message, order_of_events, error_code)
+    if limited_check_id == "speech_lip_sync":
+        speech_lip_sync = _mark_cost_limited("speech_lip_sync", message, speech_lip_sync, error_code)
+    return FullVideoAssessmentOutcome(
+        creative or incomplete_creative_effectiveness(
+            project,
+            error_code,
+            message,
+            rubric_version,
+        ),
+        FullVideoReviewOutcome(
+            order_of_events or _incomplete("order_of_events", error_code, message, "incomplete"),
+            speech_lip_sync or _incomplete("speech_lip_sync", error_code, message, "incomplete"),
+            _incomplete("speech_transcription", error_code, message, "incomplete"),
+        ),
+        AttentionRiskOutcome(
+            TechnicalCheckStatus.INCOMPLETE,
+            message,
+            error_code,
+            [],
+        ),
+    )
+
+
+def _mark_cost_limited(
+    check_id: str,
+    message: str,
+    previous: FullVideoCheckOutcome | None,
+    error_code: str,
+) -> FullVideoCheckOutcome:
+    return FullVideoCheckOutcome(
+        check_id,
+        TechnicalCheckStatus.INCOMPLETE,
+        message,
+        error_code,
+        "incomplete",
+        previous.findings if previous is not None else [],
+    )
+
+
+async def _with_ai_check(check_id: str, operation: Awaitable[_T]) -> _T:
+    with ai_check_context(check_id):
+        return await operation
 
 
 async def run_order_of_events(

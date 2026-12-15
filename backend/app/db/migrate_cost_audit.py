@@ -19,6 +19,7 @@ def migrate_cost_and_evidence_fields(database_engine: Engine) -> None:
             ("estimated_cost_micros", "INTEGER"),
             ("estimated_duration_seconds", "INTEGER"),
             ("cost_limit_micros", "INTEGER"),
+            ("ai_usage_json", "JSON NOT NULL DEFAULT '[]'"),
         ):
             if "review_jobs" in tables and column not in job_columns:
                 connection.execute(

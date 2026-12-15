@@ -17,11 +17,13 @@ from app.services.ai.finding_verification import similar_issue_text
 from app.services.ai.creative_effectiveness import CreativeEffectivenessOutcome
 from app.services.ai.costs import (
     ReviewJobCostTracker,
+    cost_block_reason,
     reset_cost_tracker,
     set_cost_tracker,
 )
 from app.services.ai.full_video_review import (
     FullVideoAssessmentOutcome,
+    incomplete_full_video_assessment,
     run_full_video_assessments,
 )
 from app.services.ai.visual_review import (
@@ -220,18 +222,27 @@ def process_review_job(job_id: str) -> None:
                 get_settings(),
             )
             update_stage("full_video_review", 88)
-            full_video_assessment = asyncio.run(
-                run_full_video_assessments(
-                    video_path,
-                    float(report.metadata["duration_seconds"]),
+            blocked_reason = cost_block_reason()
+            if blocked_reason is not None:
+                full_video_assessment = incomplete_full_video_assessment(
                     project,
-                    approved_script,
-                    script_error_code,
-                    rubric_version=job.rubric_version,
-                    cache_session=session,
-                    workspace_id=job.workspace_id,
+                    job.rubric_version,
+                    blocked_reason[0],
+                    blocked_reason[1],
                 )
-            )
+            else:
+                full_video_assessment = asyncio.run(
+                    run_full_video_assessments(
+                        video_path,
+                        float(report.metadata["duration_seconds"]),
+                        project,
+                        approved_script,
+                        script_error_code,
+                        rubric_version=job.rubric_version,
+                        cache_session=session,
+                        workspace_id=job.workspace_id,
+                    )
+                )
             _save_report(
                 session,
                 job,

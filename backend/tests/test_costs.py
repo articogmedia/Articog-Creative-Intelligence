@@ -6,6 +6,10 @@ from app.services.ai.costs import (
     CostLimitExceeded,
     CostMeteringUnavailable,
     ReviewJobCostTracker,
+    mark_current_ai_call_cached,
+    reset_cost_tracker,
+    set_cost_tracker,
+    track_ai_call,
     estimate_review_cost,
     measured_cost_micros,
 )
@@ -78,6 +82,61 @@ class ReviewCostTests(unittest.TestCase):
 
         self.assertEqual(tracker.failure_code, "COST_METERING_UNAVAILABLE")
         session.commit.assert_not_called()
+
+    def test_tracker_starts_blocked_when_existing_job_cost_is_at_limit(self) -> None:
+        job = SimpleNamespace(id="job-id", cost_micros=10, cost_currency="USD")
+        tracker = ReviewJobCostTracker(Mock(), job, limit_micros=10)
+
+        with self.assertRaises(CostLimitExceeded):
+            tracker.before_paid_call()
+
+        self.assertEqual(tracker.failure_code, "COST_LIMIT_EXCEEDED")
+
+    def test_tracker_logs_per_call_cost_and_zero_cost_cache_hits(self) -> None:
+        settings = _settings()
+        job = SimpleNamespace(
+            id="job-id",
+            cost_micros=0,
+            cost_currency=None,
+            ai_usage_json=[],
+        )
+        session = Mock()
+        session.get.return_value = job
+        tracker = ReviewJobCostTracker(session, job, limit_micros=100)
+        tracker_token = set_cost_tracker(tracker)
+
+        try:
+            with patch("app.services.ai.costs.get_settings", return_value=settings):
+                with track_ai_call("visual_characters", "test-model", 3):
+                    tracker.record_usage({"promptTokenCount": 1, "candidatesTokenCount": 1})
+                with track_ai_call("creative_effectiveness", "test-model", 2):
+                    mark_current_ai_call_cached()
+        finally:
+            reset_cost_tracker(tracker_token)
+
+        self.assertEqual(len(job.ai_usage_json), 2)
+        self.assertEqual(
+            {key: value for key, value in job.ai_usage_json[0].items() if key != "latency_ms"},
+            {
+                "check_id": "visual_characters",
+                "model": "test-model",
+                "prompt_version": 3,
+                "cost_micros": 3,
+                "cached": False,
+            },
+        )
+        self.assertGreaterEqual(job.ai_usage_json[0]["latency_ms"], 0)
+        self.assertEqual(
+            {key: value for key, value in job.ai_usage_json[1].items() if key != "latency_ms"},
+            {
+                "check_id": "creative_effectiveness",
+                "model": "test-model",
+                "prompt_version": 2,
+                "cost_micros": 0,
+                "cached": True,
+            },
+        )
+        self.assertEqual(job.cost_micros, 3)
 
 
 if __name__ == "__main__":

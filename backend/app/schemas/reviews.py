@@ -309,6 +309,15 @@ class ReviewEstimateRead(ApiSchema):
     cost_currency: str = Field(pattern=r"^[A-Z]{3}$")
 
 
+class AIUsageRead(ApiSchema):
+    check_id: str
+    model: str
+    prompt_version: int = Field(ge=1)
+    cost_micros: int = Field(ge=0)
+    latency_ms: int = Field(ge=0)
+    cached: bool
+
+
 class CreativeDirectorCriterionMark(ApiSchema):
     criterion_id: Literal["emotion", "craft"]
     rating: int | None = Field(default=None, ge=0, le=4, strict=True)
@@ -356,6 +365,7 @@ class ReviewJobRead(ApiSchema):
     retry_count: int
     rubric_version: int = Field(ge=1)
     check_results_json: list[TechnicalCheckRead] = Field(default_factory=list)
+    ai_usage_json: list[AIUsageRead] = Field(default_factory=list)
     error_code: str | None
     cost_micros: int | None
     cost_currency: str | None

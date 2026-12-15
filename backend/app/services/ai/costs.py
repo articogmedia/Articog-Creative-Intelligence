@@ -1,8 +1,10 @@
 import json
 import math
+from contextlib import contextmanager
 from contextvars import ContextVar, Token
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation, ROUND_CEILING, ROUND_FLOOR
+from time import perf_counter
 from typing import Any
 
 from app.core.config import Settings, get_settings
@@ -33,13 +35,25 @@ class CostMeteringUnavailable(AIProviderError):
     pass
 
 
+@dataclass
+class _AICallAudit:
+    check_id: str
+    model: str
+    prompt_version: int
+    started_at: float
+    cost_micros: int = 0
+    cached: bool = False
+
+
 class ReviewJobCostTracker:
     def __init__(self, session: Session, job: ReviewJob, limit_micros: int) -> None:
         self.session = session
         self.job = job
         self.limit_micros = limit_micros
-        self.blocked = False
-        self.failure_code: str | None = None
+        self.blocked = (job.cost_micros or 0) >= limit_micros
+        self.failure_code: str | None = (
+            "COST_LIMIT_EXCEEDED" if self.blocked else None
+        )
 
     def before_paid_call(self) -> None:
         if self.blocked:
@@ -66,6 +80,9 @@ class ReviewJobCostTracker:
             ) from error
         self.job.cost_micros = (self.job.cost_micros or 0) + amount_micros
         self.job.cost_currency = "USD"
+        active_call = _CURRENT_AI_CALL.get()
+        if active_call is not None:
+            active_call.cost_micros += amount_micros
         if self.session.get(ReviewJob, self.job.id) is None:
             self.blocked = True
             self.failure_code = "COST_METERING_UNAVAILABLE"
@@ -95,6 +112,8 @@ _CURRENT_TRACKER: ContextVar[ReviewJobCostTracker | None] = ContextVar(
     "articog_review_cost_tracker",
     default=None,
 )
+_CURRENT_AI_CHECK: ContextVar[str | None] = ContextVar("articog_ai_check", default=None)
+_CURRENT_AI_CALL: ContextVar[_AICallAudit | None] = ContextVar("articog_ai_call", default=None)
 
 
 def set_cost_tracker(tracker: ReviewJobCostTracker) -> Token:
@@ -103,6 +122,73 @@ def set_cost_tracker(tracker: ReviewJobCostTracker) -> Token:
 
 def reset_cost_tracker(token: Token) -> None:
     _CURRENT_TRACKER.reset(token)
+
+
+@contextmanager
+def ai_check_context(check_id: str):
+    token = _CURRENT_AI_CHECK.set(check_id)
+    try:
+        yield
+    finally:
+        _CURRENT_AI_CHECK.reset(token)
+
+
+def current_ai_check_id() -> str | None:
+    return _CURRENT_AI_CHECK.get()
+
+
+@contextmanager
+def track_ai_call(check_id: str, model: str, prompt_version: int):
+    tracker = _CURRENT_TRACKER.get()
+    if tracker is None:
+        yield None
+        return
+
+    audit = _AICallAudit(
+        check_id=check_id,
+        model=model,
+        prompt_version=prompt_version,
+        started_at=perf_counter(),
+    )
+    token = _CURRENT_AI_CALL.set(audit)
+    try:
+        yield audit
+    finally:
+        _CURRENT_AI_CALL.reset(token)
+        usage = list(getattr(tracker.job, "ai_usage_json", None) or [])
+        usage.append(
+            {
+                "check_id": audit.check_id,
+                "model": audit.model,
+                "prompt_version": audit.prompt_version,
+                "cost_micros": audit.cost_micros,
+                "latency_ms": max(0, round((perf_counter() - audit.started_at) * 1000)),
+                "cached": audit.cached,
+            }
+        )
+        tracker.job.ai_usage_json = usage
+        tracker.session.commit()
+
+
+def mark_current_ai_call_cached() -> None:
+    audit = _CURRENT_AI_CALL.get()
+    if audit is not None:
+        audit.cached = True
+
+
+def cost_block_reason() -> tuple[str, str] | None:
+    tracker = _CURRENT_TRACKER.get()
+    if tracker is None or not tracker.blocked:
+        return None
+    if tracker.failure_code == "COST_METERING_UNAVAILABLE":
+        return (
+            "COST_METERING_UNAVAILABLE",
+            "Review stopped because paid model usage could not be priced; this check was not run.",
+        )
+    return (
+        "COST_LIMIT_EXCEEDED",
+        "Review stopped because the configured per-job cost limit was reached; this check was not run.",
+    )
 
 
 def before_paid_call() -> None:

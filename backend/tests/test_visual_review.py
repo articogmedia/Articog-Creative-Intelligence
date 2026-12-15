@@ -3,11 +3,17 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 import zipfile
 
 from app.core.config import Settings
 from app.schemas.reviews import Evidence, EvidenceClass, FindingSeverity, TechnicalCheckStatus
+from app.services.ai.costs import (
+    CostLimitExceeded,
+    ReviewJobCostTracker,
+    reset_cost_tracker,
+    set_cost_tracker,
+)
 from app.services.ai.providers import (
     AIProviderError,
     AIProviderInvalidResponse,
@@ -173,6 +179,54 @@ class VisualReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(provider.calls[0][1][0].timestamp_seconds, 2.5)
         self.assertEqual(provider.calls[0][1][0].data, b"jpeg-frame-one")
         self.assertIn(reference.label, result.findings[0].description)
+
+    @patch("app.services.ai.visual_review.extract_timestamped_frames")
+    async def test_cost_limit_marks_remaining_visual_checks_incomplete_without_calling_them(
+        self,
+        extract_frames,
+    ) -> None:
+        extract_frames.return_value = self.frames
+        job = SimpleNamespace(
+            id="job-id",
+            cost_micros=0,
+            cost_currency=None,
+            ai_usage_json=[],
+        )
+        session = Mock()
+        session.get.return_value = job
+        tracker = ReviewJobCostTracker(session, job, limit_micros=10)
+
+        class LimitedProvider:
+            calls = 0
+
+            async def generate_findings(self, prompt, images=(), references=()):
+                del prompt, images, references
+                self.calls += 1
+                tracker.blocked = True
+                tracker.failure_code = "COST_LIMIT_EXCEEDED"
+                raise CostLimitExceeded("Cost limit reached.")
+
+        provider = LimitedProvider()
+        tracker_token = set_cost_tracker(tracker)
+        try:
+            result = await run_visual_review(
+                Path("video.mp4"),
+                10.0,
+                self.project,
+                provider,
+            )
+        finally:
+            reset_cost_tracker(tracker_token)
+
+        self.assertEqual(provider.calls, 1)
+        incomplete = [
+            check for check in result.checks
+            if check.error_code == "COST_LIMIT_EXCEEDED"
+        ]
+        self.assertGreater(len(incomplete), 1)
+        self.assertTrue(all(check.status == TechnicalCheckStatus.INCOMPLETE for check in incomplete))
+        self.assertTrue(all("cost limit" in check.message.lower() for check in incomplete))
+        self.assertEqual(result.status, TechnicalCheckStatus.INCOMPLETE)
 
     @patch("app.services.ai.visual_review.extract_timestamped_frames")
     async def test_scene_midpoints_are_used_as_the_frame_extraction_times(self, extract_frames) -> None:
@@ -597,6 +651,7 @@ class VisualReviewTests(unittest.IsolatedAsyncioTestCase):
         extract_frames.return_value = self.frames
         settings_factory.return_value = SimpleNamespace(
             gemini_api_key="unused",
+            gemini_model="gemini-test",
             max_visual_reference_file_bytes=3,
             max_visual_reference_total_bytes=20,
             max_approved_script_bytes=8,

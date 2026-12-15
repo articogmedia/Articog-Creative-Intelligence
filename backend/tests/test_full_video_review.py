@@ -1,7 +1,7 @@
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from app.schemas.reviews import Evidence, EvidenceClass, FindingSeverity, TechnicalCheckStatus
 from app.services.ai.creative_effectiveness import CreativeAssessmentBatch
@@ -13,6 +13,12 @@ from app.services.ai.full_video_review import (
     run_speech_transcription,
 )
 from app.services.ai.gemini import UploadedGeminiVideo
+from app.services.ai.costs import (
+    CostLimitExceeded,
+    ReviewJobCostTracker,
+    reset_cost_tracker,
+    set_cost_tracker,
+)
 from app.services.media.transcription import SpeechTranscript, TranscriptSegment
 from app.services.ai.providers import (
     AIProviderTimeout,
@@ -53,6 +59,65 @@ class FullVideoReviewTests(unittest.IsolatedAsyncioTestCase):
                     quote_or_observation="Hindi dialogue is audible between 1 and 2 seconds.",
                 )
             ],
+        )
+
+    async def test_cost_limit_stops_following_full_video_checks(self) -> None:
+        job = SimpleNamespace(
+            id="job-id",
+            cost_micros=0,
+            cost_currency=None,
+            ai_usage_json=[],
+        )
+        session = Mock()
+        session.get.return_value = job
+        tracker = ReviewJobCostTracker(session, job, limit_micros=10)
+
+        async def hit_limit(*args, **kwargs):
+            del args, kwargs
+            tracker.blocked = True
+            tracker.failure_code = "COST_LIMIT_EXCEEDED"
+            raise CostLimitExceeded("Cost limit reached.")
+
+        tracker_token = set_cost_tracker(tracker)
+        try:
+            with (
+                patch(
+                    "app.services.ai.full_video_review.get_settings",
+                    return_value=SimpleNamespace(gemini_api_key="", gemini_model="test-model"),
+                ),
+                patch(
+                    "app.services.ai.full_video_review.run_creative_effectiveness",
+                    AsyncMock(side_effect=hit_limit),
+                ),
+                patch(
+                    "app.services.ai.full_video_review.run_order_of_events",
+                    new_callable=AsyncMock,
+                ) as order_check,
+            ):
+                result = await run_full_video_assessments(
+                    Path("video.mp4"),
+                    10.0,
+                    self.project,
+                    "Approved spoken line.",
+                )
+        finally:
+            reset_cost_tracker(tracker_token)
+
+        order_check.assert_not_awaited()
+        self.assertEqual(result.creative_effectiveness.error_code, "COST_LIMIT_EXCEEDED")
+        self.assertEqual(result.reviewers.order_of_events.error_code, "COST_LIMIT_EXCEEDED")
+        self.assertEqual(result.reviewers.speech_lip_sync.error_code, "COST_LIMIT_EXCEEDED")
+        self.assertEqual(result.reviewers.speech_transcription.error_code, "COST_LIMIT_EXCEEDED")
+        self.assertEqual(result.attention_risk.error_code, "COST_LIMIT_EXCEEDED")
+        self.assertTrue(
+            all(
+                check.status == TechnicalCheckStatus.INCOMPLETE
+                for check in (
+                    result.reviewers.order_of_events,
+                    result.reviewers.speech_lip_sync,
+                    result.reviewers.speech_transcription,
+                )
+            )
         )
 
     async def test_one_upload_is_reused_and_one_failed_check_preserves_other_results(self) -> None:

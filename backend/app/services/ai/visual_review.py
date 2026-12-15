@@ -23,6 +23,12 @@ from app.schemas.reviews import (
     FindingSeverity,
     TechnicalCheckStatus,
 )
+from app.services.ai.costs import (
+    CostLimitExceeded,
+    CostMeteringUnavailable,
+    cost_block_reason,
+    track_ai_call,
+)
 from app.services.ai.gemini import GeminiProvider
 from app.services.ai.providers import (
     AIProvider,
@@ -46,6 +52,7 @@ from app.services.media.scenes import select_scene_frame_times
 
 
 logger = logging.getLogger("articog.ai.visual_review")
+_VISUAL_PROMPT_VERSION = 1
 
 _REVIEW_CRITERIA: dict[str, tuple[str, ...]] = {
     "meta_ad": (
@@ -424,6 +431,12 @@ async def run_visual_review(
     all_findings: list[FindingOutput] = list(local_findings)
     for focus in focuses:
         missing_note = _missing_reference_note(focus, references, project)
+        blocked_reason = cost_block_reason()
+        if blocked_reason is not None:
+            check_outcomes.append(
+                _failed_check(focus, blocked_reason[0], blocked_reason[1], missing_note)
+            )
+            continue
         if focus.requires_project_territory and (
             not isinstance(project.territory, str) or not project.territory.strip()
         ):
@@ -446,7 +459,12 @@ async def run_visual_review(
                 provider_references,
                 missing_note,
             )
-            batch = await provider.generate_findings(prompt, images, provider_references)
+            with track_ai_call(
+                focus.check_id,
+                settings.gemini_model,
+                _VISUAL_PROMPT_VERSION,
+            ):
+                batch = await provider.generate_findings(prompt, images, provider_references)
             findings = _bind_findings_to_frames(
                 batch.findings,
                 frames,
@@ -460,7 +478,21 @@ async def run_visual_review(
                 provider_references,
                 frames,
                 focus.code_prefix,
+                focus.check_id,
+                settings.gemini_model,
             )
+            blocked_reason = cost_block_reason()
+            if blocked_reason is not None:
+                check_outcomes.append(
+                    _failed_check(
+                        focus,
+                        blocked_reason[0],
+                        blocked_reason[1],
+                        missing_note,
+                    )
+                )
+                all_findings.extend(findings)
+                continue
             if verification_error is not None:
                 check_outcomes.append(
                     _failed_check(
@@ -480,6 +512,16 @@ async def run_visual_review(
                     str(error),
                     missing_note,
                 )
+            )
+            continue
+        except (CostLimitExceeded, CostMeteringUnavailable):
+            blocked_reason = cost_block_reason()
+            error_code, reason = blocked_reason or (
+                "COST_LIMIT_EXCEEDED",
+                "Review stopped because the configured per-job cost limit was reached; this check was not run.",
+            )
+            check_outcomes.append(
+                _failed_check(focus, error_code, reason, missing_note)
             )
             continue
         except AIProviderRateLimited as error:
@@ -544,6 +586,8 @@ async def _verify_ai_findings(
     references: Sequence[ProviderReference],
     frames: Sequence[TimestampedFrame],
     code_prefix: str,
+    check_id: str,
+    model: str,
 ) -> tuple[list[FindingOutput], str | None]:
     verified_findings: list[FindingOutput] = []
     verification_error: str | None = None
@@ -552,11 +596,12 @@ async def _verify_ai_findings(
             verified_findings.append(finding)
             continue
         try:
-            batch = await provider.generate_findings(
-                build_finding_verification_prompt(finding),
-                images,
-                references,
-            )
+            with track_ai_call(check_id, model, _VISUAL_PROMPT_VERSION):
+                batch = await provider.generate_findings(
+                    build_finding_verification_prompt(finding),
+                    images,
+                    references,
+                )
             second_pass = _bind_findings_to_frames(
                 batch.findings,
                 frames,

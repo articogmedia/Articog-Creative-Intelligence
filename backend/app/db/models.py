@@ -111,6 +111,7 @@ class ReviewJob(Base):
     progress: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     retry_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     check_results_json: Mapped[list[dict]] = mapped_column(JSON, default=list, nullable=False)
+    ai_usage_json: Mapped[list[dict]] = mapped_column(JSON, default=list, nullable=False)
     rubric_version: Mapped[int] = mapped_column(Integer, default=1, server_default="1", nullable=False)
     error_code: Mapped[str | None] = mapped_column(String(80), nullable=True)
     cost_micros: Mapped[int | None] = mapped_column(Integer, nullable=True)
