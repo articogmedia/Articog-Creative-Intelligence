@@ -215,6 +215,90 @@ class FullVideoReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(speech.verification_status, "not_verified")
         self.assertEqual(provider.calls, 0)
 
+    async def test_must_fix_second_pass_disagreement_is_visible_and_human_reviewed(
+        self,
+    ) -> None:
+        initial = FindingBatch(
+            findings=[
+                FindingOutput(
+                    code="ORDER_OF_EVENTS_ACTION_RESTART",
+                    severity=FindingSeverity.MUST_FIX,
+                    title="The action restarts after the cut",
+                    description="The action starts again after an edit cut.",
+                    suggested_fix="Keep the action continuous.",
+                    confidence=0.9,
+                    evidence=[
+                        Evidence(
+                            start_seconds=2.0,
+                            end_seconds=4.0,
+                            evidence_type="gemini_video_observation",
+                            evidence_class=EvidenceClass.MODEL_OBSERVATION,
+                            quote_or_observation="The action restarts after the cut.",
+                        )
+                    ],
+                )
+            ]
+        )
+        second = FindingBatch(
+            findings=[
+                FindingOutput(
+                    code="ORDER_OF_EVENTS_ACTION_RESTART",
+                    severity=FindingSeverity.MUST_FIX,
+                    title="The action is intentionally cut",
+                    description="The restart is an intentional edit.",
+                    suggested_fix="Keep the intentional cut.",
+                    confidence=0.8,
+                    evidence=[
+                        Evidence(
+                            start_seconds=2.0,
+                            end_seconds=4.0,
+                            evidence_type="gemini_video_observation",
+                            evidence_class=EvidenceClass.MODEL_OBSERVATION,
+                            quote_or_observation="The restart is intentional.",
+                        )
+                    ],
+                )
+            ]
+        )
+
+        class Provider:
+            def __init__(self) -> None:
+                self.calls = 0
+
+            async def generate_full_video_findings(
+                self,
+                prompt: str,
+                video_path: Path,
+            ) -> FindingBatch:
+                del prompt, video_path
+                self.calls += 1
+                return initial if self.calls == 1 else second
+
+        provider = Provider()
+        result = await run_order_of_events(
+            Path("video.mp4"),
+            10.0,
+            self.project,
+            "Approved script",
+            provider=provider,
+        )
+
+        self.assertEqual(result.status, TechnicalCheckStatus.COMPLETE)
+        self.assertEqual(len(result.findings), 2)
+        original = next(
+            finding
+            for finding in result.findings
+            if finding.verification_source == "original"
+        )
+        second_pass = next(
+            finding
+            for finding in result.findings
+            if finding.verification_source == "second_pass"
+        )
+        self.assertTrue(original.human_verification_required)
+        self.assertEqual(original.verification_status, "disagreed")
+        self.assertEqual(second_pass.verification_status, "disagreed")
+
     async def test_full_video_prompts_cover_continuity_dialogue_and_lip_sync(self) -> None:
         prompts: list[str] = []
 

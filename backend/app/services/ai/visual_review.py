@@ -35,6 +35,11 @@ from app.services.ai.providers import (
     ProviderImage,
     ProviderReference,
 )
+from app.services.ai.finding_verification import (
+    apply_verification_result,
+    build_finding_verification_prompt,
+    mark_verification_incomplete,
+)
 from app.services.media.ffmpeg import TimestampedFrame, extract_timestamped_frames
 from app.services.media.ocr import OCRTextBlock, PaddleOCRService, polygon_bounds
 from app.services.media.scenes import select_scene_frame_times
@@ -448,6 +453,25 @@ async def run_visual_review(
                 focus.code_prefix,
                 {reference.label for reference in provider_references},
             )
+            findings, verification_error = await _verify_ai_findings(
+                provider,
+                findings,
+                images,
+                provider_references,
+                frames,
+                focus.code_prefix,
+            )
+            if verification_error is not None:
+                check_outcomes.append(
+                    _failed_check(
+                        focus,
+                        "GEMINI_VERIFICATION_FAILED",
+                        verification_error,
+                        missing_note,
+                    )
+                )
+                all_findings.extend(findings)
+                continue
         except VisualReviewInputError as error:
             check_outcomes.append(
                 _failed_check(
@@ -511,6 +535,48 @@ async def run_visual_review(
         all_findings.extend(findings)
 
     return _review_outcome(check_outcomes, all_findings)
+
+
+async def _verify_ai_findings(
+    provider: AIProvider,
+    findings: list[FindingOutput],
+    images: Sequence[ProviderImage],
+    references: Sequence[ProviderReference],
+    frames: Sequence[TimestampedFrame],
+    code_prefix: str,
+) -> tuple[list[FindingOutput], str | None]:
+    verified_findings: list[FindingOutput] = []
+    verification_error: str | None = None
+    for finding in findings:
+        if finding.severity != FindingSeverity.MUST_FIX:
+            verified_findings.append(finding)
+            continue
+        try:
+            batch = await provider.generate_findings(
+                build_finding_verification_prompt(finding),
+                images,
+                references,
+            )
+            second_pass = _bind_findings_to_frames(
+                batch.findings,
+                frames,
+                code_prefix,
+                {reference.label for reference in references},
+            )
+        except (AIProviderError, UnverifiableVisualEvidence):
+            verified_findings.append(mark_verification_incomplete(finding))
+            verification_error = (
+                "A second-pass verification call failed; this focused check is incomplete."
+            )
+            continue
+        original, second_pass_finding = apply_verification_result(
+            finding,
+            second_pass[0] if second_pass else None,
+        )
+        verified_findings.append(original)
+        if second_pass_finding is not None:
+            verified_findings.append(second_pass_finding)
+    return verified_findings, verification_error
 
 
 def _incomplete_local_text_checks(

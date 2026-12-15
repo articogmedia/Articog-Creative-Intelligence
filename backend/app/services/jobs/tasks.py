@@ -13,6 +13,7 @@ from app.db.models import Asset, EvidenceRecord, Finding, Project, ReviewJob
 from app.db.session import SessionLocal
 from app.schemas.reviews import AssetCategory, JobStatus
 from app.services.ai.providers import FindingOutput
+from app.services.ai.finding_verification import similar_issue_text
 from app.services.ai.creative_effectiveness import CreativeEffectivenessOutcome
 from app.services.ai.costs import (
     ReviewJobCostTracker,
@@ -373,15 +374,19 @@ def _save_visual_findings(
             draft.code,
             first_evidence.start_seconds,
             first_evidence.end_seconds,
+            draft.verification_source,
         )
         matching_finding = _overlapping_finding_from_another_reviewer(
             session,
             job,
             draft.code,
             draft.title,
+            draft.description,
             first_evidence.start_seconds,
             first_evidence.end_seconds,
             reviewer,
+            category,
+            draft.verification_source,
         )
         if matching_finding is not None:
             for item in draft.evidence:
@@ -405,6 +410,22 @@ def _save_visual_findings(
                             reviewer=reviewer,
                         )
                     )
+            if draft.verification_source == "original":
+                matching_finding.merged_sources = sorted(
+                    set(matching_finding.merged_sources or []) | {reviewer}
+                )
+            if _finding_is_stronger(draft, matching_finding):
+                matching_finding.severity = draft.severity.value
+                matching_finding.title = draft.title
+                matching_finding.description = draft.description
+                matching_finding.suggested_fix = draft.suggested_fix
+                matching_finding.confidence = draft.confidence
+            matching_finding.human_verification_required = (
+                matching_finding.human_verification_required
+                or draft.human_verification_required
+            )
+            if draft.verification_status != "not_required":
+                matching_finding.verification_status = draft.verification_status
             existing_keys.add(dedupe_key)
             continue
         if dedupe_key in existing_keys:
@@ -421,6 +442,9 @@ def _save_visual_findings(
             suggested_fix=draft.suggested_fix,
             confidence=draft.confidence,
             human_verification_required=draft.human_verification_required,
+            merged_sources=[reviewer] if draft.verification_source == "original" else [],
+            verification_status=draft.verification_status,
+            verification_source=draft.verification_source,
             rubric_version=job.rubric_version,
         )
         session.add(finding)
@@ -447,10 +471,15 @@ def _overlapping_finding_from_another_reviewer(
     job: ReviewJob,
     code: str,
     title: str,
+    description: str,
     start_seconds: float,
     end_seconds: float,
     reviewer: str,
+    category: str,
+    verification_source: str,
 ) -> Finding | None:
+    if verification_source == "second_pass":
+        return None
     session.flush()
     candidates = session.scalars(
         select(Finding)
@@ -458,6 +487,8 @@ def _overlapping_finding_from_another_reviewer(
         .where(
             Finding.workspace_id == job.workspace_id,
             Finding.job_id == job.id,
+            Finding.category == category,
+            Finding.verification_source == "original",
             EvidenceRecord.start_seconds <= end_seconds,
             EvidenceRecord.end_seconds >= start_seconds,
         )
@@ -467,7 +498,13 @@ def _overlapping_finding_from_another_reviewer(
         (
             candidate
             for candidate in candidates
-            if (candidate.code == code or _normalized_issue(candidate.title) == _normalized_issue(title))
+            if (
+                candidate.code == code
+                or similar_issue_text(
+                    f"{candidate.title} {candidate.description}",
+                    f"{title} {description}",
+                )
+            )
             and any(item.reviewer is not None and item.reviewer != reviewer for item in candidate.evidence)
         ),
         None,
@@ -502,8 +539,25 @@ def _finding_reviewer(code: str, category: str) -> str:
     }.get(category, "Review")
 
 
-def _finding_key(code: str, start_seconds: float, end_seconds: float) -> str:
-    identity = f"{code}:{start_seconds:.3f}:{end_seconds:.3f}".encode("utf-8")
+def _finding_is_stronger(draft: FindingOutput, current: Finding) -> bool:
+    severity_rank = {"can_accept": 0, "should_fix": 1, "must_fix": 2}
+    draft_rank = severity_rank[draft.severity.value]
+    current_rank = severity_rank[current.severity]
+    return draft_rank > current_rank or (
+        draft_rank == current_rank and draft.confidence > current.confidence
+    )
+
+
+def _finding_key(
+    code: str,
+    start_seconds: float,
+    end_seconds: float,
+    verification_source: str = "original",
+) -> str:
+    suffix = "" if verification_source == "original" else f":{verification_source}"
+    identity = (
+        f"{code}:{start_seconds:.3f}:{end_seconds:.3f}{suffix}".encode("utf-8")
+    )
     return hashlib.sha256(identity).hexdigest()
 
 

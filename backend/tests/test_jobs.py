@@ -422,14 +422,21 @@ class ReviewJobProcessingTests(unittest.TestCase):
             self.assertIsNotNone(job)
             self.assertIsNotNone(asset)
 
-            def draft(code: str, start: float, end: float) -> FindingOutput:
+            def draft(
+                code: str,
+                start: float,
+                end: float,
+                *,
+                severity: FindingSeverity = FindingSeverity.SHOULD_FIX,
+                confidence: float = 0.9,
+            ) -> FindingOutput:
                 return FindingOutput(
                     code=code,
-                    severity=FindingSeverity.SHOULD_FIX,
+                    severity=severity,
                     title="Brand logo disappears after a cut",
                     description="The brand logo is absent after the scene changes.",
                     suggested_fix="Keep the brand mark visible through the cut.",
-                    confidence=0.9,
+                    confidence=confidence,
                     evidence=[
                         Evidence(
                             start_seconds=start,
@@ -453,9 +460,17 @@ class ReviewJobProcessingTests(unittest.TestCase):
                 session,
                 job,
                 asset,
-                [draft("ORDER_OF_EVENTS_BRAND_LOGO", 2.0, 4.0)],
+                [
+                    draft(
+                        "ORDER_OF_EVENTS_BRAND_LOGO",
+                        2.0,
+                        4.0,
+                        severity=FindingSeverity.MUST_FIX,
+                        confidence=0.95,
+                    )
+                ],
                 set(),
-                category="review",
+                category="visual",
             )
             tasks._save_visual_findings(
                 session,
@@ -463,7 +478,7 @@ class ReviewJobProcessingTests(unittest.TestCase):
                 asset,
                 [draft("ORDER_OF_EVENTS_BRAND_LOGO", 10.0, 12.0)],
                 set(),
-                category="review",
+                category="visual",
             )
             session.commit()
 
@@ -478,9 +493,18 @@ class ReviewJobProcessingTests(unittest.TestCase):
                 {item.reviewer for item in merged.evidence},
                 {
                     "Visual reviewer: Visual: product and brand",
-                    "Full-video reviewer: Full video: order of events",
+                    "Visual reviewer: Full video: order of events",
                 },
             )
+            self.assertEqual(
+                set(merged.merged_sources),
+                {
+                    "Visual reviewer: Visual: product and brand",
+                    "Visual reviewer: Full video: order of events",
+                },
+            )
+            self.assertEqual(merged.severity, FindingSeverity.MUST_FIX.value)
+            self.assertEqual(merged.confidence, 0.95)
 
     def test_saving_report_marks_job_incomplete_when_cost_limit_is_reached(self) -> None:
         job_id, _ = self._create_job(source=self.videos["clean"])

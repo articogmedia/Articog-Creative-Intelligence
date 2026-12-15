@@ -1067,6 +1067,21 @@ class ReviewApiTests(unittest.TestCase):
                 status="completed",
                 stage="completed",
                 progress=100,
+                check_results_json=[
+                    {
+                        "check_id": "creative_effectiveness",
+                        "status": "complete",
+                        "message": "Complete.",
+                        "measured_values": {
+                            "coverage": {
+                                "percent": 85,
+                                "scored_weight": 85,
+                                "applicable_weight": 100,
+                            }
+                        },
+                        "error_code": None,
+                    }
+                ],
             )
             session.add(job)
             session.commit()
@@ -1533,6 +1548,21 @@ class ReviewApiTests(unittest.TestCase):
                 status="completed",
                 stage="completed",
                 progress=100,
+                check_results_json=[
+                    {
+                        "check_id": "creative_effectiveness",
+                        "status": "complete",
+                        "message": "Complete.",
+                        "measured_values": {
+                            "coverage": {
+                                "percent": 85,
+                                "scored_weight": 85,
+                                "applicable_weight": 100,
+                            }
+                        },
+                        "error_code": None,
+                    }
+                ],
             )
             session.add(job)
             session.flush()
@@ -1640,6 +1670,13 @@ class ReviewApiTests(unittest.TestCase):
         self.assertEqual(finding_read["category"], "technical")
         self.assertEqual(finding_read["rubric_version"], 1)
         self.assertEqual(finding_read["suggested_fix"], "Review the interval.")
+        self.assertEqual(finding_read["confidence"], 1.0)
+        self.assertEqual(finding_read["verification_status"], "not_required")
+        self.assertEqual(finding_read["verification_source"], "original")
+        self.assertEqual(finding_read["merged_sources"], [])
+        self.assertEqual(response.json()["coverage"]["percent"], 85)
+        self.assertEqual(response.json()["coverage"]["checked_weight"], 85)
+        self.assertEqual(response.json()["coverage"]["applicable_weight"], 100)
         evidence = finding_read["evidence"][0]
         self.assertEqual(evidence["evidence_class"], "A")
         self.assertEqual(evidence["start_seconds"], 1.25)

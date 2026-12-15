@@ -6,6 +6,7 @@ from sqlalchemy import select
 from app.api.deps import SessionDep, WorkspaceDep
 from app.db.models import Finding, ReviewerDecision, ReviewJob
 from app.schemas.reviews import (
+    FindingsCoverage,
     FindingReviewStatus,
     FindingRead,
     FindingsResponse,
@@ -55,6 +56,9 @@ def _read_finding(
         confidence=finding.confidence,
         rubric_version=finding.rubric_version,
         human_verification_required=finding.human_verification_required,
+        merged_sources=finding.merged_sources,
+        verification_status=finding.verification_status,
+        verification_source=finding.verification_source,
         evidence=[
             {
                 "id": item.id,
@@ -106,9 +110,42 @@ def get_findings(job_id: UUID, workspace: WorkspaceDep, session: SessionDep) -> 
     )
     if job is None:
         raise HTTPException(status_code=404, detail={"code": "JOB_NOT_FOUND"})
+    coverage = _coverage_from_job(job)
     return FindingsResponse(
         job_id=job.id,
         findings=_read_job_findings(session, workspace.workspace_id, job.id),
+        coverage=coverage,
+    )
+
+
+def _coverage_from_job(job: ReviewJob) -> FindingsCoverage:
+    creative = next(
+        (
+            check
+            for check in job.check_results_json
+            if isinstance(check, dict) and check.get("check_id") == "creative_effectiveness"
+        ),
+        None,
+    )
+    measured = creative.get("measured_values") if creative else None
+    coverage = measured.get("coverage") if isinstance(measured, dict) else None
+    if not isinstance(coverage, dict):
+        return FindingsCoverage(available=False)
+    percent = coverage.get("percent")
+    checked_weight = coverage.get("scored_weight")
+    applicable_weight = coverage.get("applicable_weight")
+    if (
+        not isinstance(percent, (int, float))
+        or isinstance(percent, bool)
+        or not isinstance(checked_weight, int)
+        or not isinstance(applicable_weight, int)
+    ):
+        return FindingsCoverage(available=False)
+    return FindingsCoverage(
+        available=True,
+        percent=float(percent),
+        checked_weight=checked_weight,
+        applicable_weight=applicable_weight,
     )
 
 

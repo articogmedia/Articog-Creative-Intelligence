@@ -7,6 +7,7 @@ from sqlalchemy import create_engine, inspect, text
 from app.db.migrate_cost_audit import migrate_cost_and_evidence_fields
 from app.db.migrate_outcome_records import migrate_outcome_records
 from app.db.migrate_retention import migrate_retention_fields
+from app.db.migrate_technical_checks import migrate_technical_checks
 
 
 class ExistingDatabaseMigrationTests(unittest.TestCase):
@@ -87,6 +88,41 @@ class ExistingDatabaseMigrationTests(unittest.TestCase):
                     "client_id",
                     "media_hash",
                     "version",
+                }.issubset(columns)
+            )
+            engine.dispose()
+
+    def test_finding_quality_columns_migrate_idempotently(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="articog-finding-migration-tests-") as directory:
+            engine = create_engine(f"sqlite:///{(Path(directory) / 'legacy.db').as_posix()}")
+            with engine.begin() as connection:
+                connection.execute(text("CREATE TABLE review_jobs (id VARCHAR(36) PRIMARY KEY)"))
+                connection.execute(
+                    text(
+                        "CREATE TABLE findings ("
+                        "id VARCHAR(36) PRIMARY KEY, "
+                        "workspace_id VARCHAR(128), "
+                        "job_id VARCHAR(36), "
+                        "dedupe_key VARCHAR(64), "
+                        "severity VARCHAR(24), "
+                        "category VARCHAR(32), "
+                        "human_verification_required BOOLEAN)"
+                    )
+                )
+                connection.execute(text("CREATE TABLE evidence (id VARCHAR(36) PRIMARY KEY)"))
+
+            migrate_technical_checks(engine)
+            migrate_technical_checks(engine)
+
+            columns = {
+                column["name"]
+                for column in inspect(engine).get_columns("findings")
+            }
+            self.assertTrue(
+                {
+                    "merged_sources",
+                    "verification_status",
+                    "verification_source",
                 }.issubset(columns)
             )
             engine.dispose()

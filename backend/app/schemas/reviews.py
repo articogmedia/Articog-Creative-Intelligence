@@ -472,12 +472,28 @@ class FindingRead(ApiSchema):
     confidence: float = Field(ge=0, le=1)
     rubric_version: int = Field(ge=1)
     human_verification_required: bool = False
+    merged_sources: list[str] = Field(default_factory=list)
+    verification_status: Literal[
+        "not_required",
+        "verified",
+        "disagreed",
+        "incomplete",
+    ] = "not_required"
+    verification_source: Literal["original", "second_pass"] = "original"
     evidence: list[Evidence]
+
+
+class FindingsCoverage(ApiSchema):
+    available: bool
+    percent: float | None = Field(default=None, ge=0, le=100)
+    checked_weight: int | None = Field(default=None, ge=0)
+    applicable_weight: int | None = Field(default=None, ge=0)
 
 
 class FindingsResponse(ApiSchema):
     job_id: UUID
     findings: list[FindingRead]
+    coverage: FindingsCoverage
 
 
 class ReviewerDecisionUpdate(ApiSchema):

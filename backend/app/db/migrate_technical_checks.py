@@ -29,6 +29,26 @@ def migrate_technical_checks(database_engine: Engine = engine) -> None:
                     "BOOLEAN NOT NULL DEFAULT FALSE"
                 )
             )
+        if "merged_sources" not in finding_columns:
+            connection.execute(
+                text(
+                    "ALTER TABLE findings ADD COLUMN merged_sources JSON NOT NULL DEFAULT '[]'"
+                )
+            )
+        if "verification_status" not in finding_columns:
+            connection.execute(
+                text(
+                    "ALTER TABLE findings ADD COLUMN verification_status "
+                    "VARCHAR(24) NOT NULL DEFAULT 'not_required'"
+                )
+            )
+        if "verification_source" not in finding_columns:
+            connection.execute(
+                text(
+                    "ALTER TABLE findings ADD COLUMN verification_source "
+                    "VARCHAR(24) NOT NULL DEFAULT 'original'"
+                )
+            )
         if "dedupe_key" not in finding_columns:
             connection.execute(text("ALTER TABLE findings ADD COLUMN dedupe_key VARCHAR(64)"))
             connection.execute(text("UPDATE findings SET dedupe_key = id WHERE dedupe_key IS NULL"))

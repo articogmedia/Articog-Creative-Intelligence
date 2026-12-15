@@ -35,13 +35,22 @@ class VisualReviewTests(unittest.IsolatedAsyncioTestCase):
             responses: dict[str, FindingBatch] | None = None,
             errors: dict[str, Exception] | None = None,
             error: Exception | None = None,
+            verification_response: FindingBatch | None = None,
+            verification_error: Exception | None = None,
         ) -> None:
             self.responses = responses or {}
             self.errors = errors or {}
             self.error = error
+            self.verification_response = verification_response
+            self.verification_error = verification_error
             self.calls: list[tuple[str, list[ProviderImage], list[object]]] = []
 
         async def generate_findings(self, prompt: str, images=(), references=()) -> FindingBatch:
+            if "Verify one suspected must-fix finding" in prompt:
+                self.calls.append((prompt, list(images), list(references)))
+                if self.verification_error is not None:
+                    raise self.verification_error
+                return self.verification_response or FindingBatch(findings=[])
             check_id = prompt.split("Focused check ID: ", 1)[1].splitlines()[0]
             self.calls.append((prompt, list(images), list(references)))
             if self.error is not None:
@@ -95,12 +104,13 @@ class VisualReviewTests(unittest.IsolatedAsyncioTestCase):
         code: str = "VISUAL_CHARACTERS_APPEARANCE",
         timestamp: float = 2.5,
         reference_files: list[str] | None = None,
+        severity: FindingSeverity = FindingSeverity.SHOULD_FIX,
     ) -> FindingBatch:
         return FindingBatch(
             findings=[
                 FindingOutput(
                     code=code,
-                    severity=FindingSeverity.SHOULD_FIX,
+                    severity=severity,
                     title="Character appearance differs",
                     description="The visible appearance differs from the supplied reference.",
                     suggested_fix="Review the character styling.",
@@ -597,6 +607,101 @@ class VisualReviewTests(unittest.IsolatedAsyncioTestCase):
                 ]
                 self.assertTrue(focused_checks)
                 self.assertTrue(all(check.error_code == expected_code for check in focused_checks))
+
+    @patch("app.services.ai.visual_review.extract_timestamped_frames")
+    async def test_must_fix_second_pass_disagreement_is_visible_and_human_reviewed(
+        self,
+        extract_frames,
+    ) -> None:
+        extract_frames.return_value = self.frames
+        self.project.video_type = "brand_film"
+        initial = self.finding_batch(severity=FindingSeverity.MUST_FIX)
+        second = FindingBatch(
+            findings=[
+                FindingOutput(
+                    code="VISUAL_CHARACTERS_APPEARANCE",
+                    severity=FindingSeverity.MUST_FIX,
+                    title="The character is intentionally styled differently",
+                    description="The different styling is intentional for this shot.",
+                    suggested_fix="Keep the intended styling.",
+                    confidence=0.8,
+                    evidence=[
+                        Evidence(
+                            start_seconds=2.5,
+                            end_seconds=2.5,
+                            evidence_type="gemini_frame_observation",
+                            evidence_class=EvidenceClass.MODEL_OBSERVATION,
+                            quote_or_observation="The styling is intentionally different.",
+                        )
+                    ],
+                )
+            ]
+        )
+        provider = self.Provider(
+            responses={"visual_characters": initial},
+            verification_response=second,
+        )
+
+        result = await run_visual_review(
+            Path("video.mp4"),
+            10.0,
+            self.project,
+            provider,
+        )
+
+        self.assertEqual(result.status, TechnicalCheckStatus.COMPLETE)
+        self.assertEqual(len(result.findings), 2)
+        original = next(
+            finding
+            for finding in result.findings
+            if finding.verification_source == "original"
+        )
+        second_pass = next(
+            finding
+            for finding in result.findings
+            if finding.verification_source == "second_pass"
+        )
+        self.assertTrue(original.human_verification_required)
+        self.assertEqual(original.verification_status, "disagreed")
+        self.assertEqual(second_pass.verification_status, "disagreed")
+
+    @patch("app.services.ai.visual_review.extract_timestamped_frames")
+    async def test_must_fix_second_pass_failure_marks_check_incomplete(
+        self,
+        extract_frames,
+    ) -> None:
+        extract_frames.return_value = self.frames
+        self.project.video_type = "brand_film"
+        provider = self.Provider(
+            responses={
+                "visual_characters": self.finding_batch(
+                    severity=FindingSeverity.MUST_FIX,
+                )
+            },
+            verification_error=AIProviderUnavailable("verification unavailable"),
+        )
+
+        result = await run_visual_review(
+            Path("video.mp4"),
+            10.0,
+            self.project,
+            provider,
+        )
+
+        self.assertEqual(result.status, TechnicalCheckStatus.INCOMPLETE)
+        characters = next(
+            check
+            for check in result.checks
+            if check.check_id == "visual_characters"
+        )
+        self.assertEqual(characters.error_code, "GEMINI_VERIFICATION_FAILED")
+        original = next(
+            finding
+            for finding in result.findings
+            if finding.verification_source == "original"
+        )
+        self.assertTrue(original.human_verification_required)
+        self.assertEqual(original.verification_status, "incomplete")
 
     @patch("app.services.ai.visual_review.extract_timestamped_frames")
     @patch("app.services.ai.visual_review.get_settings")

@@ -35,6 +35,11 @@ from app.services.ai.providers import (
     FindingBatch,
     FindingOutput,
 )
+from app.services.ai.finding_verification import (
+    apply_verification_result,
+    build_finding_verification_prompt,
+    mark_verification_incomplete,
+)
 from app.services.media.ffmpeg import extract_audio
 from app.services.media.transcription import SpeechTranscript, WhisperTranscriber
 
@@ -381,6 +386,22 @@ async def run_order_of_events(
             video_path,
         )
         findings = _bind_findings(batch, "ORDER_OF_EVENTS_", duration_seconds)
+        findings, verification_error = await _verify_full_video_findings(
+            provider,
+            findings,
+            video_path,
+            duration_seconds,
+            "ORDER_OF_EVENTS_",
+        )
+        if verification_error is not None:
+            return FullVideoCheckOutcome(
+                "order_of_events",
+                TechnicalCheckStatus.INCOMPLETE,
+                verification_error,
+                "GEMINI_VERIFICATION_FAILED",
+                "reference_backed",
+                findings,
+            )
     except AIProviderRateLimited as error:
         retry = f" Retry after {error.retry_after} seconds." if error.retry_after else ""
         return _incomplete(
@@ -489,6 +510,22 @@ async def run_speech_lip_sync(
             )
             for finding in findings
         ]
+        findings, verification_error = await _verify_full_video_findings(
+            provider,
+            findings,
+            video_path,
+            duration_seconds,
+            "SPEECH_LIPSYNC_",
+        )
+        if verification_error is not None:
+            return FullVideoCheckOutcome(
+                "speech_lip_sync",
+                TechnicalCheckStatus.INCOMPLETE,
+                verification_error,
+                "GEMINI_VERIFICATION_FAILED",
+                "reference_backed",
+                findings,
+            )
     except AIProviderRateLimited as error:
         retry = f" Retry after {error.retry_after} seconds." if error.retry_after else ""
         return _incomplete(
@@ -749,6 +786,45 @@ def _bind_findings(
                 raise UnverifiableFullVideoEvidence
         bound.append(finding)
     return bound
+
+
+async def _verify_full_video_findings(
+    provider: FullVideoReviewProvider,
+    findings: list[FindingOutput],
+    video_path: Path,
+    duration_seconds: float,
+    code_prefix: str,
+) -> tuple[list[FindingOutput], str | None]:
+    verified_findings: list[FindingOutput] = []
+    verification_error: str | None = None
+    for finding in findings:
+        if finding.severity != FindingSeverity.MUST_FIX:
+            verified_findings.append(finding)
+            continue
+        try:
+            batch = await provider.generate_full_video_findings(
+                build_finding_verification_prompt(finding),
+                video_path,
+            )
+            second_pass = _bind_findings(
+                batch,
+                code_prefix,
+                duration_seconds,
+            )
+        except (AIProviderError, UnverifiableFullVideoEvidence):
+            verified_findings.append(mark_verification_incomplete(finding))
+            verification_error = (
+                "A second-pass verification call failed; this full-video check is incomplete."
+            )
+            continue
+        original, second_pass_finding = apply_verification_result(
+            finding,
+            second_pass[0] if second_pass else None,
+        )
+        verified_findings.append(original)
+        if second_pass_finding is not None:
+            verified_findings.append(second_pass_finding)
+    return verified_findings, verification_error
 
 
 def _requires_human_verification(language: str) -> bool:

@@ -16,6 +16,7 @@ class MockCreativeProvider:
     def __init__(self, batch: CreativeAssessmentBatch) -> None:
         self.batch = batch
         self.prompt: str | None = None
+        self.prompts: list[str] = []
         self.video_path: Path | None = None
 
     async def generate_creative_assessment(
@@ -23,7 +24,9 @@ class MockCreativeProvider:
         prompt: str,
         video_path: Path,
     ) -> CreativeAssessmentBatch:
-        self.prompt = prompt
+        if self.prompt is None:
+            self.prompt = prompt
+        self.prompts.append(prompt)
         self.video_path = video_path
         return self.batch
 
@@ -125,7 +128,7 @@ class CreativeEffectivenessTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.measured_values["rubric_version"], 1)
         self.assertEqual(len(result.measured_values["stop_hold_flags"]), 1)
         self.assertEqual(provider.video_path, self.video_path)
-        self.assertIn("The video, spoken words, on-screen text", provider.prompt)
+        self.assertIn("The video, spoken words, on-screen text", provider.prompts[0])
         self.assertIn("policy_risk_flags", provider.prompt)
 
     async def test_meta_policy_risk_flag_becomes_a_blocking_stop_hold(self) -> None:
@@ -207,6 +210,86 @@ class CreativeEffectivenessTests(unittest.IsolatedAsyncioTestCase):
             "Gemini returned a malformed Meta policy-risk flag.",
             result.measured_values["assessment_issues"],
         )
+
+    async def test_stop_hold_second_pass_disagreement_keeps_both_visible(self) -> None:
+        ids = (
+            "hook",
+            "offer_and_benefit",
+            "proof",
+            "call_to_action",
+            "early_branding",
+            "pace",
+            "sound_on_and_sound_off",
+        )
+        initial = CreativeAssessmentBatch(
+            criteria=[self.criterion(criterion_id, 3) for criterion_id in ids],
+            stop_hold_flags=[
+                {
+                    "flag_id": "unsupported_material_claim",
+                    "issue": "The ad makes an unsupported material claim.",
+                    "evidence": [
+                        {
+                            "start_seconds": 4.0,
+                            "end_seconds": 6.0,
+                            "observation": "The ad says the product cures the condition.",
+                        }
+                    ],
+                }
+            ],
+        )
+        second = CreativeAssessmentBatch(
+            criteria=[],
+            stop_hold_flags=[
+                {
+                    "flag_id": "unsupported_material_claim",
+                    "issue": "The claim is qualified and supported.",
+                    "evidence": [
+                        {
+                            "start_seconds": 4.0,
+                            "end_seconds": 6.0,
+                            "observation": "The ad includes a qualification.",
+                        }
+                    ],
+                }
+            ],
+        )
+
+        class Provider:
+            def __init__(self) -> None:
+                self.calls = 0
+
+            async def generate_creative_assessment(
+                self,
+                prompt: str,
+                video_path: Path,
+            ) -> CreativeAssessmentBatch:
+                del prompt, video_path
+                self.calls += 1
+                return initial if self.calls == 1 else second
+
+        result = await run_creative_effectiveness(
+            self.video_path,
+            20.0,
+            self.project,
+            Provider(),
+        )
+
+        self.assertEqual(result.status, TechnicalCheckStatus.COMPLETE)
+        stop_hold_flags = result.measured_values["stop_hold_flags"]
+        self.assertEqual(len(stop_hold_flags), 2)
+        original = next(
+            flag
+            for flag in stop_hold_flags
+            if flag["verification_source"] == "original"
+        )
+        second_pass = next(
+            flag
+            for flag in stop_hold_flags
+            if flag["verification_source"] == "second_pass"
+        )
+        self.assertTrue(original["human_verification_required"])
+        self.assertEqual(original["verification_status"], "disagreed")
+        self.assertEqual(second_pass["verification_status"], "disagreed")
 
     async def test_unavailable_rubric_version_makes_creative_check_incomplete(self) -> None:
         result = await run_creative_effectiveness(

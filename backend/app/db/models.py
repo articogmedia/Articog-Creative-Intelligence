@@ -181,6 +181,9 @@ class Finding(Base):
     confidence: Mapped[float] = mapped_column(nullable=False)
     rubric_version: Mapped[int] = mapped_column(Integer, default=1, server_default="1", nullable=False)
     human_verification_required: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    merged_sources: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    verification_status: Mapped[str] = mapped_column(String(24), default="not_required", nullable=False)
+    verification_source: Mapped[str] = mapped_column(String(24), default="original", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
     evidence: Mapped[list["EvidenceRecord"]] = relationship(
         back_populates="finding", cascade="all, delete-orphan"

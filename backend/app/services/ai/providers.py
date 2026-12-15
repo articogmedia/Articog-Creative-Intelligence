@@ -19,6 +19,13 @@ class FindingOutput(BaseModel):
     reference_files: list[str] = Field(default_factory=list, max_length=10)
     human_verification_required: bool = Field(default=False, strict=True)
     speech_language: Literal["telugu", "hindi", "hinglish", "other", "unknown"] | None = None
+    verification_status: Literal[
+        "not_required",
+        "verified",
+        "disagreed",
+        "incomplete",
+    ] = "not_required"
+    verification_source: Literal["original", "second_pass"] = "original"
 
 
 class FindingBatch(BaseModel):
