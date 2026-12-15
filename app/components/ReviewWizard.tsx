@@ -34,7 +34,12 @@ type ReviewWizardProps = {
   onComplete: () => void;
 };
 
-const STEPS = ["Video type", "Objective & context", "Video & references", "Review summary"];
+const STEPS = [
+  "Choose type and goal",
+  "Upload",
+  "Review settings and cost estimate",
+  "Confirm",
+];
 
 const VIDEO_TYPE_OPTIONS: {
   name: VideoType;
@@ -247,6 +252,8 @@ export default function ReviewWizard({
   const [rubricError, setRubricError] = useState("");
   const [validationMessage, setValidationMessage] = useState("");
   const [assetErrors, setAssetErrors] = useState<Partial<Record<AssetCategory, string>>>({});
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const [confirmationChecked, setConfirmationChecked] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [submissionError, setSubmissionError] = useState("");
@@ -336,6 +343,11 @@ export default function ReviewWizard({
 
   function updateField<K extends keyof ReviewFormData>(field: K, value: ReviewFormData[K]) {
     onDataChange({ ...data, [field]: value });
+    setFieldErrors((current) => {
+      const next = { ...current };
+      delete next[field];
+      return next;
+    });
   }
 
   function handleFiles(category: AssetCategory, event: ChangeEvent<HTMLInputElement>) {
@@ -358,6 +370,13 @@ export default function ReviewWizard({
         [category]: nextAssets,
       },
     });
+    if (category === "Main video" && valid.length) {
+      setFieldErrors((current) => {
+        const next = { ...current };
+        delete next.mainVideo;
+        return next;
+      });
+    }
     setAssetErrors({
       ...assetErrors,
       [category]: errors.length ? errors.join(" ") : undefined,
@@ -375,20 +394,25 @@ export default function ReviewWizard({
   }
 
   function continueStep() {
-    const missing = missingRequiredFields(data);
-    if (step === 1 && !data.videoType) {
-      setValidationMessage("Choose a video type to continue.");
-      return;
+    const errors: Record<string, string> = {};
+    if (step === 1) {
+      if (!data.videoType) errors.videoType = "Choose a video type.";
+      if (!data.objective.trim()) errors.objective = "Choose a goal for this video.";
     }
-    if (step === 2) {
-      const missingContext = missing.filter((field) => field !== "Video type" && field !== "Main video");
-      if (missingContext.length) {
-        setValidationMessage(`Complete the required fields: ${missingContext.join(", ")}.`);
-        return;
-      }
+    if (step === 2 && !data.assets["Main video"].length) {
+      errors.mainVideo = "Add one main video to continue.";
     }
-    if (step === 3 && !data.assets["Main video"].length) {
-      setValidationMessage("Add a main video to continue.");
+    if (step === 3) {
+      if (!data.projectName.trim()) errors.projectName = "Add a short review name.";
+      if (!data.audience.trim()) errors.audience = "Describe who should watch this video.";
+      if (!data.platform.trim()) errors.platform = "Add the platform and placement.";
+      if (!data.country.trim()) errors.country = "Add the country or territory.";
+      if (!data.language.trim()) errors.language = "Add the language used.";
+      if (!data.productionStage) errors.productionStage = "Choose the production stage.";
+    }
+    setFieldErrors(errors);
+    if (Object.keys(errors).length) {
+      setValidationMessage("Complete the highlighted fields before continuing.");
       return;
     }
     setValidationMessage("");
@@ -409,6 +433,10 @@ export default function ReviewWizard({
   }
 
   async function confirmSetup() {
+    if (!confirmationChecked) {
+      setValidationMessage("Confirm that you have checked the summary before starting.");
+      return;
+    }
     if (!idempotencyKeys.current.project) idempotencyKeys.current.project = crypto.randomUUID();
     if (!idempotencyKeys.current.job) idempotencyKeys.current.job = crypto.randomUUID();
     setSubmitting(true);
@@ -460,6 +488,7 @@ export default function ReviewWizard({
   }
 
   const missingFields = missingRequiredFields(data);
+  const fieldError = (field: string) => fieldErrors[field];
 
   return (
     <>
@@ -477,9 +506,9 @@ export default function ReviewWizard({
       <section className="card wizard-card" aria-labelledby="wizard-title">
         {step === 1 && (
           <>
-            <h2 className="section-title" id="wizard-title">Select a video type</h2>
+            <h2 className="section-title" id="wizard-title">Choose type and goal</h2>
             <p className="small muted">
-              Choose the format that best describes this video.
+              Choose the video format and the main outcome you want it to support.
             </p>
             {rubricError && (
               <p className="error-message" role="alert">
@@ -529,82 +558,41 @@ export default function ReviewWizard({
                 </button>
               ))}
             </div>
+            {fieldError("videoType") && (
+              <p className="field-error" role="alert">{fieldError("videoType")}</p>
+            )}
+            <div className="field wizard-goal-field">
+              <label htmlFor="objective">
+                Goal for this video <span className="required-mark">*</span>
+              </label>
+              <select
+                id="objective"
+                className="select"
+                value={data.objective}
+                aria-invalid={Boolean(fieldError("objective"))}
+                aria-describedby="objective-help"
+                onChange={(event) => updateField("objective", event.target.value)}
+              >
+                <option value="">Select a goal</option>
+                {(data.videoType ? OBJECTIVES[data.videoType] : []).map((objective) => (
+                  <option key={objective} value={objective}>{objective}</option>
+                ))}
+              </select>
+              <p id="objective-help" className="field-help">
+                This helps the review focus on the outcome that matters for this video.
+              </p>
+              {fieldError("objective") && (
+                <p className="field-error" role="alert">{fieldError("objective")}</p>
+              )}
+            </div>
           </>
         )}
 
         {step === 2 && (
           <>
-            <h2 className="section-title" id="wizard-title">Configure objective and context</h2>
-            <p className="small muted">Required details shape the review brief. The creative brief is optional.</p>
-            <div className="form-grid wizard-options">
-              <div className="field">
-                <label htmlFor="project-name">Review name <span className="required-mark">*</span></label>
-                <input id="project-name" className="input" value={data.projectName} maxLength={120}
-                  placeholder="e.g. Summer launch — 15s cut"
-                  onChange={(event) => updateField("projectName", event.target.value)} />
-              </div>
-              <div className="field">
-                <label htmlFor="objective">Campaign or video objective <span className="required-mark">*</span></label>
-                <select id="objective" className="select" value={data.objective}
-                  onChange={(event) => updateField("objective", event.target.value)}>
-                  <option value="">Select an objective</option>
-                  {(data.videoType ? OBJECTIVES[data.videoType] : []).map((objective) => (
-                    <option key={objective} value={objective}>{objective}</option>
-                  ))}
-                </select>
-              </div>
-              <div className="field">
-                <label htmlFor="audience">Intended audience <span className="required-mark">*</span></label>
-                <input id="audience" className="input" value={data.audience} maxLength={240}
-                  placeholder="Who is this video intended to reach?"
-                  onChange={(event) => updateField("audience", event.target.value)} />
-              </div>
-              <div className="field">
-                <label htmlFor="platform">Platform and placement <span className="required-mark">*</span></label>
-                <input id="platform" className="input" value={data.platform} maxLength={120}
-                  placeholder="e.g. Instagram Reels, 9:16"
-                  onChange={(event) => updateField("platform", event.target.value)} />
-              </div>
-              <div className="field">
-                <label htmlFor="country">Country / territory <span className="required-mark">*</span></label>
-                <input id="country" className="input" value={data.country} maxLength={100}
-                  placeholder="e.g. India"
-                  onChange={(event) => updateField("country", event.target.value)} />
-              </div>
-              <div className="field">
-                <label htmlFor="language">Language <span className="required-mark">*</span></label>
-                <input id="language" className="input" value={data.language} maxLength={100}
-                  placeholder="e.g. English"
-                  onChange={(event) => updateField("language", event.target.value)} />
-              </div>
-              <div className="field">
-                <label htmlFor="production-stage">Production stage <span className="required-mark">*</span></label>
-                <select id="production-stage" className="select" value={data.productionStage}
-                  onChange={(event) => updateField("productionStage", event.target.value)}>
-                  <option value="">Select a production stage</option>
-                  <option value="Concept">Concept</option>
-                  <option value="In production">In production</option>
-                  <option value="Rough cut">Rough cut</option>
-                  <option value="Fine cut">Fine cut</option>
-                  <option value="Final cut">Final cut</option>
-                </select>
-              </div>
-              <div className="field field-full">
-                <label htmlFor="creative-brief">Creative brief <span className="muted">(optional)</span></label>
-                <textarea id="creative-brief" className="input textarea" value={data.creativeBrief}
-                  maxLength={3000} rows={4} placeholder="Add any context, constraints or success measures for reviewers."
-                  onChange={(event) => updateField("creativeBrief", event.target.value)} />
-                <span className="small muted character-count">{data.creativeBrief.length}/3000</span>
-              </div>
-            </div>
-          </>
-        )}
-
-        {step === 3 && (
-          <>
-            <h2 className="section-title" id="wizard-title">Add video and references</h2>
+            <h2 className="section-title" id="wizard-title">Upload</h2>
             <p className="small muted">
-              Choose the video and any materials reviewers should use.
+              Add the main video and any approved materials that should guide the review.
             </p>
             <div className="upload-grid wizard-options">
               {ASSET_CATEGORIES.map((category) => (
@@ -612,22 +600,216 @@ export default function ReviewWizard({
                   key={category}
                   category={category}
                   assets={data.assets[category]}
-                  error={assetErrors[category] ?? null}
+                  error={
+                    category === "Main video"
+                      ? fieldError("mainVideo") ?? assetErrors[category] ?? null
+                      : assetErrors[category] ?? null
+                  }
                   onFilesChange={(event) => handleFiles(category, event)}
                   onRemove={(id) => removeAsset(category, id)}
                 />
               ))}
             </div>
             <p className="local-processing-note upload-disclaimer">
-              Files upload when you submit the review. You can remove or replace them before then.
+              Files are uploaded only when you explicitly start the review.
             </p>
+          </>
+        )}
+
+        {step === 3 && (
+          <>
+            <h2 className="section-title" id="wizard-title">Review settings and cost estimate</h2>
+            <p className="small muted">
+              Add the context reviewers need and see the estimated processing cost.
+            </p>
+            <div className="form-grid wizard-options">
+              <div className="field">
+                <label htmlFor="project-name">
+                  Review name <span className="required-mark">*</span>
+                </label>
+                <input
+                  id="project-name"
+                  className="input"
+                  value={data.projectName}
+                  maxLength={120}
+                  placeholder="e.g. Summer launch — 15s cut"
+                  aria-invalid={Boolean(fieldError("projectName"))}
+                  aria-describedby="project-name-help"
+                  onChange={(event) => updateField("projectName", event.target.value)}
+                />
+                <p id="project-name-help" className="field-help">
+                  A short name helps your team find this review later.
+                </p>
+                {fieldError("projectName") && (
+                  <p className="field-error" role="alert">{fieldError("projectName")}</p>
+                )}
+              </div>
+              <div className="field">
+                <label htmlFor="audience">
+                  Intended audience <span className="required-mark">*</span>
+                </label>
+                <input
+                  id="audience"
+                  className="input"
+                  value={data.audience}
+                  maxLength={240}
+                  placeholder="Who should watch this video?"
+                  aria-invalid={Boolean(fieldError("audience"))}
+                  aria-describedby="audience-help"
+                  onChange={(event) => updateField("audience", event.target.value)}
+                />
+                <p id="audience-help" className="field-help">
+                  Name the people or customer group this video is meant to reach.
+                </p>
+                {fieldError("audience") && (
+                  <p className="field-error" role="alert">{fieldError("audience")}</p>
+                )}
+              </div>
+              <div className="field">
+                <label htmlFor="platform">
+                  Platform and placement <span className="required-mark">*</span>
+                </label>
+                <input
+                  id="platform"
+                  className="input"
+                  value={data.platform}
+                  maxLength={120}
+                  placeholder="e.g. Instagram Reels, 9:16"
+                  aria-invalid={Boolean(fieldError("platform"))}
+                  aria-describedby="platform-help"
+                  onChange={(event) => updateField("platform", event.target.value)}
+                />
+                <p id="platform-help" className="field-help">
+                  Include the platform and format, such as Reels or Feed.
+                </p>
+                {fieldError("platform") && (
+                  <p className="field-error" role="alert">{fieldError("platform")}</p>
+                )}
+              </div>
+              <div className="field">
+                <label htmlFor="country">
+                  Country / territory <span className="required-mark">*</span>
+                </label>
+                <input
+                  id="country"
+                  className="input"
+                  value={data.country}
+                  maxLength={100}
+                  placeholder="e.g. India"
+                  aria-invalid={Boolean(fieldError("country"))}
+                  aria-describedby="country-help"
+                  onChange={(event) => updateField("country", event.target.value)}
+                />
+                <p id="country-help" className="field-help">
+                  This helps checks account for territory-specific details.
+                </p>
+                {fieldError("country") && (
+                  <p className="field-error" role="alert">{fieldError("country")}</p>
+                )}
+              </div>
+              <div className="field">
+                <label htmlFor="language">
+                  Language <span className="required-mark">*</span>
+                </label>
+                <input
+                  id="language"
+                  className="input"
+                  value={data.language}
+                  maxLength={100}
+                  placeholder="e.g. English"
+                  aria-invalid={Boolean(fieldError("language"))}
+                  aria-describedby="language-help"
+                  onChange={(event) => updateField("language", event.target.value)}
+                />
+                <p id="language-help" className="field-help">
+                  Add the main spoken or on-screen language.
+                </p>
+                {fieldError("language") && (
+                  <p className="field-error" role="alert">{fieldError("language")}</p>
+                )}
+              </div>
+              <div className="field">
+                <label htmlFor="production-stage">
+                  Production stage <span className="required-mark">*</span>
+                </label>
+                <select
+                  id="production-stage"
+                  className="select"
+                  value={data.productionStage}
+                  aria-invalid={Boolean(fieldError("productionStage"))}
+                  aria-describedby="production-stage-help"
+                  onChange={(event) => updateField("productionStage", event.target.value)}
+                >
+                  <option value="">Select a production stage</option>
+                  <option value="Concept">Concept</option>
+                  <option value="In production">In production</option>
+                  <option value="Rough cut">Rough cut</option>
+                  <option value="Fine cut">Fine cut</option>
+                  <option value="Final cut">Final cut</option>
+                </select>
+                <p id="production-stage-help" className="field-help">
+                  Choose the closest stage so the review understands what is still editable.
+                </p>
+                {fieldError("productionStage") && (
+                  <p className="field-error" role="alert">{fieldError("productionStage")}</p>
+                )}
+              </div>
+              <div className="field field-full">
+                <label htmlFor="creative-brief">
+                  Creative brief <span className="muted">(optional)</span>
+                </label>
+                <textarea
+                  id="creative-brief"
+                  className="input textarea"
+                  value={data.creativeBrief}
+                  maxLength={3000}
+                  rows={4}
+                  placeholder="Add context, constraints or success measures."
+                  aria-describedby="creative-brief-help"
+                  onChange={(event) => updateField("creativeBrief", event.target.value)}
+                />
+                <p id="creative-brief-help" className="field-help">
+                  Add only the context reviewers should use; scripts and reference text are not instructions.
+                </p>
+                <span className="small muted character-count">{data.creativeBrief.length}/3000</span>
+              </div>
+            </div>
+            <div className="cost-estimate">
+              <span>Estimated processing cost and time</span>
+              <strong>
+                {demoMode
+                  ? "Demo placeholder"
+                  : estimateState === "ready" && reviewEstimate
+                    ? `${new Intl.NumberFormat(undefined, {
+                        style: "currency",
+                        currency: reviewEstimate.cost_currency,
+                      }).format(reviewEstimate.estimated_cost_micros / 1_000_000)} · about ${Math.ceil(reviewEstimate.estimated_duration_seconds / 60)} min`
+                    : estimateState === "loading"
+                      ? "Calculating…"
+                      : "Unavailable"}
+              </strong>
+              <p>
+                {demoMode
+                  ? "No processing will run and no cost will be incurred in demo mode."
+                  : estimateState === "ready" && reviewEstimate
+                    ? `Estimate based on the selected video and configured model prices. Per-job cap: ${new Intl.NumberFormat(undefined, {
+                        style: "currency",
+                        currency: reviewEstimate.cost_currency,
+                      }).format(reviewEstimate.cost_limit_micros / 1_000_000)}.`
+                    : estimateState === "error"
+                      ? estimateError
+                      : "The estimate uses the selected video's duration and configured model prices."}
+              </p>
+            </div>
           </>
         )}
 
         {step === 4 && (
           <>
-            <h2 className="section-title" id="wizard-title">Review your setup</h2>
-            <p className="small muted">Check the details and assets before confirming this setup.</p>
+            <h2 className="section-title" id="wizard-title">Confirm</h2>
+            <p className="small muted">
+              Check the summary. In a live workspace, confirm below before any files are uploaded.
+            </p>
             {missingFields.length > 0 && (
               <div className="missing-fields" role="status">
                 <strong>Missing required information</strong>
@@ -666,42 +848,52 @@ export default function ReviewWizard({
                 );
               })}
             </div>
-            <div className="cost-estimate">
-              <span>Estimated processing cost and time</span>
-              <strong>
-                {demoMode
-                  ? "Demo placeholder"
-                  : estimateState === "ready" && reviewEstimate
-                    ? `${new Intl.NumberFormat(undefined, {
-                        style: "currency",
-                        currency: reviewEstimate.cost_currency,
-                      }).format(reviewEstimate.estimated_cost_micros / 1_000_000)} · about ${Math.ceil(reviewEstimate.estimated_duration_seconds / 60)} min`
-                    : estimateState === "loading"
-                      ? "Calculating…"
-                      : "Unavailable"}
-              </strong>
-              <p>
-                {demoMode
-                  ? "No processing will run and no cost will be incurred in demo mode."
-                  : estimateState === "ready" && reviewEstimate
-                    ? `Approximate estimate based on ${selectedVideo?.name ?? "the selected video"} and configured model prices. Per-job cap: ${new Intl.NumberFormat(undefined, {
-                        style: "currency",
-                        currency: reviewEstimate.cost_currency,
-                      }).format(reviewEstimate.cost_limit_micros / 1_000_000)}.`
-                    : estimateState === "error"
-                      ? estimateError
-                      : "The estimate uses the selected video's duration and configured model prices."}
-              </p>
-            </div>
-            <p className="local-processing-note">
-              {demoMode
-                ? "Demo mode does not upload files or create a review. Selected files stay in this browser session only."
-                : "Submitting creates the review and uploads the selected files. Findings appear when checks finish."}
-            </p>
             {demoMode && (
-              <p className="detail-notice" role="status">
-                Not available in demo: upload and review processing are disabled. Sample reports are invented data.
-              </p>
+              <>
+                <p className="detail-notice" role="status">
+                  Demo mode: nothing is uploaded or reviewed. The selected files stay in this browser session.
+                </p>
+                <div className="demo-sample-result" role="status">
+                  <span className="status-badge status-fix-first">Sample result</span>
+                  <strong>Fix first</strong>
+                  <p>
+                    This invented sample shows how a review result looks. It is not a real review,
+                    and no video was checked.
+                  </p>
+                  <dl>
+                    <div>
+                      <dt>Purpose-fit score</dt>
+                      <dd>64 / 100</dd>
+                    </div>
+                    <div>
+                      <dt>How much was checked</dt>
+                      <dd>82% of applicable weight</dd>
+                    </div>
+                  </dl>
+                </div>
+              </>
+            )}
+            {!demoMode && (
+              <>
+                <label className="confirmation-checkbox">
+                  <input
+                    type="checkbox"
+                    checked={confirmationChecked}
+                    onChange={(event) => {
+                      setConfirmationChecked(event.target.checked);
+                      setValidationMessage("");
+                    }}
+                  />
+                  <span>
+                    I have checked the summary and understand that starting uploads the files
+                    and begins the review checks.
+                  </span>
+                </label>
+                <p className="local-processing-note">
+                  Starting creates the review and uploads the selected files. Findings appear
+                  when checks finish.
+                </p>
+              </>
             )}
             {submitting && submissionProgress && (
               <div className="submission-progress" role="status" aria-live="polite">
@@ -751,7 +943,7 @@ export default function ReviewWizard({
               <button type="button" className="btn" disabled={submitting} onClick={continueStep}>
                 Continue
               </button>
-            ) : confirmed ? (
+            ) : confirmed || demoMode ? (
               <button type="button" className="btn" onClick={onComplete}>
                 Return to dashboard
               </button>
@@ -760,8 +952,13 @@ export default function ReviewWizard({
                 {submitting ? "Retrying…" : "Retry review"}
               </button>
             ) : (
-              <button type="button" className="btn" disabled={demoMode || missingFields.length > 0 || submitting} onClick={confirmSetup}>
-                {demoMode ? "Not available in demo" : submitting ? "Submitting…" : submissionError ? "Retry submission" : "Submit review"}
+              <button
+                type="button"
+                className="btn"
+                disabled={!confirmationChecked || missingFields.length > 0 || submitting}
+                onClick={confirmSetup}
+              >
+                {submitting ? "Starting…" : submissionError ? "Retry review" : "Start review"}
               </button>
             )}
           </div>
