@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Protocol, Sequence
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from app.core.config import get_settings
 from app.db.models import Project
@@ -46,6 +46,12 @@ class _CreativeMoment(BaseModel):
     end_seconds: float = Field(ge=0, allow_inf_nan=False)
     observation: str = Field(min_length=1, max_length=1000)
 
+    @model_validator(mode="after")
+    def validate_time_range(self) -> "_CreativeMoment":
+        if self.end_seconds < self.start_seconds:
+            raise ValueError("A creative moment must end at or after its start.")
+        return self
+
 
 class _CreativeCriterionOutput(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -54,10 +60,10 @@ class _CreativeCriterionOutput(BaseModel):
     applicable: bool = Field(default=True, strict=True)
     not_applicable_reason: str | None = Field(default=None, max_length=1000)
     rating: int | None = Field(default=None, ge=0, le=4, strict=True)
-    evidence: list[_CreativeMoment] = Field(default_factory=list)
+    evidence: list[_CreativeMoment]
     suggested_fix: str | None = Field(default=None, max_length=2000)
     question: str | None = Field(default=None, max_length=1000)
-    moments: list[_CreativeMoment] = Field(default_factory=list)
+    moments: list[_CreativeMoment]
 
 
 class _StopHoldOutput(BaseModel):
@@ -83,6 +89,15 @@ class _PolicyRiskOutput(BaseModel):
     rule: str = Field(min_length=1, max_length=1000)
     fix: str = Field(min_length=1, max_length=1000)
     evidence: list[_CreativeMoment] = Field(min_length=1)
+
+
+def validate_creative_assessment_batch(batch: CreativeAssessmentBatch) -> None:
+    for raw in batch.criteria:
+        _CreativeCriterionOutput.model_validate(raw)
+    for raw in batch.stop_hold_flags:
+        _StopHoldOutput.model_validate(raw)
+    for raw in batch.policy_risk_flags:
+        _PolicyRiskOutput.model_validate(raw)
 
 
 class CreativeEffectivenessProvider(Protocol):

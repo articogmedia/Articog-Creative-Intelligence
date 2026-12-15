@@ -4,6 +4,7 @@ from app.db.migrate_retention import migrate_retention_fields
 from app.db.migrate_rubric_versions import migrate_rubric_versions
 from app.db.migrate_cost_audit import migrate_cost_and_evidence_fields
 from app.db.migrate_outcome_records import migrate_outcome_records
+from app.db.migrate_ai_response_cache import migrate_ai_response_cache
 from app.db.session import engine
 
 
@@ -16,6 +17,7 @@ def initialize_database() -> None:
     migrate_rubric_versions(engine)
     migrate_cost_and_evidence_fields(engine)
     migrate_outcome_records(engine)
+    migrate_ai_response_cache(engine)
 
 
 if __name__ == "__main__":

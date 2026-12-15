@@ -156,6 +156,33 @@ class Rubric(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
 
+class AIResponseCache(Base):
+    __tablename__ = "ai_response_cache"
+    __table_args__ = (
+        UniqueConstraint(
+            "workspace_id",
+            "operation",
+            "content_hash",
+            "model",
+            "prompt_version",
+            "rubric_version",
+            "prompt_hash",
+            name="uq_ai_response_cache_key",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    workspace_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    operation: Mapped[str] = mapped_column(String(64), nullable=False)
+    content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    model: Mapped[str] = mapped_column(String(128), nullable=False)
+    prompt_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    rubric_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    prompt_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    response_json: Mapped[dict] = mapped_column(JSON, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
 class Finding(Base):
     __tablename__ = "findings"
     __table_args__ = (

@@ -4,6 +4,7 @@ from pathlib import Path
 
 from sqlalchemy import create_engine, text
 
+from app.db.migrate_ai_response_cache import migrate_ai_response_cache
 from app.db.migrate_rubric_versions import migrate_rubric_versions
 from app.db.migrate_technical_checks import migrate_technical_checks
 
@@ -122,6 +123,47 @@ class TechnicalChecksMigrationTests(unittest.TestCase):
                     for row in connection.execute(text("PRAGMA table_info(review_jobs)"))
                 }
             self.assertIn("rubric_version", names)
+            engine.dispose()
+
+
+class AIResponseCacheMigrationTests(unittest.TestCase):
+    def test_cache_table_migration_is_additive_and_idempotent(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="articog-cache-migration-") as directory:
+            engine = create_engine(f"sqlite:///{(Path(directory) / 'legacy.db').as_posix()}")
+            with engine.begin() as connection:
+                connection.execute(text("CREATE TABLE projects (id TEXT PRIMARY KEY)"))
+                connection.execute(text("INSERT INTO projects (id) VALUES ('project-1')"))
+
+            migrate_ai_response_cache(engine)
+            migrate_ai_response_cache(engine)
+
+            with engine.connect() as connection:
+                columns = {
+                    row[1]
+                    for row in connection.execute(
+                        text("PRAGMA table_info(ai_response_cache)")
+                    )
+                }
+                project = connection.execute(
+                    text("SELECT id FROM projects WHERE id = 'project-1'")
+                ).one()
+
+            self.assertEqual(
+                columns,
+                {
+                    "id",
+                    "workspace_id",
+                    "operation",
+                    "content_hash",
+                    "model",
+                    "prompt_version",
+                    "rubric_version",
+                    "prompt_hash",
+                    "response_json",
+                    "created_at",
+                },
+            )
+            self.assertEqual(project.id, "project-1")
             engine.dispose()
 
 

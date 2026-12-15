@@ -228,6 +228,8 @@ def process_review_job(job_id: str) -> None:
                     approved_script,
                     script_error_code,
                     rubric_version=job.rubric_version,
+                    cache_session=session,
+                    workspace_id=job.workspace_id,
                 )
             )
             _save_report(

@@ -7,7 +7,10 @@ import re
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import Callable, Protocol, Type
+
+from pydantic import BaseModel, ValidationError
+from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.db.models import Project
@@ -22,7 +25,9 @@ from app.services.ai.creative_effectiveness import (
     CreativeEffectivenessProvider,
     incomplete_creative_effectiveness,
     run_creative_effectiveness,
+    validate_creative_assessment_batch,
 )
+from app.services.ai.cache import AIResponseCacheStore, content_hash, prompt_hash
 from app.services.ai.gemini import GeminiProvider, UploadedGeminiVideo
 from app.services.ai.providers import (
     AIProviderError,
@@ -46,6 +51,7 @@ from app.services.media.transcription import SpeechTranscript, WhisperTranscribe
 
 logger = logging.getLogger("articog.ai.full_video_review")
 _HUMAN_REVIEW_LANGUAGES = {"telugu", "hindi", "hinglish"}
+_FULL_VIDEO_PROMPT_VERSION = 1
 
 
 class FullVideoReviewProvider(Protocol):
@@ -86,6 +92,112 @@ class _SharedGeminiVideoProvider(FullVideoAssessmentProvider):
     ) -> AttentionRiskBatch:
         del video_path
         return await self.provider.generate_attention_risk_with_video(prompt, self.video)
+
+
+class _CachedFullVideoProvider(FullVideoAssessmentProvider):
+    def __init__(
+        self,
+        provider: FullVideoAssessmentProvider,
+        cache_store: AIResponseCacheStore,
+        workspace_id: str,
+        model: str,
+        rubric_version: int,
+    ) -> None:
+        self.provider = provider
+        self.cache_store = cache_store
+        self.workspace_id = workspace_id
+        self.model = model
+        self.rubric_version = rubric_version
+
+    async def generate_creative_assessment(
+        self,
+        prompt: str,
+        video_path: Path,
+    ) -> CreativeAssessmentBatch:
+        return await self._cached_call(
+            "creative_effectiveness",
+            prompt,
+            video_path,
+            CreativeAssessmentBatch,
+            lambda: self.provider.generate_creative_assessment(prompt, video_path),
+            validate_creative_assessment_batch,
+        )
+
+    async def generate_full_video_findings(
+        self,
+        prompt: str,
+        video_path: Path,
+    ) -> FindingBatch:
+        return await self._cached_call(
+            "full_video_findings",
+            prompt,
+            video_path,
+            FindingBatch,
+            lambda: self.provider.generate_full_video_findings(prompt, video_path),
+        )
+
+    async def generate_attention_risk(
+        self,
+        prompt: str,
+        video_path: Path,
+    ) -> AttentionRiskBatch:
+        return await self._cached_call(
+            "attention_risk",
+            prompt,
+            video_path,
+            AttentionRiskBatch,
+            lambda: self.provider.generate_attention_risk(prompt, video_path),
+        )
+
+    async def _cached_call(
+        self,
+        operation: str,
+        prompt: str,
+        video_path: Path,
+        response_type: Type[BaseModel],
+        call: Callable[[], object],
+        validator: Callable[[BaseModel], None] | None = None,
+    ) -> BaseModel:
+        content_hash_value = content_hash(video_path)
+        prompt_hash_value = prompt_hash(prompt)
+        key = {
+            "workspace_id": self.workspace_id,
+            "operation": operation,
+            "content_hash_value": content_hash_value,
+            "model": self.model,
+            "prompt_version": _FULL_VIDEO_PROMPT_VERSION,
+            "rubric_version": self.rubric_version,
+            "prompt_hash_value": prompt_hash_value,
+        }
+        cached = self.cache_store.lookup(**key)
+        if cached is not None:
+            try:
+                response = response_type.model_validate(cached)
+                if validator is not None:
+                    validator(response)
+                return response
+            except (ValidationError, TypeError, ValueError):
+                logger.warning(
+                    "Discarding invalid cached AI response for workspace %s operation %s.",
+                    self.workspace_id,
+                    operation,
+                )
+                self.cache_store.discard(**key)
+
+        response = await call()
+        try:
+            validated = response_type.model_validate(response)
+            if validator is not None:
+                validator(validated)
+        except (ValidationError, TypeError, ValueError) as error:
+            raise AIProviderInvalidResponse(
+                "The AI provider returned a response that did not match its strict schema."
+            ) from error
+        self.cache_store.save(
+            **key,
+            response_json=validated.model_dump(mode="json"),
+        )
+        return validated
 
 
 class _FailedGeminiVideoProvider(FullVideoAssessmentProvider):
@@ -233,6 +345,8 @@ async def run_full_video_assessments(
     approved_script: str | None,
     script_error_code: str | None = None,
     rubric_version: int | None = None,
+    cache_session: Session | None = None,
+    workspace_id: str | None = None,
 ) -> FullVideoAssessmentOutcome:
     gemini = GeminiProvider()
     settings = get_settings()
@@ -243,6 +357,14 @@ async def run_full_video_assessments(
         try:
             uploaded_video = await gemini.upload_video(video_path)
             provider = _SharedGeminiVideoProvider(gemini, uploaded_video)
+            if cache_session is not None and workspace_id is not None:
+                provider = _CachedFullVideoProvider(
+                    provider,
+                    AIResponseCacheStore(cache_session),
+                    workspace_id,
+                    settings.gemini_model,
+                    rubric_version or 1,
+                )
         except AIProviderError as error:
             logger.warning("Full-video upload failed; individual full-video checks will be incomplete: %s", error)
             provider = _FailedGeminiVideoProvider(error)
