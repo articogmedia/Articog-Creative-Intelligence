@@ -295,6 +295,13 @@ summary:focus-visible,
   margin: 0 0 28px;
 }
 
+.page-purpose {
+  margin: 7px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
 .heading-copy {
   min-width: 0;
 }
@@ -379,6 +386,112 @@ summary:focus-visible,
 .reviews-section,
 .projects-section {
   width: 100%;
+}
+
+.projects-toolbar {
+  display: grid;
+  grid-template-columns: minmax(220px, 1fr) repeat(2, minmax(150px, 220px)) auto;
+  gap: 12px;
+  align-items: end;
+  margin: 0 0 18px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 14px;
+  background: #0b0b0c;
+}
+
+.projects-toolbar label {
+  display: grid;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+.project-card-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.project-card {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: 16px;
+  background: #0b0b0c;
+}
+
+.project-card-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.project-card-heading h3 {
+  margin: 4px 0 0;
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.project-card-details {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0;
+}
+
+.project-card-details div {
+  display: grid;
+  gap: 4px;
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+
+.project-card-details dt,
+.project-card-person span {
+  color: var(--muted);
+  font-size: 9px;
+  line-height: 1.4;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+.project-card-details dd {
+  margin: 0;
+  color: var(--soft);
+  font-size: 11px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.project-card-person {
+  display: grid;
+  gap: 4px;
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+
+.project-card-person strong {
+  color: var(--soft);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.project-open-button {
+  justify-self: start;
+}
+
+.project-empty-state {
+  margin-top: 18px;
 }
 
 .dashboard-page {
@@ -1570,6 +1683,66 @@ summary:focus-visible,
 
 .detail-heading p {
   margin: 7px 0 0;
+}
+
+.project-detail-summary {
+  margin-top: 18px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: 16px;
+  background: #0b0b0c;
+}
+
+.project-overview-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(220px, 0.75fr) minmax(220px, 0.75fr);
+  gap: 12px;
+}
+
+.project-context-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0;
+}
+
+.project-context-list div,
+.project-people-card,
+.project-version-summary {
+  display: grid;
+  gap: 4px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px;
+}
+
+.project-context-list dt,
+.project-people-card span,
+.project-version-summary span {
+  color: var(--muted);
+  font-size: 9px;
+  line-height: 1.4;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+.project-context-list dd,
+.project-people-card strong,
+.project-version-summary strong {
+  margin: 0;
+  color: var(--soft);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.project-people-card p,
+.project-version-summary p {
+  margin: 3px 0 0;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.5;
 }
 
 .video-section {
@@ -3238,6 +3411,22 @@ summary:focus-visible,
     grid-template-columns: minmax(0, 1fr);
   }
 
+  .projects-toolbar {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .projects-search {
+    grid-column: 1 / -1;
+  }
+
+  .project-card-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .project-overview-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
   .mobile-menu-button {
     display: inline-flex;
   }
@@ -3482,6 +3671,23 @@ summary:focus-visible,
 
   .detail-heading {
     flex-direction: column;
+  }
+
+  .projects-toolbar {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .projects-search {
+    grid-column: auto;
+  }
+
+  .project-card-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .project-card-details,
+  .project-context-list {
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .report-export-actions {

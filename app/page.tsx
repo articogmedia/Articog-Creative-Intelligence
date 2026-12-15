@@ -25,6 +25,8 @@ import FindingThumbnail from "./components/FindingThumbnail";
 import {
   getCurrentUser,
   getFindings,
+  getProject,
+  getProjectVersionHistory,
   isDemoMode,
   getProjects,
   getProjectSummary,
@@ -34,8 +36,10 @@ import {
   type FindingResponse,
   type AuthUserResponse,
   type ProjectListItem,
+  type ProjectResponse,
   type ProjectSummaryResponse,
   type ReviewJobResponse,
+  type VersionHistoryResponse,
 } from "./lib/api";
 import {
   createInitialReviewFormData,
@@ -71,6 +75,7 @@ type Review = {
 
 type DashboardStatusFilter = "all" | "ready" | "must-fix" | "failed" | "incomplete";
 type ReviewTypeFilter = "all" | "Meta Ad" | "Brand Film";
+type ProjectStatusFilter = "all" | "fix" | "hold" | "ready" | "incomplete" | "in_progress";
 type EstimatedAttentionNote = {
   dimension:
     | "hook_timing"
@@ -309,6 +314,80 @@ function ReviewTable({
   );
 }
 
+function ProjectList({
+  reviews,
+  currentUser,
+  onOpen,
+  onNewReview,
+}: {
+  reviews: Review[];
+  currentUser: AuthUserResponse | null;
+  onOpen: (reviewId: string) => void;
+  onNewReview: () => void;
+}) {
+  if (reviews.length === 0) {
+    return (
+      <div className="empty-state project-empty-state">
+        <FolderOpen size={18} aria-hidden="true" />
+        <h3>No projects match these filters</h3>
+        <p className="small muted">Clear the filters or start a new review.</p>
+        <button type="button" className="btn ghost" onClick={onNewReview}>
+          <Plus size={14} aria-hidden="true" /> New review
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="project-card-grid" aria-label="Projects">
+      {reviews.map((review) => (
+        <article className="project-card" key={review.id}>
+          <div className="project-card-heading">
+            <div>
+              <span className="small muted">{review.type}</span>
+              <h3>{review.name}</h3>
+            </div>
+            <StatusBadge status={review.status} />
+          </div>
+          <dl className="project-card-details">
+            <div>
+              <dt>Coverage</dt>
+              <dd>
+                {review.creativeCoverage === null
+                  ? "Unavailable"
+                  : `${review.creativeCoverage.toFixed(0)}%`}
+              </dd>
+            </div>
+            <div>
+              <dt>Open must-fix</dt>
+              <dd>{review.mustFixCount ?? "Unavailable"}</dd>
+            </div>
+            <div>
+              <dt>Created</dt>
+              <dd>
+                {new Date(review.createdAt).toLocaleString(undefined, {
+                  dateStyle: "medium",
+                })}
+              </dd>
+            </div>
+          </dl>
+          <div className="project-card-person">
+            <span className="small muted">People involved</span>
+            <strong>
+              {currentUser
+                ? `${currentUser.display_name} · ${currentUser.role}`
+                : "Workspace account unavailable"}
+            </strong>
+          </div>
+          <button type="button" className="btn ghost project-open-button" onClick={() => onOpen(review.id)}>
+            Open project <ChevronRight size={14} aria-hidden="true" />
+          </button>
+        </article>
+      ))}
+    </div>
+  );
+}
+
 export default function Home() {
   const [currentUser, setCurrentUser] = useState<AuthUserResponse | null>(null);
   const [demoMode, setDemoMode] = useState(false);
@@ -325,9 +404,23 @@ export default function Home() {
   const [dashboardStatusFilter, setDashboardStatusFilter] = useState<DashboardStatusFilter>("all");
   const [reviewTypeFilter, setReviewTypeFilter] = useState<ReviewTypeFilter>("all");
   const [reviewSearch, setReviewSearch] = useState("");
+  const [projectTypeFilter, setProjectTypeFilter] = useState<ReviewTypeFilter>("all");
+  const [projectStatusFilter, setProjectStatusFilter] = useState<ProjectStatusFilter>("all");
+  const [projectSearch, setProjectSearch] = useState("");
   const [selectedReviewId, setSelectedReviewId] = useState<string | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [detailJob, setDetailJob] = useState<ReviewJobResponse | null>(null);
+  const [detailProject, setDetailProject] = useState<ProjectResponse | null>(null);
+  const [detailProjectState, setDetailProjectState] = useState<
+    "loading" | "loaded" | "error"
+  >("loading");
+  const [detailProjectError, setDetailProjectError] = useState("");
+  const [detailVersionHistory, setDetailVersionHistory] =
+    useState<VersionHistoryResponse | null>(null);
+  const [detailVersionsState, setDetailVersionsState] = useState<
+    "loading" | "loaded" | "error"
+  >("loading");
+  const [detailVersionsError, setDetailVersionsError] = useState("");
   const [detailFindings, setDetailFindings] = useState<FindingResponse[]>([]);
   const [detailRightsComplete, setDetailRightsComplete] = useState(false);
   const [detailRightsFailed, setDetailRightsFailed] = useState(false);
@@ -430,7 +523,85 @@ export default function Home() {
     };
   }, [page, loadAttempt]);
 
+  useEffect(() => {
+    if (page !== "Review Details" || !selectedReviewId) {
+      setDetailProject(null);
+      setDetailProjectState("loading");
+      setDetailProjectError("");
+      setDetailVersionHistory(null);
+      setDetailVersionsState("loading");
+      setDetailVersionsError("");
+      return;
+    }
+
+    let active = true;
+    setDetailProject(null);
+    setDetailProjectState("loading");
+    setDetailProjectError("");
+    setDetailVersionHistory(null);
+    setDetailVersionsState("loading");
+    setDetailVersionsError("");
+
+    getProject(selectedReviewId)
+      .then((project) => {
+        if (!active) return;
+        setDetailProject(project);
+        setDetailProjectState("loaded");
+      })
+      .catch((error: unknown) => {
+        if (!active) return;
+        setDetailProjectState("error");
+        setDetailProjectError(
+          error instanceof Error
+            ? error.message
+            : "Could not load project details.",
+        );
+      });
+
+    getProjectVersionHistory(selectedReviewId)
+      .then((history) => {
+        if (!active) return;
+        setDetailVersionHistory(history);
+        setDetailVersionsState("loaded");
+      })
+      .catch((error: unknown) => {
+        if (!active) return;
+        setDetailVersionsState("error");
+        setDetailVersionsError(
+          error instanceof Error
+            ? error.message
+            : "Could not load version history.",
+        );
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [loadAttempt, page, selectedReviewId]);
+
   const selectedReview = reviews.find((review) => review.id === selectedReviewId);
+  const filteredProjects = reviews.filter((review) => {
+    const searchMatches =
+      !projectSearch.trim() ||
+      review.name.toLowerCase().includes(projectSearch.trim().toLowerCase());
+    const typeMatches =
+      projectTypeFilter === "all" || review.type === projectTypeFilter;
+    const statusMatches =
+      projectStatusFilter === "all" ||
+      (projectStatusFilter === "fix" && review.status === "Fix First") ||
+      (projectStatusFilter === "hold" && review.status === "Stop / hold") ||
+      (projectStatusFilter === "ready" && review.status === "Human review required") ||
+      (projectStatusFilter === "incomplete" && review.status === "Review incomplete") ||
+      (projectStatusFilter === "in_progress" && review.status === "In Progress");
+    return searchMatches && typeMatches && statusMatches;
+  });
+  const latestDetailVersion = detailVersionHistory?.versions.reduce(
+    (latest, version) =>
+      latest === null || version.asset.version > latest.asset.version
+        ? version
+        : latest,
+    null as VersionHistoryResponse["versions"][number] | null,
+  );
   const selectedJobId = selectedReview?.latestJobId ?? null;
   useEffect(() => {
     if (page !== "Review Details" || !selectedJobId) {
@@ -868,7 +1039,19 @@ export default function Home() {
           </div>
         ) : (
           <div className="heading-row">
-            <h1 className="h1">{pageTitle[page]}</h1>
+            <div>
+              <h1 className="h1">{pageTitle[page]}</h1>
+              {page === "Projects" && (
+                <p className="page-purpose">
+                  Find a project, see its latest status and open the review.
+                </p>
+              )}
+              {page === "Review Details" && (
+                <p className="page-purpose">
+                  Project context, people, versions and the latest review in one place.
+                </p>
+              )}
+            </div>
             {page !== "New Review" && (
               <button className="btn heading-action" onClick={() => startNewReview()}>
                 New review
@@ -1057,6 +1240,92 @@ export default function Home() {
                     )}
                   </div>
                 </div>
+                <section className="project-detail-summary" aria-label="Project overview">
+                  <div className="section-heading">
+                    <div>
+                      <h3 className="section-title">Project overview</h3>
+                      <p className="small muted">
+                        Project context, people involved and the current version.
+                      </p>
+                    </div>
+                    <StatusBadge status={detailStatus} />
+                  </div>
+                  {detailProjectState === "loading" ? (
+                    <p className="small muted" role="status">Loading project details…</p>
+                  ) : detailProjectState === "error" ? (
+                    <div className="error-message" role="alert">
+                      <p>{detailProjectError}</p>
+                      <button
+                        type="button"
+                        className="btn ghost"
+                        onClick={() => setLoadAttempt((attempt) => attempt + 1)}
+                      >
+                        Try again
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="project-overview-grid">
+                      <dl className="project-context-list">
+                        <div>
+                          <dt>Objective</dt>
+                          <dd>{detailProject?.objective ?? "Unavailable"}</dd>
+                        </div>
+                        <div>
+                          <dt>Audience</dt>
+                          <dd>{detailProject?.audience ?? "Unavailable"}</dd>
+                        </div>
+                        <div>
+                          <dt>Platform and placement</dt>
+                          <dd>{detailProject?.platform_placement ?? "Unavailable"}</dd>
+                        </div>
+                        <div>
+                          <dt>Territory</dt>
+                          <dd>{detailProject?.territory ?? "Unavailable"}</dd>
+                        </div>
+                        <div>
+                          <dt>Language</dt>
+                          <dd>{detailProject?.language ?? "Unavailable"}</dd>
+                        </div>
+                        <div>
+                          <dt>Production stage</dt>
+                          <dd>{detailProject?.production_stage ?? "Unavailable"}</dd>
+                        </div>
+                      </dl>
+                      <div className="project-people-card">
+                        <span className="small muted">People involved</span>
+                        <strong>
+                          {currentUser
+                            ? `${currentUser.display_name} · ${currentUser.role}`
+                            : "Workspace account unavailable"}
+                        </strong>
+                        <p>
+                          A person makes the final decision. Automated checks do not approve
+                          the video.
+                        </p>
+                      </div>
+                      <div className="project-version-summary">
+                        <span className="small muted">Versions</span>
+                        {detailVersionsState === "loading" ? (
+                          <p role="status">Loading version history…</p>
+                        ) : detailVersionsState === "error" ? (
+                          <p className="error-message" role="alert">{detailVersionsError}</p>
+                        ) : (
+                          <>
+                            <strong>
+                              {detailVersionHistory?.versions.length ?? 0}{" "}
+                              {detailVersionHistory?.versions.length === 1 ? "version" : "versions"}
+                            </strong>
+                            <p>
+                              {latestDetailVersion
+                                ? `Latest: v${latestDetailVersion.asset.version} · ${latestDetailVersion.asset.original_filename}`
+                                : "No video versions are available."}
+                            </p>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </section>
                 {detailError && <p className="error-message" role="alert">{detailError}</p>}
 
                 <section className="video-section" aria-label="Review video">
@@ -1227,11 +1496,94 @@ export default function Home() {
 
         {page === "Projects" && (
           <section className="projects-section" aria-label="Projects">
-            {projectsError && <p className="error-message" role="alert">{projectsError}</p>}
-            {projectsLoaded ? (
-              <ReviewTable reviews={reviews} onOpen={openReview} />
-            ) : (
+            <div className="projects-toolbar">
+              <label className="projects-search">
+                <span>Search projects</span>
+                <input
+                  className="input"
+                  type="search"
+                  value={projectSearch}
+                  placeholder="Search by project name"
+                  onChange={(event) => setProjectSearch(event.target.value)}
+                />
+              </label>
+              <label>
+                <span>Type</span>
+                <select
+                  className="select"
+                  value={projectTypeFilter}
+                  onChange={(event) => {
+                    const value = event.target.value;
+                    setProjectTypeFilter(
+                      value === "Meta Ad" || value === "Brand Film" ? value : "all",
+                    );
+                  }}
+                >
+                  <option value="all">All types</option>
+                  <option value="Meta Ad">Meta ad</option>
+                  <option value="Brand Film">Brand film</option>
+                </select>
+              </label>
+              <label>
+                <span>Status</span>
+                <select
+                  className="select"
+                  value={projectStatusFilter}
+                  onChange={(event) =>
+                    setProjectStatusFilter(event.target.value as ProjectStatusFilter)
+                  }
+                >
+                  <option value="all">All statuses</option>
+                  <option value="fix">Fix first</option>
+                  <option value="hold">Hold</option>
+                  <option value="ready">Ready for a person</option>
+                  <option value="incomplete">Incomplete</option>
+                  <option value="in_progress">In progress</option>
+                </select>
+              </label>
+              {(projectSearch || projectTypeFilter !== "all" || projectStatusFilter !== "all") && (
+                <button
+                  type="button"
+                  className="btn ghost"
+                  onClick={() => {
+                    setProjectSearch("");
+                    setProjectTypeFilter("all");
+                    setProjectStatusFilter("all");
+                  }}
+                >
+                  Clear filters
+                </button>
+              )}
+            </div>
+            {projectsError ? (
+              <div className="error-message" role="alert">
+                <p>{projectsError}</p>
+                <button
+                  type="button"
+                  className="btn ghost"
+                  onClick={() => setLoadAttempt((attempt) => attempt + 1)}
+                >
+                  Try again
+                </button>
+              </div>
+            ) : !projectsLoaded ? (
               <p className="small muted" role="status">Loading projects…</p>
+            ) : reviews.length === 0 ? (
+              <div className="empty-state project-empty-state">
+                <FolderOpen size={18} aria-hidden="true" />
+                <h3>No projects yet</h3>
+                <p className="small muted">Start a review to create your first project.</p>
+                <button type="button" className="btn ghost" onClick={() => startNewReview()}>
+                  <Plus size={14} aria-hidden="true" /> New review
+                </button>
+              </div>
+            ) : (
+              <ProjectList
+                reviews={filteredProjects}
+                currentUser={currentUser}
+                onOpen={openReview}
+                onNewReview={() => startNewReview()}
+              />
             )}
           </section>
         )}
