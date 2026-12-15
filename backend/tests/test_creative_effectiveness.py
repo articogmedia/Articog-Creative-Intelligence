@@ -345,12 +345,12 @@ class CreativeEffectivenessTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_meta_weights_follow_objective_and_preserve_lead_and_traffic_defaults(self) -> None:
         cases = {
-            "Awareness": [20, 15, 10, 5, 25, 15, 10],
-            "Sales or conversions": [15, 20, 20, 20, 10, 5, 10],
-            "Retargeting": [10, 15, 25, 25, 10, 5, 10],
-            "App installs": [20, 20, 15, 20, 10, 5, 10],
-            "Lead generation": [25, 20, 15, 15, 5, 10, 10],
-            "Traffic": [25, 20, 15, 15, 5, 10, 10],
+            "Awareness": ("awareness", [20, 15, 10, 5, 25, 15, 10]),
+            "Sales or conversions": ("sales", [15, 20, 20, 20, 10, 5, 10]),
+            "Retargeting": ("retargeting", [10, 15, 25, 25, 10, 5, 10]),
+            "App installs": ("app_install", [20, 20, 15, 20, 10, 5, 10]),
+            "Lead generation": ("leads", [25, 20, 15, 15, 5, 10, 10]),
+            "Traffic": ("leads", [25, 20, 15, 15, 5, 10, 10]),
         }
         criterion_ids = (
             "hook",
@@ -362,7 +362,7 @@ class CreativeEffectivenessTests(unittest.IsolatedAsyncioTestCase):
             "sound_on_and_sound_off",
         )
 
-        for objective, expected_weights in cases.items():
+        for objective, (expected_profile, expected_weights) in cases.items():
             with self.subTest(objective=objective):
                 self.project.objective = objective
                 result = await run_creative_effectiveness(
@@ -381,3 +381,4 @@ class CreativeEffectivenessTests(unittest.IsolatedAsyncioTestCase):
                     list(criterion_ids),
                 )
                 self.assertEqual(sum(expected_weights), 100)
+                self.assertEqual(result.measured_values["objective_profile"], expected_profile)

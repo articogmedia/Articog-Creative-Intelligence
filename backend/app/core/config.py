@@ -1,5 +1,6 @@
 from functools import lru_cache
 import json
+from pathlib import Path
 import re
 from typing import Any
 
@@ -37,7 +38,7 @@ class Settings(BaseSettings):
         default_factory=lambda: ["http://localhost:3000", "http://127.0.0.1:3000"]
     )
     safe_zone_config_json: str = Field(
-        default='{"reels":{"top":14,"bottom":35,"side":6}}',
+        default="",
         validation_alias="ARTICOG_SAFE_ZONE_CONFIG_JSON",
     )
     asset_signing_secret: str = ""
@@ -67,17 +68,25 @@ class Settings(BaseSettings):
 
     @property
     def safe_zone_by_placement(self) -> dict[str, SafeZoneMargins]:
-        try:
-            parsed: Any = json.loads(self.safe_zone_config_json)
-        except json.JSONDecodeError as error:
-            raise ValueError("ARTICOG_SAFE_ZONE_CONFIG_JSON must be a JSON object") from error
+        if self.safe_zone_config_json.strip():
+            try:
+                parsed: Any = json.loads(self.safe_zone_config_json)
+            except json.JSONDecodeError as error:
+                raise ValueError("ARTICOG_SAFE_ZONE_CONFIG_JSON must be a JSON object") from error
+        else:
+            config_path = Path(__file__).resolve().parents[1] / "config" / "safe_zones.json"
+            try:
+                parsed = json.loads(config_path.read_text(encoding="utf-8"))
+            except (OSError, UnicodeError, json.JSONDecodeError) as error:
+                raise ValueError("The safe-zone config file is invalid.") from error
         if not isinstance(parsed, dict):
             raise ValueError("ARTICOG_SAFE_ZONE_CONFIG_JSON must map placements to margins")
-        result: dict[str, SafeZoneMargins] = {
-            "reels": SafeZoneMargins(top=14, bottom=35, side=6),
-        }
+        profiles = parsed.get("profiles", parsed)
+        if not isinstance(profiles, dict):
+            raise ValueError("Safe-zone profiles must be a JSON object")
+        result: dict[str, SafeZoneMargins] = {}
         configured_placements: set[str] = set()
-        for placement, margins in parsed.items():
+        for placement, margins in profiles.items():
             if not isinstance(placement, str) or not placement.strip():
                 raise ValueError("Safe-zone placement names must be non-empty strings")
             key = re.sub(r"[^a-z0-9]+", "_", placement.strip().lower()).strip("_")
@@ -85,6 +94,11 @@ class Settings(BaseSettings):
                 raise ValueError("Safe-zone placement names must be unique after normalization")
             configured_placements.add(key)
             result[key] = SafeZoneMargins.model_validate(margins)
+        missing = {"reels", "stories", "feed"} - set(result)
+        if missing:
+            raise ValueError(
+                f"Safe-zone config is missing profiles: {', '.join(sorted(missing))}"
+            )
         return result
 
 @lru_cache

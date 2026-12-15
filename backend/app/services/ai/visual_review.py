@@ -294,27 +294,24 @@ def _review_focuses(project: Project, settings: Settings) -> tuple[VisualFocus, 
 
 
 def _safe_zone_margins(project: Project, settings: Settings) -> SafeZoneMargins | None:
-    if project.video_type != "meta_ad" or not re.search(
-        r"\breels?\b",
-        project.platform_placement,
-        flags=re.IGNORECASE,
-    ):
+    if project.video_type != "meta_ad":
         return None
-    safe_zones = settings.safe_zone_by_placement
-    placement_key = re.sub(
-        r"[^a-z0-9]+",
-        "_",
-        project.platform_placement.strip().lower(),
-    ).strip("_")
-    margins = safe_zones.get(placement_key)
-    if margins is None:
-        matching_keys = sorted(
-            (key for key in safe_zones if key in placement_key),
-            key=len,
-            reverse=True,
-        )
-        margins = safe_zones[matching_keys[0]] if matching_keys else safe_zones["reels"]
-    return margins
+    profile_key = _safe_zone_profile_key(project)
+    if profile_key is None or profile_key == "":
+        return None
+    return settings.safe_zone_by_placement[profile_key]
+
+
+def _safe_zone_profile_key(project: Project) -> str | None:
+    if project.video_type != "meta_ad":
+        return None
+    placement = project.platform_placement.strip().casefold()
+    if not placement:
+        return None
+    for profile in ("reels", "stories", "feed"):
+        if re.search(rf"\b{profile}\b", placement):
+            return profile
+    return ""
 
 
 async def run_visual_review(
@@ -516,14 +513,6 @@ async def run_visual_review(
     return _review_outcome(check_outcomes, all_findings)
 
 
-def _is_reels_project(project: Project) -> bool:
-    return project.video_type == "meta_ad" and re.search(
-        r"\breels?\b",
-        project.platform_placement,
-        flags=re.IGNORECASE,
-    ) is not None
-
-
 def _incomplete_local_text_checks(
     project: Project,
     settings: Settings,
@@ -539,16 +528,32 @@ def _incomplete_local_text_checks(
             verification_status="incomplete",
         )
     ]
-    if _is_reels_project(project):
+    if project.video_type == "meta_ad":
+        profile_key = _safe_zone_profile_key(project)
+        if profile_key is None or profile_key == "":
+            message = (
+                "Safe-zone check not verified because the placement is missing."
+                if profile_key is None
+                else "Safe-zone check not verified because the placement profile is unsupported."
+            )
+            error_code = (
+                "PLACEMENT_UNAVAILABLE"
+                if profile_key is None
+                else "PLACEMENT_PROFILE_UNAVAILABLE"
+            )
+        else:
+            message = f"{profile_key.title()} safe-zone check incomplete: {error_message}"
+            error_code = "SCENE_FRAMES_UNAVAILABLE"
         results.append(
             VisualCheckOutcome(
                 check_id="visual_safe_zone",
                 status=TechnicalCheckStatus.INCOMPLETE,
-                message=f"Reels safe-zone check incomplete: {error_message}",
-                error_code="SCENE_FRAMES_UNAVAILABLE",
+                message=message,
+                error_code=error_code,
                 finding_count=0,
-                verification_status="incomplete",
+                verification_status="not_verified",
                 measured_values={
+                    "placement_profile": profile_key,
                     "margins_percent": _safe_zone_summary(project, settings),
                 },
             )
@@ -561,10 +566,11 @@ async def _run_local_text_checks(
     project: Project,
     settings: Settings,
 ) -> tuple[list[VisualCheckOutcome], list[FindingOutput]]:
-    reels_project = _is_reels_project(project)
+    safe_zone_project = project.video_type == "meta_ad"
+    placement_profile = _safe_zone_profile_key(project)
     margins: SafeZoneMargins | None = None
     margins_error: Exception | None = None
-    if reels_project:
+    if safe_zone_project and placement_profile not in {None, ""}:
         try:
             margins = _safe_zone_margins(project, settings)
         except (ValueError, KeyError) as error:
@@ -616,6 +622,7 @@ async def _run_local_text_checks(
                             frame_width,
                             frame_height,
                             margins,
+                            placement_profile,
                         )
                     )
     except Exception as error:
@@ -644,38 +651,67 @@ async def _run_local_text_checks(
         },
     )
     checks = [text_check]
-    if reels_project:
-        if margins_error is not None:
+    if safe_zone_project:
+        if placement_profile is None or placement_profile == "":
             safe_zone_check = VisualCheckOutcome(
                 check_id="visual_safe_zone",
                 status=TechnicalCheckStatus.INCOMPLETE,
-                message="Reels safe-zone check incomplete because its configured margins are invalid.",
+                message=(
+                    "Safe-zone check not verified because the placement is missing."
+                    if placement_profile is None
+                    else "Safe-zone check not verified because the placement profile is unsupported."
+                ),
+                error_code=(
+                    "PLACEMENT_UNAVAILABLE"
+                    if placement_profile is None
+                    else "PLACEMENT_PROFILE_UNAVAILABLE"
+                ),
+                finding_count=0,
+                verification_status="not_verified",
+                measured_values={
+                    "placement_profile": placement_profile,
+                    "margins_percent": None,
+                },
+            )
+        elif margins_error is not None:
+            safe_zone_check = VisualCheckOutcome(
+                check_id="visual_safe_zone",
+                status=TechnicalCheckStatus.INCOMPLETE,
+                message=f"{placement_profile.title()} safe-zone check incomplete because its configured margins are invalid.",
                 error_code="SAFE_ZONE_CONFIG_INVALID",
                 finding_count=len(safe_zone_findings),
-                verification_status="local_model",
+                verification_status="not_verified",
+                measured_values={
+                    "placement_profile": placement_profile,
+                    "margins_percent": None,
+                },
             )
         elif ocr_error is not None:
             safe_zone_check = VisualCheckOutcome(
                 check_id="visual_safe_zone",
                 status=TechnicalCheckStatus.INCOMPLETE,
-                message="Reels safe-zone check incomplete because OCR did not finish.",
+                message=f"{placement_profile.title()} safe-zone check incomplete because OCR did not finish.",
                 error_code="PADDLE_OCR_FAILED",
                 finding_count=len(safe_zone_findings),
                 verification_status="local_model",
-                measured_values={"margins_percent": _safe_zone_summary(project, settings)},
+                measured_values={
+                    "placement_profile": placement_profile,
+                    "margins_percent": _safe_zone_summary(project, settings),
+                },
             )
         else:
             safe_zone_check = VisualCheckOutcome(
                 check_id="visual_safe_zone",
                 status=TechnicalCheckStatus.COMPLETE,
                 message=(
-                    f"Reels safe-zone check reviewed {len(text_blocks)} OCR text block(s); "
+                    f"{placement_profile.title()} safe-zone check reviewed {len(text_blocks)} OCR text block(s); "
                     f"{len(safe_zone_findings)} overlap(s) were found."
                 ),
                 error_code=None,
                 finding_count=len(safe_zone_findings),
                 verification_status="local_model",
                 measured_values={
+                    "placement_profile": placement_profile,
                     "margins_percent": _safe_zone_summary(project, settings),
                     "reviewed_text_blocks": len(text_blocks),
                 },
@@ -746,13 +782,14 @@ def _safe_zone_finding(
     frame_width: int,
     frame_height: int,
     margins: SafeZoneMargins,
+    placement_profile: str,
 ) -> FindingOutput:
     left, top, right, bottom = bounds
     observed_text = block.text[:500]
     return FindingOutput(
         code="VISUAL_SAFE_ZONE_TEXT_OVERLAP",
         severity=FindingSeverity.SHOULD_FIX,
-        title="OCR-detected text overlaps the configured Reels safe zone",
+        title=f"OCR-detected text overlaps the configured {placement_profile.title()} safe zone",
         description=(
             f"PaddleOCR read {observed_text!r} at bounding box "
             f"({left:.1f}, {top:.1f})–({right:.1f}, {bottom:.1f}) in a "

@@ -8,6 +8,7 @@ from app.services.rubrics import (
     criteria_for_objective,
     get_rubric_profile,
     load_rubric_file,
+    objective_profile_key,
 )
 
 
@@ -23,6 +24,30 @@ class RubricServiceTests(unittest.TestCase):
             [item.weight for item in criteria_for_objective(meta_ad, "Awareness")],
             [20, 15, 10, 5, 25, 15, 10],
         )
+
+    def test_meta_objective_profiles_match_spec_table_and_sum_to_100(self) -> None:
+        meta_ad = get_rubric_profile("meta_ad")
+        expected = {
+            "leads": [25, 20, 15, 15, 5, 10, 10],
+            "awareness": [20, 15, 10, 5, 25, 15, 10],
+            "sales": [15, 20, 20, 20, 10, 5, 10],
+            "retargeting": [10, 15, 25, 25, 10, 5, 10],
+            "app_install": [20, 20, 15, 20, 10, 5, 10],
+        }
+        criterion_ids = [criterion.id for criterion in meta_ad.criteria]
+
+        for profile, weights in expected.items():
+            with self.subTest(profile=profile):
+                self.assertEqual(sum(weights), 100)
+                self.assertEqual(
+                    [meta_ad.objective_weights[profile][criterion_id] for criterion_id in criterion_ids],
+                    weights,
+                )
+
+        self.assertEqual(objective_profile_key("Lead generation"), "leads")
+        self.assertEqual(objective_profile_key("Traffic"), "leads")
+        self.assertEqual(objective_profile_key("Sales or conversions"), "sales")
+        self.assertEqual(objective_profile_key("App installs"), "app_install")
 
     def test_invalid_rubric_files_are_rejected(self) -> None:
         valid = get_rubric_profile("meta_ad").model_dump(mode="json")

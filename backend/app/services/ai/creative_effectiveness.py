@@ -22,6 +22,7 @@ from app.services.rubrics import (
     RubricConfigurationError,
     criteria_for_objective,
     get_rubric_profile,
+    objective_profile_key,
 )
 
 
@@ -495,6 +496,7 @@ def _build_assessment_values(
 
     values: dict[str, object] = {
         "video_type": video_type,
+        "objective_profile": objective_profile_key(objective),
         "rubric_id": rubric.rubric_id,
         "rubric_version": rubric.version,
         "rating_scale": [
@@ -629,6 +631,7 @@ def _incomplete(
         return _rubric_configuration_incomplete(video_type, rubric_version, str(error))
     values: dict[str, object] = {
         "video_type": video_type,
+        "objective_profile": objective_profile_key(objective),
         "rubric_id": rubric.rubric_id,
         "rubric_version": rubric.version,
         "criteria": [

@@ -193,6 +193,7 @@ class VisualReviewTests(unittest.IsolatedAsyncioTestCase):
     async def test_meta_ad_prompt_uses_its_own_criteria(self, extract_frames) -> None:
         extract_frames.return_value = self.frames
         self.project.video_type = "meta_ad"
+        self.project.platform_placement = "Instagram Reels"
         provider = self.Provider()
 
         result = await run_visual_review(Path("video.mp4"), 10.0, self.project, provider)
@@ -253,7 +254,11 @@ class VisualReviewTests(unittest.IsolatedAsyncioTestCase):
         ]
         provider = self.Provider()
         settings = Settings(
-            safe_zone_config_json='{"instagram_reels":{"top":10,"bottom":30,"side":4}}'
+            safe_zone_config_json=(
+                '{"reels":{"top":10,"bottom":30,"side":4},'
+                '"stories":{"top":8,"bottom":20,"side":3},'
+                '"feed":{"top":0,"bottom":0,"side":0}}'
+            )
         )
 
         with patch("app.services.ai.visual_review.get_settings", return_value=settings):
@@ -283,7 +288,7 @@ class VisualReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(reels_result.findings[0].evidence[0].start_seconds, 2.5002)
         self.assertIn("Essential offer", reels_result.findings[0].description)
 
-        self.project.platform_placement = "Instagram Feed"
+        self.project.platform_placement = "Instagram Stories"
         self.ocr_service.extract_text.return_value = [
             OCRTextBlock(
                 "Essential offer",
@@ -291,6 +296,26 @@ class VisualReviewTests(unittest.IsolatedAsyncioTestCase):
                 ((100, 50), (300, 50), (300, 100), (100, 100)),
             )
         ]
+        stories_provider = self.Provider()
+        with patch("app.services.ai.visual_review.get_settings", return_value=settings):
+            stories_result = await run_visual_review(
+                Path("video.mp4"),
+                10.0,
+                self.project,
+                stories_provider,
+            )
+        stories_checks = {check.check_id: check for check in stories_result.checks}
+        self.assertEqual(stories_checks["visual_safe_zone"].status, TechnicalCheckStatus.COMPLETE)
+        self.assertEqual(
+            stories_checks["visual_safe_zone"].measured_values["placement_profile"],
+            "stories",
+        )
+        self.assertEqual(
+            stories_checks["visual_safe_zone"].measured_values["margins_percent"],
+            {"top": 8, "bottom": 20, "side": 3},
+        )
+
+        self.project.platform_placement = "Instagram Feed"
         feed_provider = self.Provider()
         with patch("app.services.ai.visual_review.get_settings", return_value=settings):
             feed_result = await run_visual_review(
@@ -299,8 +324,12 @@ class VisualReviewTests(unittest.IsolatedAsyncioTestCase):
                 self.project,
                 feed_provider,
             )
-        self.assertNotIn("visual_safe_zone", {check.check_id for check in feed_result.checks})
-        self.assertFalse(any("visual_safe_zone" in prompt for prompt, _, _ in feed_provider.calls))
+        feed_checks = {check.check_id: check for check in feed_result.checks}
+        self.assertEqual(feed_checks["visual_safe_zone"].status, TechnicalCheckStatus.COMPLETE)
+        self.assertEqual(
+            feed_checks["visual_safe_zone"].measured_values["placement_profile"],
+            "feed",
+        )
 
         self.project.video_type = "brand_film"
         self.project.platform_placement = "Instagram Reels"
@@ -338,11 +367,46 @@ class VisualReviewTests(unittest.IsolatedAsyncioTestCase):
     def test_safe_zone_configuration_rejects_margins_without_visible_area(self) -> None:
         defaults = Settings().safe_zone_by_placement["reels"]
         self.assertEqual((defaults.top, defaults.bottom, defaults.side), (14, 35, 6))
+        self.assertEqual(
+            (Settings().safe_zone_by_placement["stories"].top,
+             Settings().safe_zone_by_placement["stories"].bottom,
+             Settings().safe_zone_by_placement["stories"].side),
+            (10, 10, 6),
+        )
+        self.assertEqual(
+            (Settings().safe_zone_by_placement["feed"].top,
+             Settings().safe_zone_by_placement["feed"].bottom,
+             Settings().safe_zone_by_placement["feed"].side),
+            (0, 0, 0),
+        )
         settings = Settings(
-            safe_zone_config_json='{"reels":{"top":80,"bottom":20,"side":6}}'
+            safe_zone_config_json=(
+                '{"reels":{"top":80,"bottom":20,"side":6},'
+                '"stories":{"top":10,"bottom":10,"side":6},'
+                '"feed":{"top":0,"bottom":0,"side":0}}'
+            )
         )
         with self.assertRaises(ValueError):
             settings.safe_zone_by_placement
+
+    @patch("app.services.ai.visual_review.extract_timestamped_frames")
+    async def test_missing_placement_marks_safe_zone_not_verified(self, extract_frames) -> None:
+        extract_frames.return_value = self.frames
+        self.project.video_type = "meta_ad"
+        self.project.platform_placement = ""
+
+        result = await run_visual_review(
+            Path("video.mp4"),
+            10.0,
+            self.project,
+            self.Provider(),
+        )
+
+        checks = {check.check_id: check for check in result.checks}
+        safe_zone = checks["visual_safe_zone"]
+        self.assertEqual(safe_zone.status, TechnicalCheckStatus.INCOMPLETE)
+        self.assertEqual(safe_zone.error_code, "PLACEMENT_UNAVAILABLE")
+        self.assertEqual(safe_zone.verification_status, "not_verified")
 
     @patch("app.services.ai.visual_review.extract_timestamped_frames")
     async def test_unmatched_timestamp_only_incompletes_its_focused_check(self, extract_frames) -> None:

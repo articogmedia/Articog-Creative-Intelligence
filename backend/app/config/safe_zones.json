@@ -1,0 +1,20 @@
+{
+  "pilot_notice": "Pilot values only. Verify against current Meta guidance before production use.",
+  "profiles": {
+    "reels": {
+      "top": 14,
+      "bottom": 35,
+      "side": 6
+    },
+    "stories": {
+      "top": 10,
+      "bottom": 10,
+      "side": 6
+    },
+    "feed": {
+      "top": 0,
+      "bottom": 0,
+      "side": 0
+    }
+  }
+}

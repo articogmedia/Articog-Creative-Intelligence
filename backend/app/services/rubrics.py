@@ -144,9 +144,18 @@ def get_rubric_profile(rubric_id: str, version: int | None = None) -> RubricProf
 def objective_profile_key(objective: str) -> str:
     normalized = objective.strip().casefold()
     return {
+        "lead generation": "leads",
+        "lead": "leads",
+        "leads": "leads",
+        "traffic": "leads",
         "sales or conversions": "sales",
+        "sales": "sales",
+        "awareness": "awareness",
+        "brand awareness": "awareness",
+        "retargeting": "retargeting",
         "app installs": "app_install",
         "app install": "app_install",
+        "app_install": "app_install",
     }.get(normalized, normalized)
 
 

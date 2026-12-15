@@ -64,6 +64,15 @@
     }
   ],
   "objective_weights": {
+    "leads": {
+      "hook": 25,
+      "offer_and_benefit": 20,
+      "proof": 15,
+      "call_to_action": 15,
+      "early_branding": 5,
+      "pace": 10,
+      "sound_on_and_sound_off": 10
+    },
     "awareness": {
       "hook": 20,
       "offer_and_benefit": 15,
