@@ -2062,6 +2062,94 @@ summary:focus-visible,
   gap: 20px;
 }
 
+.verdict-human-rule {
+  margin-top: 8px !important;
+  color: var(--text) !important;
+  font-weight: 600;
+}
+
+.verdict-summary {
+  display: grid;
+  gap: 14px;
+}
+
+.verdict-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin: 0;
+}
+
+.verdict-metrics > div {
+  display: grid;
+  gap: 4px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px;
+  background: #0b0b0c;
+}
+
+.verdict-metrics dt {
+  color: var(--muted);
+  font-size: 9px;
+  line-height: 1.4;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+.verdict-metrics dd {
+  margin: 0;
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.verdict-metrics span {
+  color: var(--muted);
+  font-size: 9px;
+  line-height: 1.5;
+}
+
+.report-honesty {
+  margin-top: 18px;
+}
+
+.honesty-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.honesty-grid > div {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px;
+}
+
+.honesty-grid h4 {
+  margin: 0 0 8px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.honesty-grid ul {
+  display: grid;
+  gap: 5px;
+  margin: 0;
+  padding-left: 18px;
+  color: var(--soft);
+  font-size: 10px;
+  line-height: 1.5;
+  text-transform: capitalize;
+}
+
+.honesty-grid p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.6;
+}
+
 .report-verdict h3 {
   margin: 5px 0;
   font-size: 20px;
@@ -2131,11 +2219,16 @@ summary:focus-visible,
   transform: translateX(-50%);
 }
 
+.timeline-marker:last-child:not(:first-child) {
+  transform: translateX(-100%);
+}
+
 .timeline-marker.must_fix,
 .finding-severity.must_fix {
   border-color: #ff7777;
   background: #351919;
   color: #ffd0d0;
+  border-radius: 2px;
 }
 
 .timeline-marker.should_fix,
@@ -2143,6 +2236,7 @@ summary:focus-visible,
   border-color: #e3c36f;
   background: #302813;
   color: #f4e3ad;
+  border-radius: 999px;
 }
 
 .timeline-marker.can_accept,
@@ -2150,6 +2244,7 @@ summary:focus-visible,
   border-color: #87c99c;
   background: #14281b;
   color: #c9f0d4;
+  border-radius: 50% 50% 50% 0;
 }
 
 .findings-table {
@@ -2246,6 +2341,62 @@ summary:focus-visible,
   padding-left: 15px;
   color: var(--muted);
   font-size: 10px;
+}
+
+.finding-why p {
+  margin: 0 0 8px;
+}
+
+.technical-file-checklist {
+  margin: 14px 0 22px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 14px;
+}
+
+.technical-file-checklist h4 {
+  margin: 0;
+  font-size: 13px;
+}
+
+.technical-file-checklist table {
+  width: 100%;
+  margin-top: 10px;
+  border-collapse: collapse;
+  font-size: 11px;
+}
+
+.technical-file-checklist th,
+.technical-file-checklist td {
+  border-top: 1px solid var(--line);
+  padding: 8px 6px;
+  text-align: left;
+}
+
+.technical-check-result {
+  display: inline-flex;
+  align-items: center;
+  min-height: 22px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 2px 8px;
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.technical-check-result.pass {
+  border-color: #87c99c;
+  color: #c9f0d4;
+}
+
+.technical-check-result.needs-attention {
+  border-color: #e3c36f;
+  color: #f4e3ad;
+}
+
+.technical-check-result.not-checked {
+  border-color: #777;
+  color: #ddd;
 }
 
 .finding-status-select {
@@ -2777,6 +2928,48 @@ summary:focus-visible,
   font-size: 12px;
 }
 
+.version-change-summary {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin: 14px 0;
+}
+
+.version-change-summary > div {
+  display: grid;
+  gap: 5px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px;
+}
+
+.version-change-summary strong {
+  font-size: 11px;
+}
+
+.version-change-summary > div > span {
+  color: var(--text);
+  font-size: 22px;
+  font-weight: 600;
+}
+
+.version-change-summary p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 9px;
+  line-height: 1.5;
+}
+
+.version-change-summary ul {
+  display: grid;
+  gap: 4px;
+  margin: 4px 0 0;
+  padding-left: 16px;
+  color: var(--soft);
+  font-size: 9px;
+  line-height: 1.4;
+}
+
 .report-disclaimer {
   margin: 18px 0 0;
   color: var(--muted);
@@ -3050,6 +3243,12 @@ summary:focus-visible,
   }
 
   .report-verdict {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .verdict-metrics,
+  .honesty-grid,
+  .version-change-summary {
     grid-template-columns: minmax(0, 1fr);
   }
 
@@ -3396,6 +3595,9 @@ summary:focus-visible,
   }
 
   .report-verdict,
+  .verdict-metrics > div,
+  .honesty-grid > div,
+  .version-change-summary > div,
   .review-report > section,
   .selected-finding-panel,
   .version-preview {

@@ -53,7 +53,6 @@ import {
 type VideoType = "meta_ad" | "brand_film";
 type ReviewFindingStatus = FindingResponse["review_status"];
 type CheckDisplayState = "Checked" | "Failed" | "Incomplete" | "In progress" | "Not checked";
-type AnalysisGroup = "technical" | "visual" | "full_video" | "creative";
 type CreativeAssessmentStatus =
   | "scored"
   | "not_applicable"
@@ -148,6 +147,40 @@ const EMPTY_CREATIVE_DIRECTOR_DRAFTS: Record<"emotion" | "craft", CreativeDirect
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function evidenceLabel(evidence: FindingResponse["evidence"][number]): string {
+  if (evidence.reviewer) return "Reviewer judgement";
+  switch (evidence.evidence_class) {
+    case "A":
+      return "Measured";
+    case "B":
+      return "Observed in the video";
+    case "C":
+      return "Reviewer judgement";
+    case "D":
+    case "E":
+      return "Estimate";
+  }
+}
+
+function verdictTitle(
+  reviewState: ReviewStatus,
+  approved: boolean,
+): "Ready for a person to approve" | "Fix first" | "Hold" | "Approved" {
+  if (approved) return "Approved";
+  if (reviewState === "Human review required") return "Ready for a person to approve";
+  if (reviewState === "Fix First") return "Fix first";
+  return "Hold";
+}
+
+function technicalChecklistResult(
+  job: ReviewJobResponse | null,
+  checkId: string,
+): "Pass" | "Needs attention" | "Not checked" {
+  const check = job?.check_results_json.find((item) => item.check_id === checkId);
+  if (!check) return "Not checked";
+  return check.status === "complete" ? "Pass" : "Needs attention";
 }
 
 function parseCreativeMoments(value: unknown): CreativeMoment[] {
@@ -336,6 +369,13 @@ function parseCreativeDirectorDrafts(snapshot: string): Record<"emotion" | "craf
 }
 
 const REQUIRED_CHECKS = ["metadata", "black_frames", "frozen_frames", "silence", "loudness"];
+const TECHNICAL_CHECK_LABELS: Record<string, string> = {
+  metadata: "File metadata",
+  black_frames: "Black frames",
+  frozen_frames: "Frozen frames",
+  silence: "Silent sections",
+  loudness: "Audio loudness",
+};
 const SEVERITIES: FindingResponse["severity"][] = ["must_fix", "should_fix", "can_accept"];
 const REVIEW_STATUSES: ReviewFindingStatus[] = ["open", "accepted", "rejected", "intentional"];
 const AI_COMPONENTS: { value: AIGeneratedComponent; label: string }[] = [
@@ -940,6 +980,12 @@ export default function ReviewReport({
         labelRightsComplete: rightsComplete,
         labelRightsFailed: rightsFailed,
       });
+  const reportVerdictTitle = verdictTitle(reviewState, Boolean(approval));
+  const technicalChecklist = REQUIRED_CHECKS.map((checkId) => ({
+    checkId,
+    label: TECHNICAL_CHECK_LABELS[checkId] ?? checkId,
+    result: technicalChecklistResult(job, checkId),
+  }));
   const verdictExplanation = job?.status === "failed"
       ? "Checks failed. Resolve the error and run them again."
       : job?.status === "incomplete"
@@ -972,26 +1018,30 @@ export default function ReviewReport({
       severityFilters.includes(finding.severity) &&
       statusFilters.includes(decisionStatuses[finding.id] ?? finding.review_status),
   );
-  const groupedFindings: { id: AnalysisGroup; title: string; state: CheckDisplayState; findings: FindingResponse[] }[] = [
+  const groupedFindings: {
+    id: FindingResponse["severity"];
+    title: string;
+    description: string;
+    findings: FindingResponse[];
+  }[] = [
     {
-      id: "technical",
-      title: "Technical Quality",
-      state: technicalState,
-      findings: filteredFindings.filter((finding) => finding.category === "technical"),
+      id: "must_fix",
+      title: "Must fix",
+      description: "Resolve these before a person approves the video.",
+      findings: filteredFindings.filter((finding) => finding.severity === "must_fix"),
     },
     {
-      id: "visual",
-      title: "Visual Consistency",
-      state: visualState,
-      findings: filteredFindings.filter((finding) => finding.category === "visual"),
+      id: "should_fix",
+      title: "Should fix",
+      description: "Review these improvements before the next cut.",
+      findings: filteredFindings.filter((finding) => finding.severity === "should_fix"),
     },
     {
-      id: "full_video",
-      title: "Full-video Review",
-      state: fullVideoState,
-      findings: filteredFindings.filter((finding) => finding.category === "review"),
+      id: "can_accept",
+      title: "Can accept",
+      description: "These are lower-priority notes that may be acceptable.",
+      findings: filteredFindings.filter((finding) => finding.severity === "can_accept"),
     },
-    { id: "creative", title: "Creative Effectiveness", state: creativeState, findings: [] },
   ];
   const comparisonBefore = versions.find(
     (version) => version.asset.id === comparisonSelection.beforeId,
@@ -1062,6 +1112,24 @@ export default function ReviewReport({
     projectId,
     versionsRefresh,
   ]);
+  const confirmedBeforeIds = new Set(
+    confirmedVersionMatches.map((match) => match.before_finding_id),
+  );
+  const confirmedAfterIds = new Set(
+    confirmedVersionMatches.map((match) => match.after_finding_id),
+  );
+  const versionResolvedFindings =
+    comparisonBefore?.findings.filter(
+      (finding) => !confirmedBeforeIds.has(finding.id),
+    ) ?? [];
+  const versionStillOpenFindings =
+    comparisonBefore?.findings.filter(
+      (finding) => confirmedBeforeIds.has(finding.id),
+    ) ?? [];
+  const versionNewFindings =
+    comparisonAfter?.findings.filter(
+      (finding) => !confirmedAfterIds.has(finding.id),
+    ) ?? [];
   const currentVersion =
     versions.find((version) => version.asset.id === job?.main_asset_id) ?? null;
 
@@ -1561,8 +1629,9 @@ export default function ReviewReport({
       y += 18;
 
       writeHeading("Review summary");
-      writeText(`Status: ${approval ? "Approved" : reviewState}`);
+      writeText(`Status: ${reportVerdictTitle}`);
       writeText(verdictExplanation);
+      writeText("A score never approves a video. A person decides.");
       writeText(`Must fix: ${counts.must_fix}  |  Should fix: ${counts.should_fix}  |  Can accept: ${counts.can_accept}`);
       if (approval) {
         writeText(
@@ -1744,6 +1813,14 @@ export default function ReviewReport({
           <button
             type="button"
             className="btn ghost"
+            disabled={projectState !== "loaded"}
+            onClick={() => window.print()}
+          >
+            Print
+          </button>
+          <button
+            type="button"
+            className="btn ghost"
             disabled={projectState !== "loaded" || pdfExporting}
             onClick={() => void exportReviewPdf()}
           >
@@ -1771,17 +1848,14 @@ export default function ReviewReport({
       <section className="report-verdict" aria-label="Review status">
         <div>
           <span className="small muted">Review status</span>
-          <h3>
-            {approval
-              ? "Approved"
-              : reviewState === "Human review required"
-                ? "Ready for human approval"
-                : reviewState}
-          </h3>
+          <h3>{reportVerdictTitle}</h3>
           <p>
             {approval
               ? "Human approval is recorded for this video version."
               : verdictExplanation}
+          </p>
+          <p className="verdict-human-rule">
+            A score never approves a video. A person decides.
           </p>
           {notVerifiedChecks.length > 0 && (
             <p className="not-verified-status" role="note">
@@ -1821,20 +1895,93 @@ export default function ReviewReport({
             </button>
           )}
         </div>
-        <dl className="finding-counts" aria-label="Finding counts">
-          <div className="must-fix">
-            <dt>Must fix</dt>
-            <dd>{counts.must_fix}</dd>
+        <div className="verdict-summary">
+          <dl className="verdict-metrics" aria-label="Review summary metrics">
+            <div>
+              <dt>Technical status</dt>
+              <dd>{technicalState}</dd>
+              <span>What the file and media checks found.</span>
+            </div>
+            <div>
+              <dt>Purpose-fit score</dt>
+              <dd>
+                {creativeAssessment?.score === null || creativeAssessment?.score === undefined
+                  ? "Not scored"
+                  : `${creativeAssessment.score.toFixed(1)} / 100`}
+              </dd>
+              <span>A purpose-fit score, not approval.</span>
+            </div>
+            <div>
+              <dt>How much was checked</dt>
+              <dd>
+                {creativeAssessment
+                  ? `${creativeAssessment.coverage.percent.toFixed(1)}%`
+                  : "Unavailable"}
+              </dd>
+              <span>How much of the applicable review was covered.</span>
+            </div>
+          </dl>
+          <dl className="finding-counts" aria-label="Finding counts">
+            <div className="must-fix">
+              <dt>Must fix</dt>
+              <dd>{counts.must_fix}</dd>
+            </div>
+            <div className="should-fix">
+              <dt>Should fix</dt>
+              <dd>{counts.should_fix}</dd>
+            </div>
+            <div className="can-accept">
+              <dt>Can accept</dt>
+              <dd>{counts.can_accept}</dd>
+            </div>
+          </dl>
+        </div>
+      </section>
+
+      <section className="report-honesty" aria-label="What was and was not checked">
+        <div className="section-heading">
+          <h3 className="section-title">What was and was not checked</h3>
+          <span className="small muted">Honest limits</span>
+        </div>
+        <div className="honesty-grid">
+          <div>
+            <h4>Checked</h4>
+            <ul>
+              {job?.check_results_json
+                .filter((check) => check.status === "complete")
+                .map((check) => (
+                  <li key={check.check_id}>
+                    {check.check_id.replaceAll("_", " ")}
+                  </li>
+                )) ?? []}
+              {!job?.check_results_json.some((check) => check.status === "complete") && (
+                <li>No completed checks are available.</li>
+              )}
+            </ul>
           </div>
-          <div className="should-fix">
-            <dt>Should fix</dt>
-            <dd>{counts.should_fix}</dd>
+          <div>
+            <h4>Not checked or incomplete</h4>
+            <ul>
+              {job?.check_results_json
+                .filter((check) => check.status !== "complete")
+                .map((check) => (
+                  <li key={check.check_id}>
+                    {check.check_id.replaceAll("_", " ")}
+                  </li>
+                )) ?? []}
+              {!job?.check_results_json.some((check) => check.status !== "complete") && (
+                <li>No incomplete checks are recorded.</li>
+              )}
+            </ul>
           </div>
-          <div className="can-accept">
-            <dt>Can accept</dt>
-            <dd>{counts.can_accept}</dd>
+          <div>
+            <h4>Cannot judge</h4>
+            <p>
+              This tool does not make legal determinations, verify external claim truth,
+              confirm rights, or approve a video. A person decides.
+            </p>
           </div>
-        </dl>
+        </div>
       </section>
 
       <section className="report-timeline" aria-label="Video timeline">
@@ -1928,7 +2075,11 @@ export default function ReviewReport({
                         )
                       }
                     />
-                    {severity.replaceAll("_", " ")}
+                    {severity === "must_fix"
+                      ? "Must fix"
+                      : severity === "should_fix"
+                        ? "Should fix"
+                        : "Can accept"}
                   </label>
                 ))}
               </fieldset>
@@ -1971,20 +2122,10 @@ export default function ReviewReport({
               <section className="finding-group" key={group.id} aria-label={group.title}>
                 <div className="section-heading">
                   <h4>{group.title}</h4>
-                  <span className={`check-state ${checkStateClass(group.state)}`}>{group.state}</span>
                 </div>
-                {group.id === "creative" ? (
-                  <p className="small muted">
-                    Criterion ratings, timestamp evidence, and suggested fixes are shown in the Creative Effectiveness assessment below.
-                  </p>
-                ) : group.findings.length === 0 ? (
-                  findings.length > 0 && filteredFindings.length > 0 ? null : (
-                    <p className="small muted">
-                      {group.state === "Incomplete" || group.state === "In progress"
-                        ? "No complete finding set is available for this group."
-                        : "No findings recorded for this group."}
-                    </p>
-                  )
+                <p className="small muted">{group.description}</p>
+                {group.findings.length === 0 ? (
+                  <p className="small muted">No findings in this group.</p>
                 ) : (
                   <div className="table-scroll" role="region" aria-label={`${group.title} findings`} tabIndex={0}>
                     <table className="table findings-table">
@@ -1993,8 +2134,10 @@ export default function ReviewReport({
                           <th>Time</th>
                           <th>Frame</th>
                           <th>Severity</th>
-                          <th>Problem</th>
+                          <th>Finding</th>
+                          <th>Why it matters</th>
                           <th>Suggested fix</th>
+                          <th>Confidence</th>
                           <th>Status</th>
                         </tr>
                       </thead>
@@ -2039,17 +2182,16 @@ export default function ReviewReport({
                                 >
                                   {finding.title}
                                 </button>
-                                <p>{finding.description}</p>
                                 {finding.human_verification_required && (
                                   <p className="small muted">Human verification required for this speech finding.</p>
                                 )}
-                                {finding.confidence !== null && finding.confidence !== undefined && (
-                                  <p className="small muted">Confidence: {Math.round(finding.confidence * 100)}%</p>
-                                )}
+                              </td>
+                              <td className="finding-why">
+                                <p>{finding.description || "The reason for this finding is unavailable."}</p>
                                 <ul className="finding-evidence">
                                   {finding.evidence.length ? finding.evidence.map((evidence) => (
                                     <li key={evidence.id ?? `${finding.id}-${evidence.start_seconds}`}>
-                                      {evidence.start_seconds.toFixed(2)}–{evidence.end_seconds.toFixed(2)}s · Class {evidence.evidence_class}:{" "}
+                                      {evidence.start_seconds.toFixed(2)}–{evidence.end_seconds.toFixed(2)}s · {evidenceLabel(evidence)}:{" "}
                                       {evidence.reviewer ? `${evidence.reviewer}: ` : ""}
                                       {evidence.quote_or_observation}
                                     </li>
@@ -2057,6 +2199,11 @@ export default function ReviewReport({
                                 </ul>
                               </td>
                               <td>{finding.suggested_fix || "Suggested fix unavailable."}</td>
+                              <td>
+                                {finding.confidence !== null && finding.confidence !== undefined
+                                  ? `${Math.round(finding.confidence * 100)}%`
+                                  : "Unavailable"}
+                              </td>
                               <td>
                                 <label className="visually-hidden" htmlFor={`finding-status-${finding.id}`}>
                                   Status for {finding.title}
@@ -2080,9 +2227,9 @@ export default function ReviewReport({
                                   }}
                                 >
                                   <option value="open">Open</option>
-                                  <option value="accepted">Accepted</option>
-                                  <option value="rejected">Rejected</option>
-                                  <option value="intentional">Intentional</option>
+                                  <option value="accepted">Accept</option>
+                                  <option value="rejected">Reject</option>
+                                  <option value="intentional">Mark intentional</option>
                                 </select>
                                 <span className="finding-status-print">
                                   {decisionStatuses[finding.id] ?? finding.review_status}
@@ -2149,6 +2296,33 @@ export default function ReviewReport({
 
       <section className="report-checks" aria-label="Review checks">
         <h3 className="section-title">Analysis coverage</h3>
+        <div className="technical-file-checklist">
+          <h4>Technical file checklist</h4>
+          <p className="small muted">
+            Pass means the check completed. Needs attention means it failed or was incomplete.
+            Not checked means it did not run.
+          </p>
+          <table>
+            <thead>
+              <tr>
+                <th>Check</th>
+                <th>Result</th>
+              </tr>
+            </thead>
+            <tbody>
+              {technicalChecklist.map(({ checkId, label, result }) => (
+                <tr key={checkId}>
+                  <td>{label}</td>
+                  <td>
+                    <span className={`technical-check-result ${result.toLowerCase().replaceAll(" ", "-")}`}>
+                      {result}
+                    </span>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
         <div className="check-card-grid">
           {[
             {
@@ -2255,7 +2429,7 @@ export default function ReviewReport({
         </p>
         <div className="creative-score-summary">
           <div>
-            <span className="small muted">Weighted score</span>
+            <span className="small muted">Purpose-fit score</span>
             <strong>
               {creativeAssessment?.score === null || creativeAssessment?.score === undefined
                 ? "Not scored"
@@ -2263,7 +2437,7 @@ export default function ReviewReport({
             </strong>
           </div>
           <div>
-            <span className="small muted">Coverage</span>
+            <span className="small muted">How much was checked</span>
             <strong>
               {creativeAssessment
                 ? `${creativeAssessment.coverage.percent.toFixed(1)}% (${creativeAssessment.coverage.scored_weight}/${creativeAssessment.coverage.applicable_weight} applicable weight)`
@@ -2756,6 +2930,38 @@ export default function ReviewReport({
                   {getCreativeScore(comparisonAfter.job) ?? "Not scored"}
                   <span className="small muted"> · A score is not approval.</span>
                 </p>
+                <div className="version-change-summary" aria-label="Finding changes between versions">
+                  <div>
+                    <strong>Resolved</strong>
+                    <span>{versionResolvedFindings.length}</span>
+                    <p>Before-version findings with no confirmed match in the later version.</p>
+                    <ul>
+                      {versionResolvedFindings.slice(0, 3).map((finding) => (
+                        <li key={finding.id}>{finding.title}</li>
+                      ))}
+                    </ul>
+                  </div>
+                  <div>
+                    <strong>Still open</strong>
+                    <span>{versionStillOpenFindings.length}</span>
+                    <p>Before-version findings confirmed to remain in the later version.</p>
+                    <ul>
+                      {versionStillOpenFindings.slice(0, 3).map((finding) => (
+                        <li key={finding.id}>{finding.title}</li>
+                      ))}
+                    </ul>
+                  </div>
+                  <div>
+                    <strong>New issues</strong>
+                    <span>{versionNewFindings.length}</span>
+                    <p>Later-version findings with no confirmed match in the earlier version.</p>
+                    <ul>
+                      {versionNewFindings.slice(0, 3).map((finding) => (
+                        <li key={finding.id}>{finding.title}</li>
+                      ))}
+                    </ul>
+                  </div>
+                </div>
                 {versionMatchLoading && <p className="small muted" role="status">Loading confirmed matches…</p>}
                 {versionMatchError && <p className="error-message" role="alert">{versionMatchError}</p>}
                 <div className="version-preview-grid">
