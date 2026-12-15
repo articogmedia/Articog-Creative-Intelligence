@@ -469,6 +469,7 @@ class FindingRead(ApiSchema):
     job_id: UUID
     comparison_key: str = Field(min_length=1, max_length=64)
     review_status: FindingReviewStatus = FindingReviewStatus.OPEN
+    human_decision: ReviewerDecisionValue | None = None
     review_comment: str | None = None
     reviewer_id: str | None = None
     reviewer_name: str | None = None

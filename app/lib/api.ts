@@ -658,6 +658,15 @@ export type FindingResponse = {
   id: string;
   job_id: string;
   comparison_key: string;
+  human_decision?:
+    | "open"
+    | "accepted"
+    | "rejected"
+    | "intentional"
+    | "needs_revision"
+    | "dismissed"
+    | "needs_discussion"
+    | null;
   review_status: "open" | "accepted" | "rejected" | "intentional";
   review_comment: string | null;
   reviewer_id: string | null;
@@ -687,6 +696,24 @@ export type FindingResponse = {
 export function getFindings(jobId: string): Promise<{ job_id: string; findings: FindingResponse[] }> {
   if (isDemoMode()) return demoValue(demoFixtures.demoFindingsByJob[jobId]).then((findings) => ({ job_id: jobId, findings }));
   return requestJson(`/jobs/${jobId}/findings`, "GET");
+}
+
+export async function downloadFindingsExport(
+  jobId: string,
+  format: "json" | "csv",
+): Promise<Blob> {
+  if (isDemoMode()) {
+    throw new ReviewApiError(DEMO_UNAVAILABLE_MESSAGE, 501, "DEMO_UNAVAILABLE");
+  }
+  const response = await fetch(
+    `${API_PREFIX}/jobs/${encodeURIComponent(jobId)}/findings/export.${format}`,
+    { cache: "no-store" },
+  );
+  if (!response.ok) {
+    await parseResponse<never>(response);
+    throw new ReviewApiError("Could not export findings.", response.status, "EXPORT_FAILED");
+  }
+  return response.blob();
 }
 
 export function updateFindingDecision(

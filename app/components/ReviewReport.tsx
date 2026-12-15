@@ -27,6 +27,7 @@ import {
   getOutcomeRecords,
   getOutcomePredictionStatus,
   importOutcomeCsv,
+  downloadFindingsExport,
   type AILabelGuidanceItem,
   type AssetDeletionLogResponse,
   type AIGeneratedComponent,
@@ -505,8 +506,9 @@ function getAnalysisState(job: ReviewJobResponse | null, checkIds: string[]): Ch
 }
 
 function csvEscape(value: unknown): string {
-  const text = value === null || value === undefined ? "" : String(value);
-  return `"${text.replaceAll('"', '""')}"`;
+  const raw = value === null || value === undefined ? "" : String(value);
+  const safe = /^[=+\-@]/.test(raw) ? `'${raw}` : raw;
+  return `"${safe.replaceAll('"', '""')}"`;
 }
 
 function downloadText(filename: string, mimeType: string, content: string): void {
@@ -517,7 +519,18 @@ function downloadText(filename: string, mimeType: string, content: string): void
   document.body.appendChild(anchor);
   anchor.click();
   anchor.remove();
-  URL.revokeObjectURL(url);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function downloadBlob(filename: string, blob: Blob): void {
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 function fileSafeName(value: string): string {
@@ -641,6 +654,7 @@ export default function ReviewReport({
   const [manualDeleteMessage, setManualDeleteMessage] = useState("");
   const [pdfExporting, setPdfExporting] = useState(false);
   const [pdfExportError, setPdfExportError] = useState("");
+  const [exportError, setExportError] = useState("");
 
   useEffect(() => {
     setDemoMode(isDemoMode());
@@ -1490,7 +1504,21 @@ export default function ReviewReport({
     }
   }
 
-  function exportReviewJson() {
+  async function exportReviewJson() {
+    setExportError("");
+    if (!isDemoMode() && job?.id) {
+      try {
+        const content = await downloadFindingsExport(job.id, "json");
+        downloadBlob(
+          `${fileSafeName(project?.name ?? "review")}-findings.json`,
+          content,
+        );
+      } catch (error) {
+        setExportError(displayError(error, "Could not export findings. Please try again."));
+      }
+      return;
+    }
+
     downloadText(
       `${fileSafeName(project?.name ?? "review")}-report.json`,
       "application/json",
@@ -1526,7 +1554,19 @@ export default function ReviewReport({
           checks: job?.check_results_json ?? [],
           findings: findings.map((finding) => ({
             ...finding,
-            review_status: decisionStatuses[finding.id] ?? finding.review_status,
+            finding_id: finding.id,
+            time_ranges: finding.evidence.map((evidence) => ({
+              start_seconds: evidence.start_seconds,
+              end_seconds: evidence.end_seconds,
+              evidence_class: evidence.evidence_class,
+            })),
+            human_decision:
+              decisionStatuses[finding.id] ??
+              finding.human_decision ??
+              finding.review_status,
+            human_decision_reason:
+              decisionComments[finding.id] ?? finding.review_comment,
+            status: decisionStatuses[finding.id] ?? finding.review_status,
           })),
           label_rights_checklist: rights,
           ai_label_guidance: rightsGuidance,
@@ -1537,33 +1577,57 @@ export default function ReviewReport({
     );
   }
 
-  function exportReviewCsv() {
+  async function exportReviewCsv() {
+    setExportError("");
+    if (!isDemoMode() && job?.id) {
+      try {
+        const content = await downloadFindingsExport(job.id, "csv");
+        downloadBlob(
+          `${fileSafeName(project?.name ?? "review")}-findings.csv`,
+          content,
+        );
+      } catch (error) {
+        setExportError(displayError(error, "Could not export findings. Please try again."));
+      }
+      return;
+    }
+
     const header = [
-      "project",
-      "video_type",
-      "version",
-      "timestamp_start_seconds",
-      "timestamp_end_seconds",
+      "finding_id",
+      "category",
       "severity",
-      "problem",
-      "evidence",
+      "time_start_seconds",
+      "time_end_seconds",
+      "evidence_class",
+      "confidence",
+      "description",
       "suggested_fix",
-      "review_status",
+      "human_decision",
+      "human_decision_reason",
+      "status",
     ];
-    const rows = findings.map((finding) => [
-      project?.name,
-      project?.video_type,
-      currentVersion?.asset.version,
-      finding.evidence[0]?.start_seconds,
-      finding.evidence[0]?.end_seconds,
-      finding.severity,
-      finding.title,
-      finding.evidence
-        .map((item) => `${item.reviewer ? `${item.reviewer}: ` : ""}${item.quote_or_observation}`)
-        .join(" | "),
-      finding.suggested_fix,
-      decisionStatuses[finding.id] ?? finding.review_status,
-    ]);
+    const rows = findings.flatMap((finding) => {
+      const status = decisionStatuses[finding.id] ?? finding.review_status;
+      const decision =
+        decisionStatuses[finding.id] ??
+        finding.human_decision ??
+        finding.review_status;
+      const evidence = finding.evidence.length ? finding.evidence : [null];
+      return evidence.map((item) => [
+        finding.id,
+        finding.category,
+        finding.severity,
+        item?.start_seconds,
+        item?.end_seconds,
+        item?.evidence_class,
+        finding.confidence,
+        finding.description,
+        finding.suggested_fix,
+        decision,
+        decisionComments[finding.id] ?? finding.review_comment,
+        status,
+      ]);
+    });
     const content = [header, ...rows].map((row) => row.map(csvEscape).join(",")).join("\r\n");
     downloadText(`${fileSafeName(project?.name ?? "review")}-findings.csv`, "text/csv;charset=utf-8", content);
   }
@@ -1629,9 +1693,12 @@ export default function ReviewReport({
       y += 18;
 
       writeHeading("Review summary");
-      writeText(`Status: ${reportVerdictTitle}`);
+      writeText(`Verdict: ${reportVerdictTitle}`);
+      writeText(`Technical job status: ${job?.status ?? "Unavailable"}`);
       writeText(verdictExplanation);
-      writeText("A score never approves a video. A person decides.");
+      writeText(
+        "Disclaimer: This report is not an approval and is not legal advice. A person makes the final decision.",
+      );
       writeText(`Must fix: ${counts.must_fix}  |  Should fix: ${counts.should_fix}  |  Can accept: ${counts.can_accept}`);
       if (approval) {
         writeText(
@@ -1668,40 +1735,71 @@ export default function ReviewReport({
         });
       }
 
+      writeHeading("Cost and coverage notes");
+      const formatCost = (micros: number | null): string =>
+        micros === null ? "Unavailable" : `$${(micros / 1_000_000).toFixed(6)} USD`;
+      writeText(`Actual metered cost: ${formatCost(job?.cost_micros ?? null)}`);
+      writeText(`Estimated cost: ${formatCost(job?.estimated_cost_micros ?? null)}`);
+      writeText(`Per-job cost limit: ${formatCost(job?.cost_limit_micros ?? null)}`);
+      writeText(
+        creativeAssessment
+          ? `Creative coverage: ${creativeAssessment.coverage.percent.toFixed(1)}% (${creativeAssessment.coverage.scored_weight}/${creativeAssessment.coverage.applicable_weight} applicable weight).`
+          : "Creative coverage: unavailable.",
+      );
+      writeText(
+        "Cost estimates are planning guidance, not a provider quote. Coverage is the share of applicable rubric weight that was scored.",
+      );
+
       writeHeading("Findings");
       if (sortedFindings.length === 0) {
         writeText(findingsLoaded ? "No findings were recorded." : "Findings are not loaded yet.");
       } else {
-        sortedFindings.forEach((finding, index) => {
-          ensureSpace(70);
-          writeText(`${index + 1}. ${finding.title}`, 11, true);
-          const start = findingStart(finding);
-          writeText(
-            `Severity: ${finding.severity.replaceAll("_", " ")} | Status: ${decisionStatuses[finding.id] ?? finding.review_status}${start !== null ? ` | Time: ${start.toFixed(2)}-${finding.evidence[0]?.end_seconds?.toFixed(2) ?? ""}s` : ""}`,
-          );
-          writeText(`Description: ${finding.description}`);
-          writeText(`Suggested fix: ${finding.suggested_fix || "Unavailable"}`);
-          if ((decisionComments[finding.id] ?? finding.review_comment)?.trim()) {
-            writeText(`Review comment: ${(decisionComments[finding.id] ?? finding.review_comment)?.trim()}`);
-          }
-          if (finding.confidence !== null && finding.confidence !== undefined) {
-            writeText(`Confidence: ${Math.round(finding.confidence * 100)}%`);
-          }
-          if (finding.evidence.length) {
-            finding.evidence.forEach((evidence, evidenceIndex) => {
-              const timing =
-                evidence.start_seconds !== null && evidence.end_seconds !== null
-                  ? `${evidence.start_seconds.toFixed(2)}-${evidence.end_seconds.toFixed(2)}s`
-                  : "Time unavailable";
-              writeText(
-                `Evidence ${evidenceIndex + 1}${evidence.reviewer ? ` · ${evidence.reviewer}` : ""} (${timing}): ${evidence.quote_or_observation}`,
-                9,
-                false,
-                12,
-              );
-            });
-          }
-          y += 6;
+        const severityGroups: Array<{
+          severity: FindingResponse["severity"];
+          label: string;
+        }> = [
+          { severity: "must_fix", label: "Must fix" },
+          { severity: "should_fix", label: "Should fix" },
+          { severity: "can_accept", label: "Can accept" },
+        ];
+        severityGroups.forEach(({ severity, label }) => {
+          const group = sortedFindings.filter((finding) => finding.severity === severity);
+          if (group.length === 0) return;
+          writeHeading(`${label} (${group.length})`);
+          group.forEach((finding, index) => {
+            ensureSpace(70);
+            writeText(`${index + 1}. ${finding.title}`, 11, true);
+            const decision =
+              decisionStatuses[finding.id] ??
+              finding.human_decision ??
+              finding.review_status;
+            writeText(`Category: ${finding.category} | Human decision: ${decision}`);
+            writeText(`Description: ${finding.description}`);
+            writeText(`Suggested fix: ${finding.suggested_fix || "Unavailable"}`);
+            const decisionReason =
+              decisionComments[finding.id] ?? finding.review_comment;
+            writeText(
+              `Human decision reason: ${decisionReason?.trim() || "No reason recorded."}`,
+            );
+            if (finding.confidence !== null && finding.confidence !== undefined) {
+              writeText(`Confidence: ${Math.round(finding.confidence * 100)}%`);
+            }
+            if (finding.evidence.length) {
+              finding.evidence.forEach((evidence, evidenceIndex) => {
+                const timing =
+                  evidence.start_seconds !== null && evidence.end_seconds !== null
+                    ? `${evidence.start_seconds.toFixed(2)}-${evidence.end_seconds.toFixed(2)}s`
+                    : "Time unavailable";
+                writeText(
+                  `Evidence ${evidenceIndex + 1}${evidence.reviewer ? ` · ${evidence.reviewer}` : ""} (${timing}; evidence class ${evidence.evidence_class}): ${evidence.quote_or_observation}`,
+                  9,
+                  false,
+                  12,
+                );
+              });
+            }
+            y += 6;
+          });
         });
       }
 
@@ -1808,7 +1906,9 @@ export default function ReviewReport({
             </button>
           )}
         </div>
-        {pdfExportError && <p className="error-message" role="alert">{pdfExportError}</p>}
+        {(exportError || pdfExportError) && (
+          <p className="error-message" role="alert">{exportError || pdfExportError}</p>
+        )}
         <div className="report-export-actions">
           <button
             type="button"
@@ -1830,7 +1930,7 @@ export default function ReviewReport({
             type="button"
             className="btn ghost"
             disabled={projectState !== "loaded"}
-            onClick={exportReviewJson}
+            onClick={() => void exportReviewJson()}
           >
             Export JSON
           </button>
@@ -1838,7 +1938,7 @@ export default function ReviewReport({
             type="button"
             className="btn ghost"
             disabled={projectState !== "loaded"}
-            onClick={exportReviewCsv}
+            onClick={() => void exportReviewCsv()}
           >
             Export CSV
           </button>

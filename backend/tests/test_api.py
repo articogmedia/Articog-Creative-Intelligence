@@ -1,3 +1,5 @@
+import csv
+from io import StringIO
 import os
 from pathlib import Path
 import tempfile
@@ -21,6 +23,7 @@ from app.db.base import Base
 from app.db import models  # noqa: F401
 from app.db.models import Asset, ConsentRecord, EvidenceRecord, Finding, ReviewerDecision, ReviewJob, User
 from app.db.session import SessionLocal, engine
+from app.api.routes.findings import _safe_csv_cell
 from app.main import app
 from app.services.ai.providers import (
     AIProviderInvalidResponse,
@@ -1523,6 +1526,13 @@ class ReviewApiTests(unittest.TestCase):
 
             asyncio.run(GeminiProvider().generate_findings("not sent"))
 
+    def test_csv_export_escapes_all_formula_prefixes(self) -> None:
+        for prefix in ("=", "+", "-", "@"):
+            with self.subTest(prefix=prefix):
+                self.assertEqual(_safe_csv_cell(f"{prefix}1+1"), f"'{prefix}1+1")
+        self.assertEqual(_safe_csv_cell("ordinary text"), "ordinary text")
+        self.assertEqual(_safe_csv_cell(None), "")
+
     def test_findings_endpoint_returns_measured_technical_contract(self) -> None:
         project = self.create_project()
         with SessionLocal() as session:
@@ -1730,6 +1740,58 @@ class ReviewApiTests(unittest.TestCase):
             ).json()["findings"][0]
             self.assertEqual(current["review_status"], decision)
             self.assertEqual(current["review_comment"], payload.get("comment"))
+
+        formula_reason = "=1+1"
+        decision = self.client.patch(
+            f"/api/v1/findings/{finding_read['id']}/decision",
+            headers=self.auth,
+            json={"decision": "dismissed", "comment": formula_reason},
+        )
+        self.assertEqual(decision.status_code, 200, decision.text)
+        current = self.client.get(
+            f"/api/v1/jobs/{job_id}/findings",
+            headers=self.auth,
+        ).json()["findings"]
+        current_finding = next(item for item in current if item["id"] == finding_read["id"])
+        self.assertEqual(current_finding["human_decision"], "dismissed")
+        self.assertEqual(current_finding["review_status"], "rejected")
+
+        json_path = f"/api/v1/jobs/{job_id}/findings/export.json"
+        json_export = self.client.get(json_path, headers=self.auth)
+        self.assertEqual(json_export.status_code, 200, json_export.text)
+        self.assertIn("application/json", json_export.headers["content-type"])
+        json_finding = next(
+            item
+            for item in json_export.json()["findings"]
+            if item["finding_id"] == finding_read["id"]
+        )
+        self.assertEqual(json_finding["category"], "technical")
+        self.assertEqual(json_finding["severity"], "must_fix")
+        self.assertEqual(json_finding["evidence"][0]["evidence_class"], "A")
+        self.assertEqual(json_finding["human_decision"], "dismissed")
+        self.assertEqual(json_finding["human_decision_reason"], formula_reason)
+        self.assertEqual(json_finding["status"], "rejected")
+
+        csv_path = f"/api/v1/jobs/{job_id}/findings/export.csv"
+        csv_export = self.client.get(csv_path, headers=self.auth)
+        self.assertEqual(csv_export.status_code, 200, csv_export.text)
+        self.assertIn("text/csv", csv_export.headers["content-type"])
+        csv_rows = list(csv.DictReader(StringIO(csv_export.text)))
+        csv_finding = next(
+            row for row in csv_rows if row["finding_id"] == finding_read["id"]
+        )
+        self.assertEqual(csv_finding["time_start_seconds"], "1.25")
+        self.assertEqual(csv_finding["time_end_seconds"], "2.5")
+        self.assertEqual(csv_finding["evidence_class"], "A")
+        self.assertEqual(csv_finding["human_decision"], "dismissed")
+        self.assertEqual(csv_finding["human_decision_reason"], "'=1+1")
+        self.assertEqual(csv_finding["status"], "rejected")
+
+        for path in (json_path, csv_path):
+            with self.subTest(path=path):
+                self.assertEqual(self.other_client.get(path).status_code, 404)
+                with TestClient(app) as anonymous_client:
+                    self.assertEqual(anonymous_client.get(path).status_code, 401)
 
     def test_label_rights_checklist_is_saved_and_workspace_scoped(self) -> None:
         project = self.create_project("rights-checklist-project-0001")

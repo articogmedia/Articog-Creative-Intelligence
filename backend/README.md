@@ -105,6 +105,8 @@ All paths below are prefixed with `/api/v1`. Interactive OpenAPI documentation i
 | `POST` | `/jobs/{job_id}/cancel` | Request cancellation |
 | `POST` | `/jobs/{job_id}/retry` | Retry a failed job |
 | `GET` | `/jobs/{job_id}/findings` | Retrieve actual findings and evidence; initially empty |
+| `GET` | `/jobs/{job_id}/findings/export.json` | Download workspace-scoped findings, evidence ranges, and human decisions as JSON |
+| `GET` | `/jobs/{job_id}/findings/export.csv` | Download workspace-scoped findings as spreadsheet-safe CSV |
 | `PATCH` | `/findings/{finding_id}/decision` | Save a human reviewer decision |
 | `GET` | `/projects/{project_id}/approval` | Read a current version-bound human approval, if any |
 | `POST` | `/jobs/{job_id}/approval` | Approve a report currently requiring human review |
@@ -112,6 +114,8 @@ All paths below are prefixed with `/api/v1`. Interactive OpenAPI documentation i
 | `GET` | `/audit-logs` | Admin-only, workspace-scoped audit history |
 
 Login is at `POST /auth/login`; `POST /auth/logout` revokes the current session, and `GET /auth/me` returns the authenticated user. All other API requests require the HttpOnly session cookie. Mutating create/upload/job requests require an `Idempotency-Key`. Projects and assets are scoped to the authenticated user's workspace. Local files are stored outside the static web root under `PRIVATE_STORAGE_DIR`, with opaque filenames; original names and storage keys are not returned as public paths.
+
+Finding JSON and CSV exports are authenticated and scoped to the current workspace; inaccessible job IDs return 404. CSV cells beginning with `=`, `+`, `-`, or `@` are prefixed with an apostrophe to prevent spreadsheet formula execution. The PDF report is generated from the currently loaded report data in the browser; demo-mode PDF and finding exports use sample fixtures only.
 
 ## Architecture and integration status
 

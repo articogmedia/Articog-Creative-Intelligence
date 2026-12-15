@@ -1,7 +1,11 @@
+import csv
+import io
+import json
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Response
 from sqlalchemy import select
+from sqlalchemy.orm import selectinload
 
 from app.api.deps import SessionDep, WorkspaceDep
 from app.db.models import Finding, ReviewerDecision, ReviewJob
@@ -35,6 +39,7 @@ def _read_finding(
         job_id=finding.job_id,
         comparison_key=finding.dedupe_key,
         review_status=review_status,
+        human_decision=decision.decision if decision is not None else None,
         review_comment=decision.comment if decision is not None else None,
         reviewer_id=decision.reviewer_id if decision is not None else None,
         reviewer_name=(
@@ -116,6 +121,156 @@ def get_findings(job_id: UUID, workspace: WorkspaceDep, session: SessionDep) -> 
         findings=_read_job_findings(session, workspace.workspace_id, job.id),
         coverage=coverage,
     )
+
+
+@router.get("/jobs/{job_id}/findings/export.json")
+def export_findings_json(
+    job_id: UUID,
+    workspace: WorkspaceDep,
+    session: SessionDep,
+) -> Response:
+    job = _get_export_job(session, workspace.workspace_id, job_id)
+    findings = _findings_export_records(session, workspace.workspace_id, job.id)
+    payload = {
+        "job_id": job.id,
+        "job_status": job.status,
+        "findings": findings,
+    }
+    return Response(
+        content=json.dumps(payload, ensure_ascii=False, indent=2),
+        media_type="application/json",
+        headers={
+            "Content-Disposition": f'attachment; filename="review-{job.id}-findings.json"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@router.get("/jobs/{job_id}/findings/export.csv")
+def export_findings_csv(
+    job_id: UUID,
+    workspace: WorkspaceDep,
+    session: SessionDep,
+) -> Response:
+    job = _get_export_job(session, workspace.workspace_id, job_id)
+    findings = _findings_export_records(session, workspace.workspace_id, job.id)
+    output = io.StringIO(newline="")
+    writer = csv.writer(output, lineterminator="\r\n")
+    writer.writerow(
+        [
+            "finding_id",
+            "category",
+            "severity",
+            "time_start_seconds",
+            "time_end_seconds",
+            "evidence_class",
+            "confidence",
+            "description",
+            "suggested_fix",
+            "human_decision",
+            "human_decision_reason",
+            "status",
+        ]
+    )
+    for finding in findings:
+        evidence_rows = finding["evidence"] or [{}]
+        for evidence in evidence_rows:
+            writer.writerow(
+                _safe_csv_cell(value)
+                for value in (
+                    finding["finding_id"],
+                    finding["category"],
+                    finding["severity"],
+                    evidence.get("start_seconds"),
+                    evidence.get("end_seconds"),
+                    evidence.get("evidence_class"),
+                    finding["confidence"],
+                    finding["description"],
+                    finding["suggested_fix"],
+                    finding["human_decision"],
+                    finding["human_decision_reason"],
+                    finding["status"],
+                )
+            )
+    return Response(
+        content=output.getvalue(),
+        media_type="text/csv",
+        headers={
+            "Content-Disposition": f'attachment; filename="review-{job.id}-findings.csv"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+def _get_export_job(session: SessionDep, workspace_id: str, job_id: UUID) -> ReviewJob:
+    job = session.scalar(
+        select(ReviewJob).where(
+            ReviewJob.id == str(job_id),
+            ReviewJob.workspace_id == workspace_id,
+        )
+    )
+    if job is None:
+        raise HTTPException(status_code=404, detail={"code": "JOB_NOT_FOUND"})
+    return job
+
+
+def _findings_export_records(
+    session: SessionDep,
+    workspace_id: str,
+    job_id: str,
+) -> list[dict[str, object]]:
+    records = session.scalars(
+        select(Finding)
+        .options(selectinload(Finding.evidence))
+        .where(
+            Finding.job_id == job_id,
+            Finding.workspace_id == workspace_id,
+        )
+        .order_by(Finding.created_at, Finding.id)
+    ).all()
+    if not records:
+        return []
+    decisions = session.scalars(
+        select(ReviewerDecision).where(
+            ReviewerDecision.workspace_id == workspace_id,
+            ReviewerDecision.finding_id.in_([finding.id for finding in records]),
+        )
+    ).all()
+    decisions_by_finding = {decision.finding_id: decision for decision in decisions}
+    exported: list[dict[str, object]] = []
+    for finding in records:
+        decision = decisions_by_finding.get(finding.id)
+        read = _read_finding(finding, decision)
+        exported.append(
+            {
+                "finding_id": finding.id,
+                "category": finding.category,
+                "severity": finding.severity,
+                "confidence": finding.confidence,
+                "description": finding.description,
+                "suggested_fix": finding.suggested_fix,
+                "human_decision": decision.decision if decision is not None else None,
+                "human_decision_reason": decision.comment if decision is not None else None,
+                "status": read.review_status.value,
+                "evidence": [
+                    {
+                        "start_seconds": evidence.start_seconds,
+                        "end_seconds": evidence.end_seconds,
+                        "evidence_class": evidence.evidence_class,
+                        "quote_or_observation": evidence.quote_or_observation,
+                    }
+                    for evidence in read.evidence
+                ],
+            }
+        )
+    return exported
+
+
+def _safe_csv_cell(value: object) -> str:
+    text = "" if value is None else str(value)
+    if text.startswith(("=", "+", "-", "@")):
+        return f"'{text}"
+    return text
 
 
 def _coverage_from_job(job: ReviewJob) -> FindingsCoverage:
