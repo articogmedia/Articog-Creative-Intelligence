@@ -12,15 +12,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   const demoMode = process.env.DEMO_MODE === "true";
   return (
     <html lang="en" className={sora.variable} data-demo-mode={demoMode ? "true" : "false"}>
-      <body>
-        {demoMode && (
-          <aside className="demo-mode-banner" role="status">
-            Demo mode: sample data only. Nothing is uploaded, reviewed or saved.
-            <span>All content is invented sample data.</span>
-          </aside>
-        )}
-        {children}
-      </body>
+      <body>{children}</body>
     </html>
   );
 }

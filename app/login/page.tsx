@@ -9,8 +9,10 @@ export default function LoginPage() {
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [demoMode, setDemoMode] = useState(false);
 
   useEffect(() => {
+    setDemoMode(isDemoMode());
     const reason = new URLSearchParams(window.location.search).get("reason");
     if (reason === "auth_not_configured") {
       setError("The app is not configured. Contact your administrator.");
@@ -114,6 +116,11 @@ export default function LoginPage() {
             {submitting ? "Signing in…" : "Sign in"}
           </button>
         </form>
+        {demoMode && (
+          <p className="small muted login-demo-note">
+            Demo workspace: sample data only. Nothing is uploaded or saved.
+          </p>
+        )}
       </section>
     </main>
   );

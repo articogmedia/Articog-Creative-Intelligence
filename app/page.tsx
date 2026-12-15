@@ -790,8 +790,21 @@ export default function Home() {
         </nav>
         <div className="sidebar-bottom">
           <div className="eyebrow">Workspace status</div>
-          <div className="sidebar-status">Internal preview</div>
-          <div className="small muted">Human decisions remain separate from automated checks.</div>
+          {demoMode ? (
+            <>
+              <span className="workspace-status-badge">Demo workspace</span>
+              <div className="small muted">
+                Sample data only. Nothing is uploaded or saved.
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="sidebar-status">Internal preview</div>
+              <div className="small muted">
+                Human decisions remain separate from automated checks.
+              </div>
+            </>
+          )}
         </div>
         <div className="small muted sidebar-footnote">
           ARTICOG CREATIVE INTELLIGENCE

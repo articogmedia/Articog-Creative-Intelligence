@@ -90,6 +90,7 @@ type CreativeStopHoldFlag = {
 type CreativeEffectivenessAssessment = {
   rubric_id: string | null;
   rubric_version: number | null;
+  objective_profile: string | null;
   score: number | null;
   coverage: {
     scored_weight: number;
@@ -249,6 +250,8 @@ function parseCreativeAssessment(value: unknown): CreativeEffectivenessAssessmen
     rubric_id: typeof value.rubric_id === "string" ? value.rubric_id : null,
     rubric_version:
       typeof value.rubric_version === "number" ? value.rubric_version : null,
+    objective_profile:
+      typeof value.objective_profile === "string" ? value.objective_profile : null,
     score,
     coverage: {
       scored_weight: scoredWeight,
@@ -421,7 +424,12 @@ function getCreativeScore(job: ReviewJobResponse | null): number | null {
     : null;
 }
 
-function getMetaObjectiveProfile(objective: string): string {
+function getMetaObjectiveProfile(objective: string, objectiveProfile: string | null): string {
+  if (objectiveProfile === "awareness") return "Awareness";
+  if (objectiveProfile === "sales") return "Sales";
+  if (objectiveProfile === "retargeting") return "Retargeting";
+  if (objectiveProfile === "app_install") return "App install";
+  if (objectiveProfile === "leads") return "Leads (default)";
   const normalized = objective.trim().toLowerCase();
   if (normalized === "awareness" || normalized === "brand awareness") return "Awareness";
   if (normalized.includes("sales")) return "Sales";
@@ -2242,7 +2250,7 @@ export default function ReviewReport({
         </div>
         <p className="small muted">
           {videoType === "meta_ad"
-            ? `Meta ad · Objective: ${project?.objective ?? "unavailable"} · Active profile: ${getMetaObjectiveProfile(project?.objective ?? "")} · Section 4.1`
+            ? `Meta ad · Objective: ${project?.objective ?? "unavailable"} · Active profile: ${getMetaObjectiveProfile(project?.objective ?? "", creativeAssessment?.objective_profile ?? null)} · Section 4.1`
             : "Brand film · Section 4.6"}
         </p>
         <div className="creative-score-summary">
