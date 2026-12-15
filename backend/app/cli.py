@@ -1,6 +1,7 @@
 import argparse
 from getpass import getpass
 import json
+from pathlib import Path
 import re
 
 from sqlalchemy import select
@@ -70,7 +71,24 @@ def purge_expired_assets(args: argparse.Namespace) -> None:
     )
 
 
-def main() -> None:
+def evaluate(args: argparse.Namespace) -> None:
+    from app.services.pilot_evaluation import PilotEvaluationError, evaluate_pilot
+
+    try:
+        result = evaluate_pilot(
+            Path(args.manifest),
+            runs=args.runs,
+            output_dir=Path(args.out),
+            tolerance_seconds=args.tolerance_seconds,
+            dry_run=args.dry_run,
+            feedback_path=Path(args.feedback_csv) if args.feedback_csv else None,
+        )
+    except PilotEvaluationError as error:
+        raise SystemExit(str(error)) from error
+    print(json.dumps(result, indent=2, ensure_ascii=False))
+
+
+def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="python -m app.cli")
     commands = parser.add_subparsers(dest="command", required=True)
     create_user_command = commands.add_parser(
@@ -96,7 +114,23 @@ def main() -> None:
     purge_mode.add_argument("--apply", action="store_true")
     purge_command.set_defaults(handler=purge_expired_assets)
 
-    args = parser.parse_args()
+    evaluate_command = commands.add_parser(
+        "evaluate",
+        help="Evaluate a pilot manifest against reviewer annotations.",
+    )
+    evaluate_command.add_argument("--manifest", required=True)
+    evaluate_command.add_argument("--runs", type=int, default=3)
+    evaluate_command.add_argument("--out", default="./pilot_results")
+    evaluate_command.add_argument("--tolerance-seconds", type=float, default=2.0)
+    evaluate_command.add_argument("--feedback-csv")
+    evaluate_command.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Validate inputs and print cost estimates without running reviews.",
+    )
+    evaluate_command.set_defaults(handler=evaluate)
+
+    args = parser.parse_args(argv)
     args.handler(args)
 
 

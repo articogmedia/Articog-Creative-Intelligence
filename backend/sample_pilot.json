@@ -1,0 +1,100 @@
+{
+  "videos": [
+    {
+      "id": "invented-brand-film-01",
+      "path": "./replace-with-brand-film.mp4",
+      "video_type": "brand_film",
+      "objective": "Introduce an invented reusable water bottle",
+      "placement": "YouTube pre-roll",
+      "duration_seconds": 30,
+      "source": "brand_film",
+      "language": "English",
+      "approved_script": "./replace-with-approved-script.txt",
+      "references": [
+        {
+          "path": "./replace-with-brand-guidelines.pdf",
+          "category": "brand_guidelines"
+        }
+      ],
+      "annotations": [
+        {
+          "start_ms": 7200,
+          "end_ms": 9800,
+          "category": "visual_product",
+          "severity": "must_fix",
+          "description": "Invented example: product label is briefly obscured.",
+          "annotator_ids": ["reviewer-a", "reviewer-b"],
+          "annotator_labels": [
+            {
+              "annotator_id": "reviewer-a",
+              "category": "visual_product",
+              "severity": "must_fix",
+              "description": "Invented example: label is obscured."
+            },
+            {
+              "annotator_id": "reviewer-b",
+              "category": "visual_product",
+              "severity": "should_fix",
+              "description": "Invented example: label could be clearer."
+            }
+          ],
+          "adjudicated": {
+            "category": "visual_product",
+            "severity": "must_fix",
+            "description": "Invented example: label is obscured."
+          }
+        }
+      ]
+    },
+    {
+      "id": "invented-posted-ad-02",
+      "path": "./replace-with-posted-ad.mp4",
+      "video_type": "meta_ad",
+      "objective": "Drive visits to an invented product page",
+      "placement": "Instagram Reels",
+      "duration_seconds": 15,
+      "source": "posted_ad",
+      "language": "Hindi",
+      "posted_metrics": {
+        "account_id": "invented-account",
+        "skip_rate": 0.28,
+        "avg_watch_time": 8.4,
+        "shares": 19
+      },
+      "annotations": [
+        {
+          "start_ms": 0,
+          "end_ms": 1800,
+          "category": "opening_hook",
+          "severity": "should_fix",
+          "description": "Invented example: opening message is not immediately clear.",
+          "annotator_ids": ["reviewer-a", "reviewer-b"],
+          "annotator_labels": [
+            {
+              "annotator_id": "reviewer-a",
+              "category": "opening_hook",
+              "severity": "should_fix",
+              "description": "Invented example: clarify opening message."
+            },
+            {
+              "annotator_id": "reviewer-b",
+              "category": "opening_hook",
+              "severity": "should_fix",
+              "description": "Invented example: opening could be clearer."
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "account_baselines": [
+    {
+      "account_id": "invented-account",
+      "min_duration_seconds": 10,
+      "max_duration_seconds": 20,
+      "skip_rate": 0.3,
+      "avg_watch_time": 7.5,
+      "shares": 16
+    }
+  ]
+}

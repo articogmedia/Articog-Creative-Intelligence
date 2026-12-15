@@ -118,10 +118,6 @@ def score_findings(
     tolerance_seconds: float = 2.0,
 ) -> dict[str, int | float]:
     matches = match_findings_to_annotations(findings, annotations, tolerance_seconds)
-    annotation_by_finding = {
-        finding_index: final_annotation(annotations[annotation_index])
-        for finding_index, annotation_index in matches.items()
-    }
     must_fix_annotations = sum(
         final_annotation(annotation).get("severity") == "must_fix"
         for annotation in annotations
@@ -132,17 +128,15 @@ def score_findings(
     ]
     matched_blockers = sum(
         finding.get("severity") == "must_fix"
-        and annotation_by_finding.get(index, {}).get("severity") == "must_fix"
+        and final_annotation(annotations[annotation_index]).get("severity") == "must_fix"
         for index, finding in enumerate(findings)
+        for annotation_index in [matches.get(index, -1)]
+        if annotation_index >= 0
     )
     recalled_must_fixes = sum(
-        annotation.get("severity") == "must_fix"
-        and any(
-            finding.get("severity") == "must_fix"
-            and annotation_by_finding.get(index) is annotation
-            for index, finding in enumerate(findings)
-        )
-        for annotation in map(final_annotation, annotations)
+        final_annotation(annotations[annotation_index]).get("severity") == "must_fix"
+        and findings[finding_index].get("severity") == "must_fix"
+        for finding_index, annotation_index in matches.items()
     )
 
     false_alarms = sum(index not in matches for index in range(len(findings)))

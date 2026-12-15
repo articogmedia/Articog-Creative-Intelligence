@@ -76,6 +76,24 @@ Set `GEMINI_API_KEY` in `backend/.env` to enable visual, creative-effectiveness,
 
 Before creating a paid review, the API estimates its cost and processing time using the validated video duration and `GEMINI_MODEL_PRICES_JSON`. Configure current input/output USD prices per million tokens for the selected model; the values in `.env.example` are illustrative and must be replaced with current provider pricing. `GEMINI_JOB_COST_LIMIT_USD` snapshots a per-job paid-call limit at job creation. Actual token usage is metered after each paid generate-content response; when the cap is reached, further checks are marked `incomplete` with a cost-limit reason and no additional model calls are made. Each job exposes per-call model, prompt version, cost, latency, and cache status in `ai_usage_json`; cached responses are recorded at zero cost. A provider response that omits billable token usage also stops further model checks and marks the job incomplete rather than treating unknown usage as free. Estimates are planning guidance, not a provider quote. `REVIEW_ESTIMATE_FIXED_SECONDS` and `REVIEW_ESTIMATE_SECONDS_PER_VIDEO_MINUTE` configure the time estimate.
 
+## Running the pilot
+
+The evaluation CLI runs the existing technical, visual, and full-video review stages against each manifest video, repeats the pipeline with the same configured prompts and versioned rubric, and records each run's model, prompt/rubric versions, cost, latency, check coverage, and raw findings:
+
+```powershell
+python -m app.cli evaluate --manifest pilot.json --runs 3 --out ./pilot_results
+```
+
+`sample_pilot.json` contains invented example labels, annotations from two reviewers, an optional adjudicated label, and an exploratory posted-metric baseline. Replace its `replace-with-*` paths with local files before running it. Manifest paths are resolved relative to the manifest; video, approved-script, and reference files must exist. The evaluator reads video files in place and does not copy them into the results directory. The regular review pipeline may upload video to Gemini as it normally does; no upload occurs during dry-run.
+
+Validate a manifest and print the estimated cost without running the review pipeline or calling a model:
+
+```powershell
+python -m app.cli evaluate --manifest pilot.json --runs 3 --out ./pilot_results --dry-run
+```
+
+The default match tolerance is 2 seconds and can be changed with `--tolerance-seconds`. Results include `runs.json` (per-run findings and provenance), `pilot_results.csv`, and `summary.md`. Each metric is marked `PASS`, `FAIL`, or `NOT ENOUGH DATA`; incomplete or failed runs are counted separately and cannot pass a metric. The pass marks are 70% must-fix recall, 80% blocker precision, at most 3 false alarms per 30 seconds, 90% of finding timestamps within tolerance, and 50% editor-actionable findings. The last metric is `NOT ENOUGH DATA` until reviewer feedback is supplied with `--feedback-csv reviewer_feedback.csv`; use `reviewer_feedback_template.csv` with `finding_id,actionable` columns and `yes`/`no` values. Posted-ad metric comparisons are exploratory only, never a release gate. Results are not approval or legal advice; a person makes the final decision.
+
 `python -m app.db.init_db` preserves existing local SQLite project/job data, creates account/session and deletion-log tables, defaults existing projects to 30-day retention, and adds nullable user-attribution fields while keeping older review records readable. It also applies the existing finding, evidence, and check-result migrations. Do not delete the database to upgrade it. `Base.metadata.create_all` plus these local migrations is not a substitute for reviewed deployment migrations.
 
 ## API surface
