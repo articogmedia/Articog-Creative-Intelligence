@@ -12,3 +12,9 @@ backend/articog.db
 *.db
 
 tsconfig.tsbuildinfo
+
+# Pilot evaluation data (never commit real videos or results)
+pilot_results/
+pilot_videos/
+backend/pilot_results/
+backend/pilot_videos/
