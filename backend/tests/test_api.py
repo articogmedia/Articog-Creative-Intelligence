@@ -16,7 +16,15 @@ os.environ["DATABASE_URL"] = f"sqlite:///{(Path(test_root.name) / 'test.db').as_
 os.environ["PRIVATE_STORAGE_DIR"] = str(Path(test_root.name) / "private")
 os.environ["REDIS_URL"] = ""
 os.environ["GEMINI_API_KEY"] = ""
+os.environ["GEMINI_MODEL_PRICES_JSON"] = (
+    '{"gemini-3.8-flash":{"input_usd_per_million_tokens":0.1,'
+    '"output_usd_per_million_tokens":0.4}}'
+)
 os.environ["ASSET_SIGNING_SECRET"] = "test-only-signing-secret-that-is-long-enough"
+
+from app.core.config import Settings, get_settings
+
+get_settings.cache_clear()
 
 from fastapi.testclient import TestClient
 import httpx
@@ -1545,6 +1553,19 @@ class ReviewApiTests(unittest.TestCase):
         self.assertEqual(validation.status_code, 200)
         self.assertTrue(validation.json()["valid"])
 
+        with patch(
+            "app.services.ai.costs.get_settings",
+            return_value=Settings(gemini_model_prices_json=""),
+        ):
+            missing_prices_response = self.client.get(
+                "/api/v1/jobs/estimate?video_type=meta_ad&duration_seconds=10",
+            )
+        self.assertEqual(missing_prices_response.status_code, 503)
+        self.assertIn(
+            "pricing not configured",
+            missing_prices_response.json()["detail"]["message"].lower(),
+        )
+
         estimate_response = self.client.get(
             "/api/v1/jobs/estimate?video_type=meta_ad&duration_seconds=10",
         )
@@ -1675,6 +1696,44 @@ class ReviewApiTests(unittest.TestCase):
         self.assertTrue(body["delivery_profile_json"]["example_only"])
         self.assertEqual(body["reference_master_asset_id"], reference_asset_id)
         self.assertEqual(body["estimated_cost_micros"], 0)
+
+    def test_review_can_queue_without_prices_and_has_no_ai_budget(self) -> None:
+        project = self.create_project("unpriced-review-project-0001")
+        with SessionLocal() as session:
+            asset = Asset(
+                workspace_id="workspace-a",
+                project_id=project["id"],
+                idempotency_key="unpriced-review-asset-0001",
+                category="main_video",
+                original_filename="review.mp4",
+                storage_key=str(Path(test_root.name) / "unpriced-review.mp4"),
+                media_type="video/mp4",
+                size_bytes=1,
+                version=1,
+                validated=True,
+                metadata_json={"duration_seconds": 10.0},
+            )
+            session.add(asset)
+            session.commit()
+            asset_id = asset.id
+
+        with (
+            patch(
+                "app.services.ai.costs.get_settings",
+                return_value=Settings(gemini_model_prices_json=""),
+            ),
+            patch("app.api.routes.jobs.enqueue_review", return_value="unpriced-review-task"),
+        ):
+            response = self.client.post(
+                f"/api/v1/projects/{project['id']}/jobs",
+                headers={**self.auth, "Idempotency-Key": "unpriced-review-job-0001"},
+                json={"main_asset_id": asset_id},
+            )
+
+        self.assertEqual(response.status_code, 202, response.text)
+        self.assertIsNone(response.json()["estimated_cost_micros"])
+        self.assertIsNone(response.json()["estimated_duration_seconds"])
+        self.assertEqual(response.json()["cost_limit_micros"], 0)
 
     def test_visual_reference_and_approved_script_upload_limits(self) -> None:
         project = self.create_project("visual-input-limits-project")

@@ -64,7 +64,7 @@ class Settings(BaseSettings):
     gemini_api_key: str = ""
     gemini_model: str = "gemini-3.8-flash"
     gemini_model_prices_json: str = Field(
-        default='{"gemini-3.8-flash":{"input_usd_per_million_tokens":0.1,"output_usd_per_million_tokens":0.4}}',
+        default="",
         validation_alias="GEMINI_MODEL_PRICES_JSON",
     )
     gemini_job_cost_limit_usd: float = Field(default=2.0, gt=0)

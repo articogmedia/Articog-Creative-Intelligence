@@ -2,6 +2,7 @@ import json
 
 import pytest
 
+from app.core.config import Settings
 from app.services.pilot_evaluation import (
     PilotEvaluationError,
     _metric_results,
@@ -16,6 +17,17 @@ from app.services.pilot_metrics import (
     match_findings_to_annotations,
     score_findings,
 )
+
+
+@pytest.fixture(autouse=True)
+def configured_test_prices(monkeypatch):
+    settings = Settings(
+        gemini_model_prices_json=(
+            '{"gemini-3.8-flash":{"input_usd_per_million_tokens":0.1,'
+            '"output_usd_per_million_tokens":0.4}}'
+        )
+    )
+    monkeypatch.setattr("app.services.ai.costs.get_settings", lambda: settings)
 
 
 def _manifest(tmp_path, annotations=None):

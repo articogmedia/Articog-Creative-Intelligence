@@ -2,10 +2,14 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from app.core.config import Settings
 from app.services.ai.costs import (
     CostLimitExceeded,
     CostMeteringUnavailable,
+    PricingNotConfigured,
     ReviewJobCostTracker,
+    before_paid_call,
+    cost_block_reason,
     mark_current_ai_call_cached,
     reset_cost_tracker,
     set_cost_tracker,
@@ -61,10 +65,36 @@ class ReviewCostTests(unittest.TestCase):
 
     def test_invalid_missing_model_price_is_not_silently_zero(self) -> None:
         settings = _settings()
-        settings.gemini_model_prices_json = "{}"
+        settings.gemini_model_prices_json = ""
         with patch("app.services.ai.costs.get_settings", return_value=settings):
-            with self.assertRaisesRegex(ValueError, "No prices are configured"):
+            with self.assertRaisesRegex(PricingNotConfigured, "Pricing not configured"):
+                estimate_review_cost(10, settings)
+            with self.assertRaisesRegex(PricingNotConfigured, "Pricing not configured"):
                 measured_cost_micros({"promptTokenCount": 10, "candidatesTokenCount": 10})
+
+    def test_missing_prices_block_paid_calls_and_explain_unpriced_checks(self) -> None:
+        settings = Settings(gemini_model_prices_json="")
+        job = SimpleNamespace(id="job-id", cost_micros=0, cost_currency=None)
+        tracker = ReviewJobCostTracker(Mock(), job, limit_micros=0)
+        tracker_token = set_cost_tracker(tracker)
+
+        try:
+            with patch("app.services.ai.costs.get_settings", return_value=settings):
+                reason = cost_block_reason()
+                self.assertIsNotNone(reason)
+                self.assertEqual(reason[0], "PRICING_NOT_CONFIGURED")
+                self.assertIn("pricing not configured", reason[1].lower())
+                with self.assertRaisesRegex(
+                    CostMeteringUnavailable,
+                    "Pricing not configured",
+                ):
+                    before_paid_call()
+        finally:
+            reset_cost_tracker(tracker_token)
+
+        with patch("app.services.ai.costs.get_settings", return_value=settings):
+            with self.assertRaisesRegex(CostMeteringUnavailable, "Pricing not configured"):
+                before_paid_call()
 
     def test_tracker_blocks_calls_when_usage_cannot_be_priced(self) -> None:
         settings = _settings()
@@ -80,7 +110,7 @@ class ReviewCostTests(unittest.TestCase):
             with self.assertRaises(CostMeteringUnavailable):
                 tracker.before_paid_call()
 
-        self.assertEqual(tracker.failure_code, "COST_METERING_UNAVAILABLE")
+        self.assertEqual(tracker.failure_code, "PRICING_NOT_CONFIGURED")
         session.commit.assert_not_called()
 
     def test_tracker_starts_blocked_when_existing_job_cost_is_at_limit(self) -> None:

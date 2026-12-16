@@ -16,7 +16,11 @@ from app.schemas.reviews import (
     VideoType,
 )
 from app.services.ai.creative_effectiveness import apply_creative_director_marks
-from app.services.ai.costs import CostConfigurationError, estimate_review_cost
+from app.services.ai.costs import (
+    CostConfigurationError,
+    PricingNotConfigured,
+    estimate_review_cost,
+)
 from app.services.delivery_qc import (
     DeliveryQCConfigurationError,
     DeliveryQCProfile,
@@ -58,13 +62,21 @@ def estimate_review_job(
     del workspace, video_type
     try:
         estimate = estimate_review_cost(duration_seconds)
+    except PricingNotConfigured as error:
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "code": "MODEL_PRICES_UNAVAILABLE",
+                "message": f"{error} Paid AI checks will remain incomplete.",
+            },
+        ) from error
     except CostConfigurationError as error:
         logger.exception("Could not estimate review cost because model prices are invalid.")
         raise HTTPException(
             status_code=503,
             detail={
                 "code": "MODEL_PRICES_UNAVAILABLE",
-                "message": "Configure valid prices for the selected Gemini model before starting a review.",
+                "message": "Configure valid prices for the selected Gemini model.",
             },
         ) from error
     return ReviewEstimateRead(
@@ -181,11 +193,15 @@ def start_review_job(
     )
     if not isinstance(duration_seconds, (int, float)) or isinstance(duration_seconds, bool):
         raise HTTPException(status_code=409, detail={"code": "VIDEO_METADATA_UNAVAILABLE"})
+    pricing_not_configured = False
     if payload.review_mode == "delivery_qc":
         estimate = None
     else:
         try:
             estimate = estimate_review_cost(float(duration_seconds))
+        except PricingNotConfigured:
+            estimate = None
+            pricing_not_configured = True
         except (CostConfigurationError, ValueError) as error:
             logger.exception("Could not configure review cost estimate for project %s.", project.id)
             raise HTTPException(
@@ -271,8 +287,20 @@ def start_review_job(
         rubric_version=rubric_version,
         cost_micros=0,
         cost_currency=estimate.cost_currency if estimate else "USD",
-        estimated_cost_micros=estimate.estimated_cost_micros if estimate else 0,
-        estimated_duration_seconds=estimate.estimated_duration_seconds if estimate else 0,
+        estimated_cost_micros=(
+            None
+            if pricing_not_configured
+            else estimate.estimated_cost_micros
+            if estimate
+            else 0
+        ),
+        estimated_duration_seconds=(
+            None
+            if pricing_not_configured
+            else estimate.estimated_duration_seconds
+            if estimate
+            else 0
+        ),
         cost_limit_micros=estimate.cost_limit_micros if estimate else 0,
     )
     session.add(job)

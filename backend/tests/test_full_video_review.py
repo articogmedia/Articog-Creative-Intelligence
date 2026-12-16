@@ -204,6 +204,41 @@ class FullVideoReviewTests(unittest.IsolatedAsyncioTestCase):
             )
         )
 
+    async def test_unconfigured_prices_leave_full_video_ai_checks_incomplete(self) -> None:
+        job = SimpleNamespace(
+            id="job-id",
+            cost_micros=0,
+            cost_currency=None,
+            ai_usage_json=[],
+        )
+        tracker = ReviewJobCostTracker(Mock(), job, limit_micros=0)
+        tracker_token = set_cost_tracker(tracker)
+        try:
+            result = await run_full_video_assessments(
+                Path("video.mp4"),
+                10.0,
+                self.project,
+                "Approved spoken line.",
+            )
+        finally:
+            reset_cost_tracker(tracker_token)
+
+        incomplete_checks = [
+            result.creative_effectiveness,
+            result.reviewers.order_of_events,
+            result.reviewers.speech_lip_sync,
+            result.reviewers.speech_transcription,
+            result.attention_risk,
+        ]
+        self.assertTrue(
+            all(
+                check.status == TechnicalCheckStatus.INCOMPLETE
+                and check.error_code == "PRICING_NOT_CONFIGURED"
+                and "pricing not configured" in check.message.lower()
+                for check in incomplete_checks
+            )
+        )
+
     async def test_one_upload_is_reused_and_one_failed_check_preserves_other_results(self) -> None:
         calls: list[tuple[str, str]] = []
         video = UploadedGeminiVideo(

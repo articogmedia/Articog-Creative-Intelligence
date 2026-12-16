@@ -27,6 +27,10 @@ class CostConfigurationError(ValueError):
     pass
 
 
+class PricingNotConfigured(CostConfigurationError):
+    pass
+
+
 class CostLimitExceeded(AIProviderError):
     pass
 
@@ -52,11 +56,19 @@ class ReviewJobCostTracker:
         self.limit_micros = limit_micros
         self.blocked = (job.cost_micros or 0) >= limit_micros
         self.failure_code: str | None = (
-            "COST_LIMIT_EXCEEDED" if self.blocked else None
+            "PRICING_NOT_CONFIGURED"
+            if self.blocked and limit_micros == 0
+            else "COST_LIMIT_EXCEEDED"
+            if self.blocked
+            else None
         )
 
     def before_paid_call(self) -> None:
         if self.blocked:
+            if self.failure_code == "PRICING_NOT_CONFIGURED":
+                raise CostMeteringUnavailable(
+                    "Pricing not configured for the selected Gemini model; this AI check was not run."
+                )
             if self.failure_code == "COST_METERING_UNAVAILABLE":
                 raise CostMeteringUnavailable(
                     "Paid calls are blocked because prior usage could not be priced."
@@ -72,9 +84,15 @@ class ReviewJobCostTracker:
             amount_micros = measured_cost_micros(usage)
         except (CostConfigurationError, CostMeteringUnavailable) as error:
             self.blocked = True
-            self.failure_code = "COST_METERING_UNAVAILABLE"
+            self.failure_code = (
+                "PRICING_NOT_CONFIGURED"
+                if isinstance(error, PricingNotConfigured)
+                else "COST_METERING_UNAVAILABLE"
+            )
             if isinstance(error, CostMeteringUnavailable):
                 raise
+            if isinstance(error, PricingNotConfigured):
+                raise CostMeteringUnavailable(str(error)) from error
             raise CostMeteringUnavailable(
                 "Gemini usage could not be priced with the current model configuration."
             ) from error
@@ -180,6 +198,11 @@ def cost_block_reason() -> tuple[str, str] | None:
     tracker = _CURRENT_TRACKER.get()
     if tracker is None or not tracker.blocked:
         return None
+    if tracker.failure_code == "PRICING_NOT_CONFIGURED":
+        return (
+            "PRICING_NOT_CONFIGURED",
+            "Pricing not configured for the selected Gemini model; this AI check was not run.",
+        )
     if tracker.failure_code == "COST_METERING_UNAVAILABLE":
         return (
             "COST_METERING_UNAVAILABLE",
@@ -193,6 +216,20 @@ def cost_block_reason() -> tuple[str, str] | None:
 
 def before_paid_call() -> None:
     tracker = _CURRENT_TRACKER.get()
+    try:
+        _model_prices()
+    except PricingNotConfigured as error:
+        if tracker is not None:
+            tracker.blocked = True
+            tracker.failure_code = "PRICING_NOT_CONFIGURED"
+        raise CostMeteringUnavailable(str(error)) from error
+    except CostConfigurationError as error:
+        if tracker is not None:
+            tracker.blocked = True
+            tracker.failure_code = "COST_METERING_UNAVAILABLE"
+        raise CostMeteringUnavailable(
+            "Paid calls are blocked because model pricing is invalid."
+        ) from error
     if tracker is not None:
         tracker.before_paid_call()
 
@@ -205,6 +242,10 @@ def record_paid_usage(usage: object) -> None:
 
 def _model_prices(settings: Settings | None = None) -> ModelPrices:
     settings = settings or get_settings()
+    if not settings.gemini_model_prices_json.strip():
+        raise PricingNotConfigured(
+            f"Pricing not configured for {settings.gemini_model}."
+        )
     try:
         price_table: Any = json.loads(settings.gemini_model_prices_json)
     except json.JSONDecodeError as error:
@@ -213,7 +254,7 @@ def _model_prices(settings: Settings | None = None) -> ModelPrices:
         raise CostConfigurationError("GEMINI_MODEL_PRICES_JSON must map model names to prices.")
     model_price = price_table.get(settings.gemini_model)
     if not isinstance(model_price, dict):
-        raise CostConfigurationError(f"No prices are configured for {settings.gemini_model}.")
+        raise PricingNotConfigured(f"Pricing not configured for {settings.gemini_model}.")
     try:
         input_price = Decimal(str(model_price["input_usd_per_million_tokens"]))
         output_price = Decimal(str(model_price["output_usd_per_million_tokens"]))

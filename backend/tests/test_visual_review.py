@@ -229,6 +229,49 @@ class VisualReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.status, TechnicalCheckStatus.INCOMPLETE)
 
     @patch("app.services.ai.visual_review.extract_timestamped_frames")
+    async def test_unconfigured_prices_leave_visual_ai_checks_incomplete(self, extract_frames) -> None:
+        extract_frames.return_value = self.frames
+        job = SimpleNamespace(
+            id="job-id",
+            cost_micros=0,
+            cost_currency=None,
+            ai_usage_json=[],
+        )
+        session = Mock()
+        session.get.return_value = job
+        with patch(
+            "app.services.ai.costs.get_settings",
+            return_value=Settings(gemini_model_prices_json=""),
+        ):
+            tracker = ReviewJobCostTracker(session, job, limit_micros=0)
+        tracker_token = set_cost_tracker(tracker)
+        provider = self.Provider()
+
+        try:
+            result = await run_visual_review(
+                Path("video.mp4"),
+                10.0,
+                self.project,
+                provider,
+            )
+        finally:
+            reset_cost_tracker(tracker_token)
+
+        unpriced = [
+            check for check in result.checks
+            if check.error_code == "PRICING_NOT_CONFIGURED"
+        ]
+        self.assertTrue(unpriced)
+        self.assertTrue(
+            all(
+                check.status == TechnicalCheckStatus.INCOMPLETE
+                and "pricing not configured" in check.message.lower()
+                for check in unpriced
+            )
+        )
+        self.assertEqual(provider.calls, [])
+
+    @patch("app.services.ai.visual_review.extract_timestamped_frames")
     async def test_scene_midpoints_are_used_as_the_frame_extraction_times(self, extract_frames) -> None:
         second_frame_path = self.root / "frame-2.jpg"
         second_frame_path.write_bytes(b"jpeg-frame-two")
@@ -427,6 +470,14 @@ class VisualReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(checks["on_screen_text"].error_code, "PADDLE_OCR_FAILED")
         self.assertEqual(checks["visual_safe_zone"].status, TechnicalCheckStatus.INCOMPLETE)
         self.assertEqual(checks["visual_safe_zone"].error_code, "PADDLE_OCR_FAILED")
+
+    def test_unset_safe_zone_config_uses_bundled_profiles(self) -> None:
+        profiles = Settings(safe_zone_config_json="").safe_zone_by_placement
+        self.assertEqual(set(profiles), {"reels", "stories", "feed"})
+        self.assertEqual(
+            (profiles["reels"].top, profiles["reels"].bottom, profiles["reels"].side),
+            (14, 35, 6),
+        )
 
     def test_safe_zone_configuration_rejects_margins_without_visible_area(self) -> None:
         defaults = Settings().safe_zone_by_placement["reels"]
