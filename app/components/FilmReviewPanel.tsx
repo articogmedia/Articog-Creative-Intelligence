@@ -366,6 +366,20 @@ export default function FilmReviewPanel({
             `Summary: ${scene.summary || "Not supplied"}`,
             `Location: ${scene.location ?? "Not supplied"}`,
             `Characters: ${scene.characters.join(", ") || "Not supplied"}`,
+            `Shot IDs: ${scene.shot_ids.join(", ") || "Not supplied"}`,
+            `Costume: ${scene.costume.join(", ") || "Not supplied"}`,
+            `Props: ${scene.props.join(", ") || "Not supplied"}`,
+            `Injuries: ${scene.injuries.join(", ") || "Not supplied"}`,
+            `Time of day: ${scene.time_of_day ?? "Not supplied"}`,
+            `Weather: ${scene.weather ?? "Not supplied"}`,
+            `Screen direction: ${scene.screen_direction ?? "Not supplied"}`,
+            `Action state: ${JSON.stringify(scene.action_state)}`,
+            `Narrative knowledge: ${scene.narrative_knowledge.join(", ") || "Not supplied"}`,
+            `Reference IDs: ${scene.reference_ids.join(", ") || "Not supplied"}`,
+            `Evidence frames: ${JSON.stringify(scene.evidence_frames)}`,
+            `Approved exceptions: ${scene.approved_exceptions.join("; ") || "None recorded"}`,
+            `Continuity start: ${JSON.stringify(scene.continuity_start)}`,
+            `Continuity end: ${JSON.stringify(scene.continuity_end)}`,
             scene.intentional_reason ? `Director's reason: ${scene.intentional_reason}` : "",
           ].filter(Boolean).join("\n"),
           520,
@@ -399,6 +413,7 @@ export default function FilmReviewPanel({
         <div className="film-export-links" aria-label="Export scene review">
           <a className="btn ghost" href={getFilmSceneExportPath(projectId, "json")}>JSON</a>
           <a className="btn ghost" href={getFilmSceneExportPath(projectId, "csv")}>CSV</a>
+          <a className="btn ghost" href={getFilmSceneExportPath(projectId, "markers")}>Markers JSON</a>
           <button type="button" className="btn ghost" disabled={exportingPdf || !scenes.length} onClick={() => void exportPdf()}>
             {exportingPdf ? "Creating PDF…" : "PDF"}
           </button>

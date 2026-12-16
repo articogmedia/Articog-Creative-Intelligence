@@ -454,6 +454,32 @@ class ReviewApiTests(unittest.TestCase):
         self.assertEqual(saved_scene.status_code, 200, saved_scene.text)
         self.assertEqual(saved_scene.json()["story_order"], 7)
         self.assertEqual(saved_scene.json()["source_timecode_start"], "00:00:10:00")
+        self.assertEqual(
+            self.client.put(
+                f"{endpoint.rsplit('/split', 1)[0]}/without-timecode",
+                json={"story_order": 8},
+            ).status_code,
+            200,
+        )
+        csv_export = self.client.get(
+            f"/api/v1/projects/{project_id}/film-export?format=csv"
+        )
+        self.assertEqual(csv_export.status_code, 200, csv_export.text)
+        csv_rows = list(csv.DictReader(StringIO(csv_export.text)))
+        self.assertEqual(csv_rows[0]["source_timecode_start"], "00:00:10:00")
+        self.assertEqual(csv_rows[0]["frame_rate"], "24.0")
+        self.assertEqual(csv_rows[0]["shot_ids"], "[]")
+        marker_export = self.client.get(
+            f"/api/v1/projects/{project_id}/film-export?format=markers"
+        )
+        self.assertEqual(marker_export.status_code, 200, marker_export.text)
+        marker_body = marker_export.json()
+        self.assertEqual(len(marker_body["markers"]), 1)
+        self.assertEqual(
+            marker_body["markers"][0]["source_timecode_start"],
+            "00:00:10:00",
+        )
+        self.assertEqual(marker_body["unmapped_scene_ids"], ["without-timecode"])
         audit = self.client.get("/api/v1/audit-logs")
         self.assertIn(
             "film.scenes.split_previewed",

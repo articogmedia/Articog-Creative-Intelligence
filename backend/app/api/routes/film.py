@@ -412,7 +412,7 @@ def export_film_scenes(
     project_id: UUID,
     user: WorkspaceDep,
     session: SessionDep,
-    format: Literal["json", "csv"] = Query(default="json"),
+    format: Literal["json", "csv", "markers"] = Query(default="json"),
 ) -> Response:
     project = _film_project(session, user.workspace_id, project_id)
     scenes = session.scalars(
@@ -426,6 +426,45 @@ def export_film_scenes(
     records = [_read_scene(scene).model_dump(mode="json") for scene in scenes]
     _audit(session, user, "film.scenes.exported", "film_scenes", project.id, {"format": format})
     session.commit()
+    if format == "markers":
+        markers = []
+        unmapped_scene_ids = []
+        for record in records:
+            if (
+                not record["source_timecode_start"]
+                or not record["source_timecode_end"]
+                or record["frame_rate"] is None
+            ):
+                unmapped_scene_ids.append(record["scene_id"])
+                continue
+            markers.append(
+                {
+                    "scene_id": record["scene_id"],
+                    "story_order": record["story_order"],
+                    "name": f"Scene {record['story_order'] + 1}: {record['scene_id']}",
+                    "source_timecode_start": record["source_timecode_start"],
+                    "source_timecode_end": record["source_timecode_end"],
+                    "source_pts_start_seconds": record["source_pts_start_seconds"],
+                    "source_pts_end_seconds": record["source_pts_end_seconds"],
+                    "frame_rate": record["frame_rate"],
+                    "timecode_mode": record["timecode_mode"],
+                    "note": record["summary"] or None,
+                }
+            )
+        return JSONResponse(
+            content={
+                "project_id": str(project.id),
+                "markers": markers,
+                "unmapped_scene_ids": unmapped_scene_ids,
+                "message": (
+                    "Markers are included only when source timecodes and frame rate are recorded. "
+                    "Scenes without that mapping are listed as unmapped."
+                ),
+            },
+            headers={
+                "Content-Disposition": f'attachment; filename="{project.id}-film-markers.json"'
+            },
+        )
     if format == "json":
         return JSONResponse(
             content={"project_id": str(project.id), "scenes": records},
@@ -437,33 +476,49 @@ def export_film_scenes(
         fieldnames=[
             "scene_id",
             "story_order",
-            "decision",
+            "story_time",
+            "screen_time_start_seconds",
+            "screen_time_end_seconds",
             "source_pts_start_seconds",
             "source_pts_end_seconds",
             "source_timecode_start",
             "source_timecode_end",
             "frame_rate",
-            "timecode_mode",
+            "source_take",
+            "shot_ids",
+            "characters",
+            "costume",
+            "props",
+            "injuries",
+            "location",
+            "time_of_day",
+            "weather",
+            "screen_direction",
+            "action_state",
+            "narrative_knowledge",
+            "reference_ids",
+            "evidence_frames",
+            "approved_exceptions",
+            "continuity_start",
+            "continuity_end",
             "summary",
+            "timecode_mode",
+            "decision",
+            "content_hash",
+            "intentional_reason",
+            "updated_at",
         ],
     )
     writer.writeheader()
     for record in records:
         writer.writerow(
             {
-                key: _safe_csv_cell(record.get(key))
-                for key in [
-                    "scene_id",
-                    "story_order",
-                    "decision",
-                    "source_pts_start_seconds",
-                    "source_pts_end_seconds",
-                    "source_timecode_start",
-                    "source_timecode_end",
-                    "frame_rate",
-                    "timecode_mode",
-                    "summary",
-                ]
+                key: _safe_csv_cell(
+                    json.dumps(record.get(key), ensure_ascii=False)
+                    if isinstance(record.get(key), (dict, list))
+                    else record.get(key)
+                )
+                for key in writer.fieldnames or []
             }
         )
     return Response(

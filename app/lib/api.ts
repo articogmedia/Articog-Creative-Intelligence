@@ -660,7 +660,7 @@ export function updateFilmSceneDecision(
   );
 }
 
-export function getFilmSceneExportPath(projectId: string, format: "json" | "csv"): string {
+export function getFilmSceneExportPath(projectId: string, format: "json" | "csv" | "markers"): string {
   const query = new URLSearchParams({ format });
   return `${API_PREFIX}/projects/${projectId}/film-export?${query.toString()}`;
 }
