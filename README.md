@@ -19,6 +19,10 @@ Articog is a video-review workspace for creative review and buyer-specific Deliv
 
 The app does not provide legal advice or approve videos. A completed review is not an approval; human review remains required. AI-label guidance is informational only and counsel must confirm legal applicability.
 
+## Secrets
+
+Copy `.env.example` to `.env.local` for local development, and generate required secrets locally (for example, `python -c "import secrets; print(secrets.token_urlsafe(48))"`). Never commit real secret values. If a secret was ever committed, rotate it immediately; deleting it from the current file does not remove it from Git history. For Vercel, set `DEMO_MODE` and `DEMO_SESSION_SECRET` in the project settings, not in files.
+
 ## Run locally
 
 Requires Node.js 20.9+, Python 3.11+, and FFmpeg/ffprobe. Redis is required for asynchronous Celery jobs.

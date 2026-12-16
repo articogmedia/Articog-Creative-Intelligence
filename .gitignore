@@ -2,12 +2,14 @@ node_modules
 .next
 .env
 .env.local
+.env.*.local
 .venv
 __pycache__
 *.pyc
 .DS_Store
 storage/
 backend/private_assets/
+backend/.env
 backend/articog.db
 *.db
 
