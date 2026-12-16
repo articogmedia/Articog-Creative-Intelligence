@@ -85,7 +85,7 @@ def _profile(*, example_only: bool) -> DeliveryQCProfile:
 class DeliveryQCTests(unittest.TestCase):
     def test_example_profile_is_explicit_and_never_completes_checks(self) -> None:
         profiles = list_delivery_profiles()
-        self.assertEqual(len(profiles), 1)
+        self.assertGreaterEqual(len(profiles), 2)
         profile = get_delivery_profile("example_only_netflix_excerpt")
         self.assertTrue(profile.example_only)
         self.assertIn("replace with the buyer's current sheet", profile.notice)
@@ -107,6 +107,15 @@ class DeliveryQCTests(unittest.TestCase):
         self.assertTrue(all(check.status == "incomplete" for check in checks))
         self.assertEqual(by_id["delivery_audio_loudness"].measured_values["example_profile_match"], True)
         self.assertIn("Not verified", by_id["delivery_audio_loudness"].message)
+
+    def test_film_template_leaves_buyer_requirements_unknown(self) -> None:
+        profile = get_delivery_profile("example_film_delivery")
+        self.assertTrue(profile.example_only)
+        self.assertIsNone(profile.video.frame_rate_fps)
+        self.assertIsNone(profile.audio.channels)
+        self.assertIsNone(profile.subtitles.format)
+        self.assertIsNone(profile.delivery.localized_versions)
+        self.assertIn("Example-only", profile.notice)
 
     def test_measured_constraints_compare_against_profile_and_missing_fields_stay_unverified(self) -> None:
         profile = _profile(example_only=False)

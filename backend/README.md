@@ -87,7 +87,7 @@ An optional reference master may be attached to a Delivery QC job. Only then doe
 
 ## AI provider adapter
 
-`AI_PROVIDER` selects the backend adapter. `gemini` is the default and uses the existing `GEMINI_MODEL` setting for its model name. `local` selects a documented provider stub: it makes no AI calls, reports AI checks incomplete, and leaves deterministic local FFmpeg/ffprobe/OCR/transcription processing available. No Qwen or other new model is included. Before adding another provider, complete the benchmark checklist below and record the selected model name in one configuration setting.
+`AI_PROVIDER` selects the backend adapter. `gemini` is the default and uses `GEMINI_MODEL`. `local` requires `LOCAL_AI_BASE_URL` and `LOCAL_AI_MODEL` and sends image/text requests to that OpenAI-compatible endpoint. The app does not install or download a model; local video review samples up to eight frames with FFmpeg. Endpoint errors or schema-invalid output keep the check incomplete. Local calls are recorded with the local model label and zero cost; Gemini price tables do not apply to local calls. Verify the configured model's identity, licence, commercial-use rights, terms, and endpoint data handling before use. See [DEPENDENCIES.md](../docs/DEPENDENCIES.md#optional-local-vision-model-endpoint).
 
 Provider benchmark checklist:
 
@@ -112,9 +112,19 @@ Meta Ads receive an essential-text safe-zone review for the selected Reels, Stor
 
 Audio is not evaluated by the frame-based visual pass, while the creative-effectiveness pass analyzes audio together with the complete video. The model does not provide legal advice or overall approval. A reviewer or admin may approve only a report whose current status is "Human review required"; the approval records the authenticated user, timestamp, job and asset version, and is invalidated when the video version or review findings change. Review decisions also retain the acting user's identity. Technical checks remain independently recorded, and the worker does not approve or edit videos.
 
-Set `AI_PROVIDER=gemini` and `GEMINI_API_KEY` in `backend/.env` to enable visual, creative-effectiveness, order-of-events, speech/lip-sync, and attention-risk checks. The key stays in the backend process and is never sent to the browser. `GEMINI_MODEL` is the single model-name setting; the `GEMINI_*_TIMEOUT_SECONDS` settings control model requests, Files API uploads, and video processing. Set `AI_PROVIDER=local` for the local-only adapter stub; AI checks remain incomplete while local non-AI checks continue.
+Set `AI_PROVIDER=gemini` and `GEMINI_API_KEY` in `backend/.env` to enable Gemini checks. For an OpenAI-compatible local endpoint, set `AI_PROVIDER=local`, `LOCAL_AI_BASE_URL`, `LOCAL_AI_MODEL`, and optionally `LOCAL_AI_TIMEOUT_SECONDS`. The local endpoint must already be running; the app never downloads a model.
 
 Before creating a paid review, the API estimates its cost and processing time using the validated video duration and `GEMINI_MODEL_PRICES_JSON`. Configure current input/output USD prices per million tokens for the selected model; the values in `.env.example` are illustrative and must be replaced with current provider pricing. `GEMINI_JOB_COST_LIMIT_USD` snapshots a per-job paid-call limit at job creation. Actual token usage is metered after each paid generate-content response; when the cap is reached, further checks are marked `incomplete` with a cost-limit reason and no additional model calls are made. Each job exposes per-call model, prompt version, cost, latency, and cache status in `ai_usage_json`; cached responses are recorded at zero cost. A provider response that omits billable token usage also stops further model checks and marks the job incomplete rather than treating unknown usage as free. Estimates are planning guidance, not a provider quote. `REVIEW_ESTIMATE_FIXED_SECONDS` and `REVIEW_ESTIMATE_SECONDS_PER_VIDEO_MINUTE` configure the time estimate.
+
+## Offline learning
+
+Consented outcome records can be summarized without calling a model:
+
+```powershell
+python -m app.cli learning --minimum 100 --out ./learning_report.md
+```
+
+The report counts independent `(client_id, creative_version_hash)` records and prints prediction unavailable below the configured minimum. When sufficient data exists, it reports held-out watch-time MAE, retention MAE, PR-AUC, Brier score and reliability bins. Paid and organic spend strata remain separate; it does not produce virality or synthetic-audience forecasts. Rubric weight changes are suggestions only and require a creative-lead review plus a manually created rubric version. Actual token usage is metered after each paid generate-content response; when the cap is reached, further checks are marked `incomplete` with a cost-limit reason and no additional model calls are made. Each job exposes per-call model, prompt version, cost, latency, and cache status in `ai_usage_json`; cached responses are recorded at zero cost. A provider response that omits billable token usage also stops further model checks and marks the job incomplete rather than treating unknown usage as free. Estimates are planning guidance, not a provider quote. `REVIEW_ESTIMATE_FIXED_SECONDS` and `REVIEW_ESTIMATE_SECONDS_PER_VIDEO_MINUTE` configure the time estimate.
 
 ## Running the pilot
 
@@ -131,6 +141,14 @@ Validate a manifest and print the estimated cost without running the review pipe
 ```powershell
 python -m app.cli evaluate --manifest pilot.json --runs 3 --out ./pilot_results --dry-run
 ```
+
+To compare Gemini and the configured local endpoint against the same manifest, run:
+
+```powershell
+python -m app.cli evaluate --manifest pilot.json --runs 3 --out ./pilot_results --compare-providers
+```
+
+This performs real review calls (including potentially paid Gemini calls), then writes provider-side-by-side recall, false-alarm rate, latency, and cost results. Configure current Gemini pricing before using this option.
 
 The default match tolerance is 2 seconds and can be changed with `--tolerance-seconds`. Results include `runs.json` (per-run findings and provenance), `pilot_results.csv`, and `summary.md`. Each metric is marked `PASS`, `FAIL`, or `NOT ENOUGH DATA`; incomplete or failed runs are counted separately and cannot pass a metric. The pass marks are 70% must-fix recall, 80% blocker precision, at most 3 false alarms per 30 seconds, 90% of finding timestamps within tolerance, and 50% editor-actionable findings. The last metric is `NOT ENOUGH DATA` until reviewer feedback is supplied with `--feedback-csv reviewer_feedback.csv`; use `reviewer_feedback_template.csv` with `finding_id,actionable` columns and `yes`/`no` values. Posted-ad metric comparisons are exploratory only, never a release gate. Results are not approval or legal advice; a person makes the final decision.
 
@@ -215,7 +233,7 @@ See [.env.example](./.env.example). Important values:
 - `DATABASE_URL`: account and session storage is in the configured application database.
 - `REDIS_URL`: optional Redis broker URL for Celery.
 - `GEMINI_API_KEY`, `GEMINI_MODEL`, `GEMINI_TIMEOUT_SECONDS`: server-only provider configuration.
-- `AI_PROVIDER`: `gemini` (default) or `local` (no-inference adapter stub; local deterministic processing remains enabled).
+- `AI_PROVIDER`: `gemini` (default) or `local`; local requires `LOCAL_AI_BASE_URL` and `LOCAL_AI_MODEL`.
 - `GEMINI_MODEL_PRICES_JSON`, `GEMINI_JOB_COST_LIMIT_USD`: configured model token prices and per-job spending cap.
 - `REVIEW_ESTIMATE_FIXED_SECONDS`, `REVIEW_ESTIMATE_SECONDS_PER_VIDEO_MINUTE`: estimate display assumptions.
 - `MAX_VISUAL_REFERENCE_FILE_BYTES`, `MAX_VISUAL_REFERENCE_TOTAL_BYTES`, `MAX_APPROVED_SCRIPT_BYTES`: limits for files included in Gemini requests and script extraction.

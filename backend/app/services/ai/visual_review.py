@@ -15,6 +15,7 @@ from pypdf import PdfReader
 from pypdf.errors import PdfReadError
 
 from app.core.config import SafeZoneMargins, Settings, get_settings
+from app.core.language_verification import human_verification_language
 from app.db.models import Project
 from app.schemas.reviews import (
     AssetCategory,
@@ -81,6 +82,8 @@ _REFERENCE_CATEGORY_LABELS = {
     AssetCategory.LOCATION_REFERENCE_SHEETS.value: "Location reference",
     AssetCategory.BRAND_GUIDELINES.value: "Brand guideline",
     AssetCategory.APPROVED_SCRIPT.value: "Approved script",
+    AssetCategory.STORYBOARD_IMAGES.value: "Storyboard",
+    AssetCategory.SERIES_BIBLE.value: "Series bible",
 }
 VISUAL_ASSET_CATEGORIES = tuple(_REFERENCE_CATEGORY_LABELS)
 _MAX_DOCUMENT_TEXT_CHARS = 50_000
@@ -463,7 +466,7 @@ async def run_visual_review(
             )
             with track_ai_call(
                 focus.check_id,
-                settings.gemini_model,
+                getattr(settings, "ai_model_label", settings.gemini_model),
                 _VISUAL_PROMPT_VERSION,
             ):
                 batch = await provider.generate_findings(prompt, images, provider_references)
@@ -481,7 +484,7 @@ async def run_visual_review(
                 frames,
                 focus.code_prefix,
                 focus.check_id,
-                settings.gemini_model,
+                getattr(settings, "ai_model_label", settings.gemini_model),
             )
             blocked_reason = cost_block_reason()
             if blocked_reason is not None:
@@ -736,31 +739,47 @@ async def _run_local_text_checks(
                             frame_height,
                             margins,
                             placement_profile,
+                            human_verification_language(project.language),
                         )
                     )
     except Exception as error:
         ocr_error = error
         logger.exception("Local PaddleOCR failed while reading scene-selected frames.")
 
+    language_label = human_verification_language(project.language)
     text_check = VisualCheckOutcome(
         check_id="on_screen_text",
         status=(
             TechnicalCheckStatus.INCOMPLETE
-            if ocr_error is not None
+            if ocr_error is not None or language_label is not None
             else TechnicalCheckStatus.COMPLETE
         ),
         message=(
             "On-screen text OCR incomplete; see server logs for the local model error."
             if ocr_error is not None
             else f"PaddleOCR read {len(text_blocks)} text block(s) from {len(frames)} scene-selected frame(s)."
+            + (
+                " Human verification is required for the project language."
+                if language_label is not None
+                else ""
+            )
         ),
-        error_code="PADDLE_OCR_FAILED" if ocr_error is not None else None,
+        error_code=(
+            "PADDLE_OCR_FAILED"
+            if ocr_error is not None
+            else "HUMAN_LANGUAGE_VERIFICATION_REQUIRED"
+            if language_label is not None
+            else None
+        ),
         finding_count=len(text_blocks),
-        verification_status="local_model",
+        verification_status="pending" if language_label is not None else "local_model",
         measured_values={
             "text_blocks": text_blocks,
             "processed_frame_count": processed_frame_count,
             "language_hint": project.language,
+            "human_verification_required": language_label is not None,
+            "speech_language": language_label,
+            "verification_status": "pending" if language_label is not None else "not_required",
         },
     )
     checks = [text_check]
@@ -896,6 +915,7 @@ def _safe_zone_finding(
     frame_height: int,
     margins: SafeZoneMargins,
     placement_profile: str,
+    speech_language: str | None,
 ) -> FindingOutput:
     left, top, right, bottom = bounds
     observed_text = block.text[:500]
@@ -914,7 +934,8 @@ def _safe_zone_finding(
             "If the detected text is essential, move it fully inside the configured central safe area."
         ),
         confidence=block.confidence,
-        human_verification_required=True,
+        human_verification_required=speech_language is not None,
+        speech_language=speech_language or "other",
         evidence=[
             Evidence(
                 start_seconds=timestamp,
@@ -1003,7 +1024,7 @@ def _prepare_provider_references(
             )
 
         extension = reference.path.suffix.lower()
-        if is_script or extension in {".txt", ".docx"}:
+        if is_script or extension in {".txt", ".docx", ".fdx"}:
             try:
                 text = _extract_document_text(data, extension)
             except (PdfReadError, OSError, ValueError, EOFError, KeyError, zipfile.BadZipFile, ElementTree.ParseError) as error:
@@ -1045,6 +1066,13 @@ def _read_limited(path: Path, limit: int) -> bytes:
 def _extract_document_text(data: bytes, extension: str) -> str:
     if extension == ".txt":
         text = data.decode("utf-8-sig")
+    elif extension == ".fdx":
+        root = ElementTree.fromstring(data)
+        text = "\n".join(
+            node.text
+            for node in root.iter()
+            if node.tag.endswith("Text") and node.text
+        )
     elif extension == ".docx":
         with zipfile.ZipFile(BytesIO(data)) as archive:
             document = archive.open("word/document.xml")

@@ -12,7 +12,11 @@ from app.schemas.reviews import VideoType
 RubricId = str
 _RUBRIC_DIRECTORY = Path(__file__).resolve().parents[1] / "rubrics"
 _RUBRIC_FILENAME = re.compile(r"^([a-z][a-z0-9_]*)\.v([1-9][0-9]*)\.json$")
-SUPPORTED_RUBRIC_IDS = {video_type.value for video_type in VideoType}
+SUPPORTED_RUBRIC_IDS = {
+    video_type.value
+    for video_type in VideoType
+    if video_type != VideoType.FEATURE_FILM
+}
 _EXPECTED_RUBRIC_IDS = SUPPORTED_RUBRIC_IDS
 
 

@@ -7,7 +7,12 @@ from fastapi import APIRouter, HTTPException, Response
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
-from app.api.deps import ReviewerDep, SessionDep, WorkspaceDep
+from app.api.deps import (
+    FindingResolveDep,
+    RegenerationManageDep,
+    SessionDep,
+    WorkspaceDep,
+)
 from app.db.models import Finding, Project, ReviewerDecision, ReviewJob
 from app.schemas.reviews import (
     FindingsCoverage,
@@ -77,6 +82,7 @@ def _read_finding(
         confidence=finding.confidence,
         rubric_version=finding.rubric_version,
         human_verification_required=finding.human_verification_required,
+        speech_language=finding.speech_language,
         merged_sources=finding.merged_sources,
         verification_status=finding.verification_status,
         verification_source=finding.verification_source,
@@ -207,6 +213,9 @@ def export_findings_csv(
             "human_decision",
             "human_decision_reason",
             "status",
+            "human_verification_required",
+            "speech_language",
+            "verification_status",
         ]
     )
     for finding in findings:
@@ -229,6 +238,9 @@ def export_findings_csv(
                     finding["human_decision"],
                     finding["human_decision_reason"],
                     finding["status"],
+                    finding["human_verification_required"],
+                    finding["speech_language"],
+                    finding["verification_status"],
                 )
             )
     return Response(
@@ -294,6 +306,9 @@ def _findings_export_records(
                 "human_decision": decision.decision if decision is not None else None,
                 "human_decision_reason": decision.comment if decision is not None else None,
                 "status": read.review_status.value,
+                "human_verification_required": finding.human_verification_required,
+                "speech_language": finding.speech_language,
+                "verification_status": finding.verification_status,
                 "evidence": [
                     {
                         "start_seconds": evidence.start_seconds,
@@ -322,7 +337,7 @@ def _safe_csv_cell(value: object) -> str:
 def update_finding_regeneration(
     finding_id: UUID,
     payload: FindingRegenerationUpdate,
-    reviewer: ReviewerDep,
+    reviewer: RegenerationManageDep,
     session: SessionDep,
 ) -> FindingRegenerationRead:
     finding = session.scalar(
@@ -380,7 +395,7 @@ def _coverage_from_job(job: ReviewJob) -> FindingsCoverage:
 def update_reviewer_decision(
     finding_id: UUID,
     payload: ReviewerDecisionUpdate,
-    workspace: WorkspaceDep,
+    workspace: FindingResolveDep,
     session: SessionDep,
 ) -> ReviewerDecisionRead:
     finding = session.scalar(

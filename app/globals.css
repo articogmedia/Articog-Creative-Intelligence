@@ -3769,6 +3769,70 @@ summary:focus-visible,
   margin: 14mm;
 }
 
+.film-review-panel {
+  display: grid;
+  gap: 20px;
+}
+
+.film-review-layout {
+  display: grid;
+  grid-template-columns: minmax(180px, 0.8fr) minmax(0, 2fr);
+  gap: 24px;
+}
+
+.film-scene-list,
+.film-continuity-ledger ul {
+  display: grid;
+  gap: 8px;
+  padding-left: 24px;
+}
+
+.film-scene-list .btn {
+  width: 100%;
+  justify-content: flex-start;
+  text-align: left;
+}
+
+.film-scene-form {
+  display: grid;
+  gap: 12px;
+}
+
+.film-scene-adjudication {
+  display: grid;
+  gap: 12px;
+  margin-top: 20px;
+  border-top: 1px solid var(--line);
+  padding-top: 16px;
+}
+
+.film-export-links,
+.film-scene-adjudication .button-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.film-continuity-ledger li {
+  line-height: 1.6;
+}
+
+.film-genre-guidance {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+}
+
+.film-genre-guidance .card {
+  padding: 14px;
+}
+
+@media (max-width: 680px) {
+  .film-review-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 @media print {
   body {
     background: #fff;

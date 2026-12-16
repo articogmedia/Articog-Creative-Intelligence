@@ -13,6 +13,7 @@ from pydantic import BaseModel, ValidationError
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
+from app.core.language_verification import human_verification_language
 from app.db.models import Project
 from app.schemas.reviews import Evidence, EvidenceClass, FindingSeverity, TechnicalCheckStatus
 from app.services.ai.attention_risk import (
@@ -406,7 +407,7 @@ async def run_full_video_assessments(
                     provider,
                     AIResponseCacheStore(cache_session),
                     workspace_id,
-                    settings.gemini_model,
+                    getattr(settings, "ai_model_label", settings.gemini_model),
                     rubric_version or 1,
                 )
         except AIProviderError as error:
@@ -990,20 +991,36 @@ async def run_speech_transcription(
 
     detected_language = transcript.detected_language
     language_label = _speech_language_label(detected_language, project.language)
-    requires_human_review = language_label in _HUMAN_REVIEW_LANGUAGES
+    requires_human_review = (
+        human_verification_language(detected_language or project.language) is not None
+    )
     return FullVideoCheckOutcome(
         check_id="speech_transcription",
-        status=TechnicalCheckStatus.COMPLETE,
+        status=(
+            TechnicalCheckStatus.INCOMPLETE
+            if requires_human_review
+            else TechnicalCheckStatus.COMPLETE
+        ),
         message=(
             f"Local speech transcription completed with {len(transcript.segments)} timestamped segment(s); "
             f"{len(findings)} script comparison finding(s) returned."
+            + (
+                " Human verification is required for this language."
+                if requires_human_review
+                else ""
+            )
         ),
-        error_code=None,
-        verification_status="human_review_required" if requires_human_review else "local_model",
+        error_code=(
+            "HUMAN_LANGUAGE_VERIFICATION_REQUIRED"
+            if requires_human_review
+            else None
+        ),
+        verification_status="pending" if requires_human_review else "local_model",
         findings=findings,
         measured_values={
             "detected_language": detected_language,
             "human_verification_required": requires_human_review,
+            "verification_status": "pending" if requires_human_review else "not_required",
             "segments": [
                 {
                     "start_seconds": segment.start_seconds,

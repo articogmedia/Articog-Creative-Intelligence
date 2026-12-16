@@ -1,0 +1,404 @@
+import csv
+import io
+import json
+import re
+from typing import Literal
+from pathlib import Path
+from uuid import UUID
+
+from fastapi import APIRouter, HTTPException, Query, Response
+from fastapi.responses import JSONResponse
+from sqlalchemy import select
+
+from app.api.deps import (
+    FilmConsentRecordDep,
+    FilmSceneManageDep,
+    SessionDep,
+    WorkspaceDep,
+)
+from app.core.permissions import Permission, has_permission
+from app.db.models import ConsentRecord, FilmScene
+from app.schemas.reviews import (
+    FilmConsentRead,
+    FilmContinuityConflict,
+    FilmProcessingConsentRequest,
+    FilmSceneDecisionUpdate,
+    FilmSceneRead,
+    FilmSceneUpsert,
+    VideoType,
+)
+from app.services.approvals import invalidate_project_approval
+from app.services.audit import record_audit_event
+from app.services.film_review import film_continuity_conflicts, film_scene_content_hash
+from app.services.projects import get_project
+
+router = APIRouter(tags=["film review"])
+FILM_CONSENT_TYPE = "film_processing_consent"
+SCENE_ID_PATTERN = re.compile(r"^[A-Za-z0-9._-]{1,120}$")
+FILM_GUIDANCE_PATH = Path(__file__).resolve().parents[2] / "config" / "film_review_guidance.json"
+
+
+def _film_project(session: SessionDep, workspace_id: str, project_id: UUID):
+    project = get_project(session, workspace_id, project_id)
+    if project.video_type != VideoType.FEATURE_FILM.value:
+        raise HTTPException(status_code=409, detail={"code": "FILM_PROJECT_REQUIRED"})
+    return project
+
+
+def _consent_record(session: SessionDep, workspace_id: str, project_id: str) -> ConsentRecord | None:
+    return session.scalar(
+        select(ConsentRecord).where(
+            ConsentRecord.workspace_id == workspace_id,
+            ConsentRecord.project_id == project_id,
+            ConsentRecord.consent_type == FILM_CONSENT_TYPE,
+        )
+    )
+
+
+def _read_consent(project_id: UUID, record: ConsentRecord) -> FilmConsentRead:
+    details = record.details_json or {}
+    return FilmConsentRead(
+        project_id=project_id,
+        footage_destination=details["footage_destination"],
+        retention_period=details["retention_period"],
+        authorized_viewers=details["authorized_viewers"],
+        written_consent=details["written_consent"],
+        approved_by=details["approved_by"],
+        approved_at=record.created_at,
+    )
+
+
+def _read_scene(scene: FilmScene) -> FilmSceneRead:
+    return FilmSceneRead(
+        **scene.data_json,
+        scene_id=scene.scene_id,
+        content_hash=scene.content_hash,
+        intentional_reason=scene.intentional_reason,
+        updated_at=scene.updated_at,
+    )
+
+
+def _audit(
+    session: SessionDep,
+    user,
+    action: str,
+    entity_type: str,
+    entity_id: str,
+    details: dict | None = None,
+) -> None:
+    record_audit_event(
+        session,
+        workspace_id=user.workspace_id,
+        actor_user_id=user.user_id,
+        actor_email=user.email,
+        action=action,
+        entity_type=entity_type,
+        entity_id=entity_id,
+        details=details,
+    )
+
+
+@router.get("/film-review-guidance")
+def read_film_review_guidance(user: WorkspaceDep, session: SessionDep) -> dict:
+    try:
+        guidance = json.loads(FILM_GUIDANCE_PATH.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as error:
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "code": "FILM_GUIDANCE_UNAVAILABLE",
+                "message": "Film review guidance could not be loaded.",
+            },
+        ) from error
+    _audit(session, user, "film.guidance.read", "film_guidance", "film_review_guidance")
+    session.commit()
+    return guidance
+
+
+@router.put(
+    "/projects/{project_id}/film-consent",
+    response_model=FilmConsentRead,
+)
+def record_film_consent(
+    project_id: UUID,
+    payload: FilmProcessingConsentRequest,
+    user: FilmConsentRecordDep,
+    session: SessionDep,
+) -> FilmConsentRead:
+    project = _film_project(session, user.workspace_id, project_id)
+    record = _consent_record(session, user.workspace_id, project.id)
+    details = {
+        **payload.model_dump(mode="json"),
+        "approved_by": user.display_name,
+        "recorded_by_user_id": user.user_id,
+    }
+    if record is None:
+        record = ConsentRecord(
+            workspace_id=user.workspace_id,
+            project_id=project.id,
+            consent_type=FILM_CONSENT_TYPE,
+            granted=True,
+            details_json=details,
+        )
+        session.add(record)
+    else:
+        from app.db.models import utc_now
+
+        record.granted = True
+        record.details_json = details
+        record.created_at = utc_now()
+    invalidate_project_approval(session, user.workspace_id, project.id)
+    _audit(
+        session,
+        user,
+        "film.consent.recorded",
+        "film_consent",
+        project.id,
+        {"authorized_viewer_count": len(payload.authorized_viewers)},
+    )
+    session.commit()
+    session.refresh(record)
+    return _read_consent(project_id, record)
+
+
+@router.get(
+    "/projects/{project_id}/film-consent",
+    response_model=FilmConsentRead,
+)
+def get_film_consent(
+    project_id: UUID,
+    user: WorkspaceDep,
+    session: SessionDep,
+) -> FilmConsentRead:
+    project = _film_project(session, user.workspace_id, project_id)
+    record = _consent_record(session, user.workspace_id, project.id)
+    if record is None or not record.granted or not isinstance(record.details_json, dict):
+        raise HTTPException(status_code=404, detail={"code": "FILM_CONSENT_NOT_FOUND"})
+    _audit(session, user, "film.consent.read", "film_consent", project.id)
+    session.commit()
+    return _read_consent(project_id, record)
+
+
+@router.get(
+    "/projects/{project_id}/film-scenes",
+    response_model=list[FilmSceneRead],
+)
+def list_film_scenes(
+    project_id: UUID,
+    user: WorkspaceDep,
+    session: SessionDep,
+) -> list[FilmSceneRead]:
+    project = _film_project(session, user.workspace_id, project_id)
+    scenes = session.scalars(
+        select(FilmScene)
+        .where(
+            FilmScene.workspace_id == user.workspace_id,
+            FilmScene.project_id == project.id,
+        )
+        .order_by(FilmScene.story_order, FilmScene.scene_id)
+    ).all()
+    _audit(session, user, "film.scenes.read", "film_scenes", project.id)
+    session.commit()
+    return [_read_scene(scene) for scene in scenes]
+
+
+@router.put(
+    "/projects/{project_id}/film-scenes/{scene_id}",
+    response_model=FilmSceneRead,
+)
+def upsert_film_scene(
+    project_id: UUID,
+    scene_id: str,
+    payload: FilmSceneUpsert,
+    user: FilmSceneManageDep,
+    session: SessionDep,
+) -> FilmSceneRead:
+    if not SCENE_ID_PATTERN.fullmatch(scene_id):
+        raise HTTPException(status_code=422, detail={"code": "FILM_SCENE_ID_INVALID"})
+    project = _film_project(session, user.workspace_id, project_id)
+    data = payload.model_dump(mode="json")
+    hash_data = {key: value for key, value in data.items() if key != "decision"}
+    content_hash = film_scene_content_hash(hash_data)
+    scene = session.scalar(
+        select(FilmScene).where(
+            FilmScene.workspace_id == user.workspace_id,
+            FilmScene.project_id == project.id,
+            FilmScene.scene_id == scene_id,
+        )
+    )
+    if scene is None:
+        scene = FilmScene(
+            workspace_id=user.workspace_id,
+            project_id=project.id,
+            scene_id=scene_id,
+            story_order=payload.story_order,
+            content_hash=content_hash,
+            data_json=data,
+        )
+        session.add(scene)
+    else:
+        if scene.content_hash != content_hash:
+            scene.story_pass_hash = None
+            scene.shot_pass_hash = None
+        scene.story_order = payload.story_order
+        scene.content_hash = content_hash
+        scene.data_json = data
+    _audit(
+        session,
+        user,
+        "film.scene.updated",
+        "film_scene",
+        f"{project.id}:{scene_id}",
+        {"content_hash": content_hash},
+    )
+    session.commit()
+    session.refresh(scene)
+    return _read_scene(scene)
+
+
+@router.patch(
+    "/projects/{project_id}/film-scenes/{scene_id}/decision",
+    response_model=FilmSceneRead,
+)
+def adjudicate_film_scene(
+    project_id: UUID,
+    scene_id: str,
+    payload: FilmSceneDecisionUpdate,
+    user: FilmSceneManageDep,
+    session: SessionDep,
+) -> FilmSceneRead:
+    project = _film_project(session, user.workspace_id, project_id)
+    scene = session.scalar(
+        select(FilmScene).where(
+            FilmScene.workspace_id == user.workspace_id,
+            FilmScene.project_id == project.id,
+            FilmScene.scene_id == scene_id,
+        )
+    )
+    if scene is None:
+        raise HTTPException(status_code=404, detail={"code": "FILM_SCENE_NOT_FOUND"})
+    if payload.decision.value == "keep" and not has_permission(
+        user.role,
+        Permission.FILM_SCENE_ADJUDICATE,
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "code": "ROLE_PERMISSION_REQUIRED",
+                "permission": Permission.FILM_SCENE_ADJUDICATE.value,
+            },
+        )
+    data = dict(scene.data_json)
+    data["decision"] = payload.decision.value
+    scene.data_json = data
+    scene.intentional_reason = payload.reason if payload.decision.value == "keep" else None
+    _audit(
+        session,
+        user,
+        "film.scene.adjudicated",
+        "film_scene",
+        f"{project.id}:{scene_id}",
+        {"decision": payload.decision.value, "reason": payload.reason},
+    )
+    session.commit()
+    session.refresh(scene)
+    return _read_scene(scene)
+
+
+@router.get(
+    "/projects/{project_id}/film-ledger",
+    response_model=list[FilmContinuityConflict],
+)
+def read_film_continuity_ledger(
+    project_id: UUID,
+    user: WorkspaceDep,
+    session: SessionDep,
+) -> list[FilmContinuityConflict]:
+    project = _film_project(session, user.workspace_id, project_id)
+    scenes = session.scalars(
+        select(FilmScene)
+        .where(
+            FilmScene.workspace_id == user.workspace_id,
+            FilmScene.project_id == project.id,
+        )
+        .order_by(FilmScene.story_order, FilmScene.scene_id)
+    ).all()
+    frames_by_id = {scene.scene_id: scene.data_json.get("evidence_frames", []) for scene in scenes}
+    conflicts = film_continuity_conflicts(scenes)
+    _audit(session, user, "film.continuity.read", "film_ledger", project.id)
+    session.commit()
+    return [
+        FilmContinuityConflict(
+            **conflict,
+            evidence_frames=[
+                *frames_by_id.get(conflict["previous_scene_id"], []),
+                *frames_by_id.get(conflict["current_scene_id"], []),
+            ],
+        )
+        for conflict in conflicts
+    ]
+
+
+def _safe_csv_cell(value: object) -> str:
+    text = "" if value is None else str(value)
+    return f"'{text}" if text.startswith(("=", "+", "-", "@")) else text
+
+
+@router.get("/projects/{project_id}/film-export")
+def export_film_scenes(
+    project_id: UUID,
+    user: WorkspaceDep,
+    session: SessionDep,
+    format: Literal["json", "csv"] = Query(default="json"),
+) -> Response:
+    project = _film_project(session, user.workspace_id, project_id)
+    scenes = session.scalars(
+        select(FilmScene)
+        .where(
+            FilmScene.workspace_id == user.workspace_id,
+            FilmScene.project_id == project.id,
+        )
+        .order_by(FilmScene.story_order, FilmScene.scene_id)
+    ).all()
+    records = [_read_scene(scene).model_dump(mode="json") for scene in scenes]
+    _audit(session, user, "film.scenes.exported", "film_scenes", project.id, {"format": format})
+    session.commit()
+    if format == "json":
+        return JSONResponse(
+            content={"project_id": str(project.id), "scenes": records},
+            headers={"Content-Disposition": f'attachment; filename="{project.id}-scenes.json"'},
+        )
+    output = io.StringIO(newline="")
+    writer = csv.DictWriter(
+        output,
+        fieldnames=[
+            "scene_id",
+            "story_order",
+            "decision",
+            "source_pts_start_seconds",
+            "source_pts_end_seconds",
+            "timecode_mode",
+            "summary",
+        ],
+    )
+    writer.writeheader()
+    for record in records:
+        writer.writerow(
+            {
+                key: _safe_csv_cell(record.get(key))
+                for key in [
+                    "scene_id",
+                    "story_order",
+                    "decision",
+                    "source_pts_start_seconds",
+                    "source_pts_end_seconds",
+                    "timecode_mode",
+                    "summary",
+                ]
+            }
+        )
+    return Response(
+        content=output.getvalue(),
+        media_type="text/csv",
+        headers={"Content-Disposition": f'attachment; filename="{project.id}-scenes.csv"'},
+    )

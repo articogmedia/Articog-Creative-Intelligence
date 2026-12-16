@@ -3,7 +3,7 @@ from uuid import UUID
 from fastapi import APIRouter
 from sqlalchemy import select
 
-from app.api.deps import SessionDep, WorkspaceDep
+from app.api.deps import RightsClearDep, SessionDep, WorkspaceDep
 from app.db.models import ConsentRecord, Project
 from app.schemas.reviews import (
     AIGeneratedContentStatus,
@@ -81,7 +81,7 @@ def get_label_rights_checklist(
 def save_label_rights_checklist(
     project_id: UUID,
     checklist: LabelRightsChecklistData,
-    workspace: WorkspaceDep,
+    workspace: RightsClearDep,
     session: SessionDep,
 ) -> LabelRightsChecklistRead:
     project = get_project(session, workspace.workspace_id, project_id)

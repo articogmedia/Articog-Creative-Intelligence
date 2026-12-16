@@ -3,7 +3,7 @@ from uuid import UUID
 from fastapi import APIRouter, HTTPException
 from sqlalchemy import delete, or_, select
 
-from app.api.deps import SessionDep, WorkspaceDep
+from app.api.deps import FindingResolveDep, SessionDep, WorkspaceDep
 from app.db.models import Asset, Finding, ReviewJob, VersionFindingMatch
 from app.schemas.reviews import (
     AssetCategory,
@@ -138,7 +138,7 @@ def compare_versions(
 def confirm_version_finding_match(
     project_id: UUID,
     payload: VersionFindingMatchUpdate,
-    workspace: WorkspaceDep,
+    workspace: FindingResolveDep,
     session: SessionDep,
 ) -> VersionFindingMatch:
     project = get_project(session, workspace.workspace_id, project_id)

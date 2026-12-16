@@ -3,7 +3,7 @@ from uuid import UUID
 from fastapi import APIRouter, HTTPException
 from sqlalchemy import select
 
-from app.api.deps import AdminDep, SessionDep, WorkspaceDep
+from app.api.deps import RetentionManageDep, SessionDep, WorkspaceDep
 from app.db.models import AssetDeletionLog, ReviewJob
 from app.schemas.reviews import (
     AssetDeletionLogListRead,
@@ -22,7 +22,7 @@ router = APIRouter(prefix="/projects", tags=["data retention"])
 def update_project_retention(
     project_id: UUID,
     payload: ProjectRetentionUpdate,
-    admin: AdminDep,
+    admin: RetentionManageDep,
     workspace: WorkspaceDep,
     session: SessionDep,
 ) -> ProjectRead:
@@ -37,7 +37,7 @@ def update_project_retention(
 @router.get("/{project_id}/deletion-log", response_model=AssetDeletionLogListRead)
 def get_project_deletion_log(
     project_id: UUID,
-    admin: AdminDep,
+    admin: RetentionManageDep,
     workspace: WorkspaceDep,
     session: SessionDep,
 ) -> AssetDeletionLogListRead:
@@ -61,7 +61,7 @@ def get_project_deletion_log(
 def delete_project_assets(
     project_id: UUID,
     payload: ManualProjectAssetDeletionRequest,
-    admin: AdminDep,
+    admin: RetentionManageDep,
     workspace: WorkspaceDep,
     session: SessionDep,
 ) -> ManualProjectAssetDeletionRead:

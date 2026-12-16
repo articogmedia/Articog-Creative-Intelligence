@@ -11,7 +11,7 @@ from fastapi import APIRouter, HTTPException, Request, Response, status
 from fastapi.responses import HTMLResponse
 from sqlalchemy import select
 
-from app.api.deps import ReviewerDep, SessionDep
+from app.api.deps import ClientReportManageDep, SessionDep
 from app.api.routes.findings import _findings_export_records, _safe_csv_cell
 from app.db.models import ClientReportLink, ReviewJob
 from app.schemas.reviews import (
@@ -37,7 +37,7 @@ DEFAULT_LINK_LIFETIME_HOURS = 7 * 24
 )
 def list_client_report_links(
     job_id: UUID,
-    reviewer: ReviewerDep,
+    reviewer: ClientReportManageDep,
     session: SessionDep,
 ) -> ClientReportLinksResponse:
     _get_workspace_job(session, reviewer.workspace_id, job_id)
@@ -62,7 +62,7 @@ def list_client_report_links(
 def create_client_report_link(
     job_id: UUID,
     payload: ClientReportLinkCreate,
-    reviewer: ReviewerDep,
+    reviewer: ClientReportManageDep,
     session: SessionDep,
 ) -> ClientReportLinkCreated:
     job = _get_workspace_job(session, reviewer.workspace_id, job_id)
@@ -105,7 +105,7 @@ def create_client_report_link(
 def revoke_client_report_link(
     job_id: UUID,
     link_id: UUID,
-    reviewer: ReviewerDep,
+    reviewer: ClientReportManageDep,
     session: SessionDep,
 ) -> Response:
     link = session.scalar(
@@ -351,6 +351,9 @@ def _client_findings(
             category=record["category"],
             severity=record["severity"],
             confidence=record["confidence"],
+            human_verification_required=record["human_verification_required"],
+            speech_language=record["speech_language"],
+            verification_status=record["verification_status"],
             description=record["description"],
             suggested_fix=record["suggested_fix"],
             ai_generated_shot=record["ai_generated_shot"],

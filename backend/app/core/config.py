@@ -61,6 +61,13 @@ class Settings(BaseSettings):
         default="gemini",
         validation_alias="AI_PROVIDER",
     )
+    local_ai_base_url: str = Field(default="", validation_alias="LOCAL_AI_BASE_URL")
+    local_ai_model: str = Field(default="", validation_alias="LOCAL_AI_MODEL")
+    local_ai_timeout_seconds: float = Field(
+        default=90.0,
+        gt=0,
+        validation_alias="LOCAL_AI_TIMEOUT_SECONDS",
+    )
     gemini_api_key: str = ""
     gemini_model: str = "gemini-3.8-flash"
     gemini_model_prices_json: str = Field(
@@ -75,6 +82,10 @@ class Settings(BaseSettings):
     gemini_file_processing_timeout_seconds: float = 180.0
     gemini_creative_timeout_seconds: float = 300.0
     gemini_max_retries: int = 0
+
+    @property
+    def ai_model_label(self) -> str:
+        return self.local_ai_model if self.ai_provider == "local" else self.gemini_model
 
     @property
     def safe_zone_by_placement(self) -> dict[str, SafeZoneMargins]:

@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "genres": {
+    "drama": {
+      "emphasis": ["character motivation", "emotional continuity", "performance"],
+      "do_not_penalize_automatically": ["silence", "restrained pacing", "ambiguous endings"]
+    },
+    "thriller": {
+      "emphasis": ["suspense setup and payoff", "information control", "cause and effect"],
+      "do_not_penalize_automatically": ["withheld information", "misdirection", "unresolved tension"]
+    },
+    "comedy": {
+      "emphasis": ["setup and payoff", "comic timing", "character consistency"],
+      "do_not_penalize_automatically": ["pauses", "repetition", "exaggerated performance"]
+    },
+    "action": {
+      "emphasis": ["spatial continuity", "action-state continuity", "cause and effect"],
+      "do_not_penalize_automatically": ["rapid cutting", "stylized motion", "intentional screen-direction changes"]
+    },
+    "horror": {
+      "emphasis": ["threat setup and payoff", "spatial continuity", "point of view"],
+      "do_not_penalize_automatically": ["darkness", "unseen threats", "intentional ambiguity"]
+    },
+    "fantasy_sci_fi": {
+      "emphasis": ["world-rule consistency", "object continuity", "setup and payoff"],
+      "do_not_penalize_automatically": ["non-realistic physics", "invented terminology", "stylized design"]
+    },
+    "documentary": {
+      "emphasis": ["source context", "chronology", "claim-to-evidence traceability"],
+      "do_not_penalize_automatically": ["nonlinear structure", "interview pauses", "archival image quality"]
+    },
+    "episodic": {
+      "emphasis": ["episode continuity", "character knowledge", "season setup and payoff"],
+      "do_not_penalize_automatically": ["cliffhangers", "recaps", "intentional episodic resets"]
+    }
+  },
+  "rough_cut_areas": [
+    {"area": "performance", "who_decides": "director only"},
+    {"area": "story clarity", "who_decides": "director or writer"},
+    {"area": "continuity", "who_decides": "director or continuity supervisor"},
+    {"area": "pacing", "who_decides": "director or editor"},
+    {"area": "picture edit", "who_decides": "director or editor"},
+    {"area": "sound and music", "who_decides": "director or sound lead"},
+    {"area": "visual effects", "who_decides": "director or VFX lead"},
+    {"area": "delivery requirements", "who_decides": "QC lead"}
+  ]
+}

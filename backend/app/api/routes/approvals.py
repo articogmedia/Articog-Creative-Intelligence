@@ -4,7 +4,7 @@ from uuid import UUID
 from fastapi import APIRouter, HTTPException
 from sqlalchemy import select
 
-from app.api.deps import ReviewerDep, SessionDep, WorkspaceDep
+from app.api.deps import CreativeDirectorDep, SessionDep, WorkspaceDep
 from app.services.readiness import (
     LABEL_RIGHTS_CONSENT_TYPE,
     NON_ACTIONABLE_DECISIONS,
@@ -106,7 +106,17 @@ def _job_is_ready_for_approval(
         )
         .limit(1)
     )
-    return unresolved_must_fix is None
+    pending_language_verification = session.scalar(
+        select(Finding.id)
+        .where(
+            Finding.workspace_id == workspace_id,
+            Finding.job_id == job.id,
+            Finding.human_verification_required.is_(True),
+            Finding.verification_status != "verified",
+        )
+        .limit(1)
+    )
+    return unresolved_must_fix is None and pending_language_verification is None
 
 
 @router.get(
@@ -171,7 +181,7 @@ def get_review_approval(
 )
 def approve_review(
     job_id: UUID,
-    reviewer: ReviewerDep,
+    reviewer: CreativeDirectorDep,
     workspace: WorkspaceDep,
     session: SessionDep,
 ) -> ReviewApprovalRead:

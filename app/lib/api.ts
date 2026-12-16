@@ -24,7 +24,33 @@ export type ProjectResponse = {
   created_at: string;
 };
 
-export type UserRole = "admin" | "reviewer" | "editor";
+export type UserRole =
+  | "admin"
+  | "producer"
+  | "creative_director"
+  | "editor"
+  | "marketer"
+  | "qc_lead"
+  | "legal_reviewer"
+  | "client"
+  | "reviewer";
+
+const USER_ROLE_LABELS: Record<UserRole, string> = {
+  admin: "Administrator",
+  producer: "Producer",
+  creative_director: "Creative director",
+  editor: "Editor",
+  marketer: "Marketer",
+  qc_lead: "QC lead",
+  legal_reviewer: "Legal reviewer",
+  client: "Client",
+  reviewer: "Creative director",
+};
+
+export function getUserRoleLabel(role: UserRole): string {
+  return USER_ROLE_LABELS[role];
+}
+
 export type AuthUserResponse = {
   id: string;
   email: string;
@@ -164,6 +190,75 @@ export type ReviewJobResponse = {
   delivery_profile_json?: DeliveryQCProfileResponse | null;
   reference_master_asset_id?: string | null;
 };
+
+export type LanguageTextCorrection = {
+  index: number;
+  text: string;
+};
+
+export type LanguageVerificationUpdate = {
+  check_id?: "speech_transcription" | "on_screen_text";
+  finding_id?: string;
+  corrections?: LanguageTextCorrection[];
+  correction_text?: string | null;
+};
+
+export type FilmSceneResponse = {
+  scene_id: string;
+  story_order: number;
+  story_time: string | null;
+  screen_time_start_seconds: number | null;
+  screen_time_end_seconds: number | null;
+  source_pts_start_seconds: number | null;
+  source_pts_end_seconds: number | null;
+  source_take: string | null;
+  shot_ids: string[];
+  characters: string[];
+  costume: string[];
+  props: string[];
+  injuries: string[];
+  location: string | null;
+  time_of_day: string | null;
+  weather: string | null;
+  screen_direction: string | null;
+  action_state: Record<string, string>;
+  narrative_knowledge: string[];
+  reference_ids: string[];
+  evidence_frames: { source_time_seconds: number; reference: string; note: string | null }[];
+  approved_exceptions: string[];
+  continuity_start: Record<string, string>;
+  continuity_end: Record<string, string>;
+  summary: string;
+  timecode_mode: "drop_frame" | "non_drop_frame";
+  decision: "keep" | "discuss" | "fix";
+  content_hash: string;
+  intentional_reason: string | null;
+  updated_at: string;
+};
+
+export type FilmContinuityConflictResponse = {
+  continuity_key: string;
+  previous_scene_id: string;
+  current_scene_id: string;
+  previous_end_state: string;
+  current_start_state: string;
+  evidence_frames: FilmSceneResponse["evidence_frames"];
+  status: "needs_discussion";
+};
+
+export type FilmReviewGuidanceResponse = {
+  schema_version: number;
+  genres: Record<string, {
+    emphasis: string[];
+    do_not_penalize_automatically: string[];
+  }>;
+  rough_cut_areas: { area: string; who_decides: string }[];
+};
+
+export type FilmSceneInput = Omit<
+  FilmSceneResponse,
+  "scene_id" | "content_hash" | "intentional_reason" | "updated_at"
+>;
 
 export type DeliveryQCProfileResponse = {
   profile_id: string;
@@ -486,6 +581,48 @@ export async function validateVideoAsset(assetId: string): Promise<void> {
   await parseResponse<unknown>(response);
 }
 
+export function getFilmScenes(projectId: string): Promise<FilmSceneResponse[]> {
+  return requestJson(`/projects/${projectId}/film-scenes`, "GET");
+}
+
+export function getFilmReviewGuidance(): Promise<FilmReviewGuidanceResponse> {
+  return requestJson("/film-review-guidance", "GET");
+}
+
+export function getFilmContinuityLedger(projectId: string): Promise<FilmContinuityConflictResponse[]> {
+  return requestJson(`/projects/${projectId}/film-ledger`, "GET");
+}
+
+export function saveFilmScene(
+  projectId: string,
+  sceneId: string,
+  scene: FilmSceneInput,
+): Promise<FilmSceneResponse> {
+  return requestJson(
+    `/projects/${projectId}/film-scenes/${encodeURIComponent(sceneId)}`,
+    "PUT",
+    scene,
+  );
+}
+
+export function updateFilmSceneDecision(
+  projectId: string,
+  sceneId: string,
+  decision: "keep" | "discuss" | "fix",
+  reason?: string,
+): Promise<FilmSceneResponse> {
+  return requestJson(
+    `/projects/${projectId}/film-scenes/${encodeURIComponent(sceneId)}/decision`,
+    "PATCH",
+    { decision, reason },
+  );
+}
+
+export function getFilmSceneExportPath(projectId: string, format: "json" | "csv"): string {
+  const query = new URLSearchParams({ format });
+  return `${API_PREFIX}/projects/${projectId}/film-export?${query.toString()}`;
+}
+
 export function startReviewJob(
   projectId: string,
   assetId: string,
@@ -578,6 +715,21 @@ export async function submitReview(
   let mainAsset: AssetResponse | null = null;
   let referenceMasterAsset: AssetResponse | null = null;
   try {
+    if (data.reviewMode === "film") {
+      await requestJson(
+        `/projects/${project.id}/film-consent`,
+        "PUT",
+        {
+          footage_destination: data.filmConsent.footageDestination.trim(),
+          retention_period: data.filmConsent.retentionPeriod.trim(),
+          authorized_viewers: data.filmConsent.authorizedViewers
+            .split(",")
+            .map((viewer) => viewer.trim())
+            .filter(Boolean),
+          written_consent: data.filmConsent.writtenConsent.trim(),
+        },
+      );
+    }
     for (const { id, category, file } of files) {
       const asset = await uploadAsset(
         project.id,
@@ -760,6 +912,8 @@ export type FindingResponse = {
   confidence: number;
   rubric_version: number;
   human_verification_required: boolean;
+  speech_language?: "telugu" | "hindi" | "hinglish" | "other" | "unknown" | null;
+  verification_status?: "not_required" | "verified" | "disagreed" | "incomplete";
   evidence: Array<{
     id: string | null;
     asset_id: string | null;
@@ -878,6 +1032,18 @@ export function updateFindingRegeneration(
     ai_generated_shot: aiGeneratedShot,
     regeneration_prompt: regenerationPrompt,
   });
+}
+
+export function updateLanguageVerification(
+  jobId: string,
+  payload: LanguageVerificationUpdate,
+): Promise<ReviewJobResponse> {
+  if (isDemoMode()) return demoUnavailable();
+  return requestJson(
+    `/jobs/${encodeURIComponent(jobId)}/language-verification`,
+    "POST",
+    payload,
+  );
 }
 
 export function getLabelRightsChecklist(projectId: string): Promise<LabelRightsChecklistResponse> {

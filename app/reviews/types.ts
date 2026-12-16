@@ -5,6 +5,7 @@ export const VIDEO_TYPES = [
   { id: "youtube_ad", label: "YouTube Ad" },
   { id: "product_demo", label: "Product / Demo Video" },
   { id: "brand_film", label: "Brand Film" },
+  { id: "feature_film", label: "Feature Film" },
   { id: "trailer", label: "Trailer / Teaser" },
   { id: "d2c_product_commercial", label: "D2C Product Commercial" },
   { id: "corporate_b2b_film", label: "Corporate / B2B Film" },
@@ -16,7 +17,7 @@ export const VIDEO_TYPES = [
 
 export type VideoType = (typeof VIDEO_TYPES)[number]["label"];
 export type VideoTypeId = (typeof VIDEO_TYPES)[number]["id"];
-export type ReviewMode = "standard" | "quick_scan" | "delivery_qc";
+export type ReviewMode = "standard" | "quick_scan" | "delivery_qc" | "film";
 
 export function getVideoTypeLabel(value: string): string {
   return VIDEO_TYPES.find((option) => option.id === value)?.label ??
@@ -32,6 +33,9 @@ export function getVideoTypeId(label: VideoType): VideoTypeId {
 export type AssetCategory =
   | "Main video"
   | "Approved script"
+  | "Storyboard Images"
+  | "Series Bible"
+  | "Editorial Timeline"
   | "Product reference images"
   | "Character reference sheets"
   | "Location reference sheets"
@@ -46,6 +50,12 @@ export type ReviewAsset = {
 export type ReviewFormData = {
   videoType: VideoType | null;
   reviewMode: ReviewMode;
+  filmConsent: {
+    footageDestination: string;
+    retentionPeriod: string;
+    authorizedViewers: string;
+    writtenConsent: string;
+  };
   deliveryProfileId?: string;
   referenceMaster?: ReviewAsset[];
   projectName: string;
@@ -67,6 +77,9 @@ export type ReviewSubmission = Omit<ReviewFormData, "assets" | "referenceMaster"
 export const ASSET_CATEGORIES: AssetCategory[] = [
   "Main video",
   "Approved script",
+  "Storyboard Images",
+  "Series Bible",
+  "Editorial Timeline",
   "Product reference images",
   "Character reference sheets",
   "Location reference sheets",
@@ -78,6 +91,12 @@ export function createInitialReviewFormData(): ReviewFormData {
   return {
     videoType: null,
     reviewMode: "standard",
+    filmConsent: {
+      footageDestination: "",
+      retentionPeriod: "",
+      authorizedViewers: "",
+      writtenConsent: "",
+    },
     projectName: "",
     objective: "",
     audience: "",
@@ -89,6 +108,9 @@ export function createInitialReviewFormData(): ReviewFormData {
     assets: {
       "Main video": [],
       "Approved script": [],
+      "Storyboard Images": [],
+      "Series Bible": [],
+      "Editorial Timeline": [],
       "Product reference images": [],
       "Character reference sheets": [],
       "Location reference sheets": [],

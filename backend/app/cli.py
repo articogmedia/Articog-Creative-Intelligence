@@ -7,7 +7,7 @@ import re
 from sqlalchemy import select
 
 from app.db.init_db import initialize_database
-from app.db.models import User
+from app.db.models import OutcomeRecord, User
 from app.db.session import SessionLocal
 from app.schemas.reviews import UserRole
 from app.services.auth import hash_password, normalize_email
@@ -72,9 +72,27 @@ def purge_expired_assets(args: argparse.Namespace) -> None:
 
 
 def evaluate(args: argparse.Namespace) -> None:
-    from app.services.pilot_evaluation import PilotEvaluationError, evaluate_pilot
+    from app.services.pilot_evaluation import (
+        PilotEvaluationError,
+        compare_pilot_providers,
+        evaluate_pilot,
+    )
 
     try:
+        if args.compare_providers:
+            if args.dry_run:
+                raise PilotEvaluationError(
+                    "--compare-providers cannot be combined with --dry-run."
+                )
+            result = compare_pilot_providers(
+                Path(args.manifest),
+                runs=args.runs,
+                output_dir=Path(args.out),
+                tolerance_seconds=args.tolerance_seconds,
+                feedback_path=Path(args.feedback_csv) if args.feedback_csv else None,
+            )
+            print(json.dumps(result, indent=2, ensure_ascii=False))
+            return
         result = evaluate_pilot(
             Path(args.manifest),
             runs=args.runs,
@@ -86,6 +104,53 @@ def evaluate(args: argparse.Namespace) -> None:
     except PilotEvaluationError as error:
         raise SystemExit(str(error)) from error
     print(json.dumps(result, indent=2, ensure_ascii=False))
+
+
+def learning(args: argparse.Namespace) -> None:
+    from app.services.learning import (
+        LearningRecord,
+        build_learning_report,
+        write_learning_report,
+    )
+
+    initialize_database()
+    with SessionLocal() as session:
+        rows = session.scalars(
+            select(OutcomeRecord)
+            .where(OutcomeRecord.consent.is_(True))
+            .order_by(OutcomeRecord.observed_at, OutcomeRecord.id)
+        ).all()
+        report = build_learning_report(
+            (
+                LearningRecord(
+                    creative_version_hash=row.creative_version_hash,
+                    client_id=row.client_id,
+                    platform_account=row.platform_account,
+                    goal=row.goal,
+                    observation_horizon=row.observation_horizon,
+                    spend=row.spend,
+                    audience=row.audience,
+                    metric_name=row.metric_name,
+                    value_json=row.value_json,
+                    observed_at=row.observed_at,
+                    consent=row.consent,
+                )
+                for row in rows
+            ),
+            minimum_independent_outcomes=args.minimum,
+        )
+    destination = Path(args.out)
+    write_learning_report(report, destination)
+    print(
+        json.dumps(
+            {
+                "independent_consented_outcomes": report.independent_outcomes,
+                "prediction_available": report.prediction_available,
+                "report_path": str(destination),
+            },
+            ensure_ascii=False,
+        )
+    )
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -128,7 +193,20 @@ def main(argv: list[str] | None = None) -> None:
         action="store_true",
         help="Validate inputs and print cost estimates without running reviews.",
     )
+    evaluate_command.add_argument(
+        "--compare-providers",
+        action="store_true",
+        help="Run the same pilot clips through Gemini and the configured local endpoint.",
+    )
     evaluate_command.set_defaults(handler=evaluate)
+
+    learning_command = commands.add_parser(
+        "learning",
+        help="Create an offline report from consented outcome records.",
+    )
+    learning_command.add_argument("--minimum", type=int, default=100)
+    learning_command.add_argument("--out", default="./learning_report.md")
+    learning_command.set_defaults(handler=learning)
 
     args = parser.parse_args(argv)
     args.handler(args)

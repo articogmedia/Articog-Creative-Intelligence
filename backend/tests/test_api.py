@@ -232,6 +232,14 @@ class ReviewApiTests(unittest.TestCase):
     def test_api_health_and_docs_require_a_user_session(self) -> None:
         unauthenticated = TestClient(app)
         try:
+            self.assertEqual(
+                unauthenticated.get("/health/live").json(),
+                {"status": "ok"},
+            )
+            self.assertEqual(
+                unauthenticated.get("/api/v1/film-review-guidance").status_code,
+                401,
+            )
             self.assertEqual(unauthenticated.get("/health").status_code, 401)
             self.assertEqual(unauthenticated.get("/api/v1/projects").status_code, 401)
             self.assertEqual(
@@ -245,6 +253,176 @@ class ReviewApiTests(unittest.TestCase):
         finally:
             unauthenticated.close()
         self.assertEqual(self.client.get("/health").json()["status"], "ok")
+        guidance = self.client.get("/api/v1/film-review-guidance")
+        self.assertEqual(guidance.status_code, 200, guidance.text)
+        self.assertIn("fantasy_sci_fi", guidance.json()["genres"])
+        performance = next(
+            item
+            for item in guidance.json()["rough_cut_areas"]
+            if item["area"] == "performance"
+        )
+        self.assertEqual(performance["who_decides"], "director only")
+
+    def test_film_consent_scenes_and_story_ordered_continuity_are_scoped_and_audited(self) -> None:
+        project_response = self.client.post(
+            "/api/v1/projects",
+            headers={"Idempotency-Key": "film-project-key-0001"},
+            json={
+                "name": "Feature film fixture",
+                "video_type": "feature_film",
+                "objective": "Scene continuity review",
+                "audience": "Internal review team",
+                "platform_placement": "Internal",
+                "territory": "Global",
+                "language": "English",
+                "production_stage": "rough_cut",
+            },
+        )
+        self.assertEqual(project_response.status_code, 201, project_response.text)
+        project_id = project_response.json()["id"]
+        anonymous = TestClient(app)
+        try:
+            self.assertEqual(
+                anonymous.get(f"/api/v1/projects/{project_id}/film-scenes").status_code,
+                401,
+            )
+        finally:
+            anonymous.close()
+        self.assertEqual(
+            self.other_client.get(f"/api/v1/projects/{project_id}/film-scenes").status_code,
+            404,
+        )
+
+        consent = {
+            "footage_destination": "Project storage",
+            "retention_period": "30 days",
+            "authorized_viewers": ["producer", "director"],
+            "written_consent": "The project team consents to this processing.",
+        }
+        self.assertEqual(
+            self.editor_client.put(
+                f"/api/v1/projects/{project_id}/film-consent",
+                json=consent,
+            ).status_code,
+            403,
+        )
+        consent_response = self.client.put(
+            f"/api/v1/projects/{project_id}/film-consent",
+            json=consent,
+        )
+        self.assertEqual(consent_response.status_code, 200, consent_response.text)
+        self.assertEqual(consent_response.json()["approved_by"], "Workspace Admin")
+
+        scenes = (
+            (
+                "scene-later",
+                {
+                    "story_order": 2,
+                    "summary": "The character returns to the room.",
+                    "continuity_start": {"coat": "wet"},
+                    "continuity_end": {"coat": "wet"},
+                },
+            ),
+            (
+                "scene-earlier",
+                {
+                    "story_order": 1,
+                    "summary": "The character enters the room.",
+                    "continuity_start": {"coat": "dry"},
+                    "continuity_end": {"coat": "dry"},
+                },
+            ),
+        )
+        for scene_id, payload in scenes:
+            response = self.client.put(
+                f"/api/v1/projects/{project_id}/film-scenes/{scene_id}",
+                json=payload,
+            )
+            self.assertEqual(response.status_code, 200, response.text)
+
+        ledger = self.client.get(f"/api/v1/projects/{project_id}/film-ledger")
+        self.assertEqual(ledger.status_code, 200, ledger.text)
+        self.assertEqual(ledger.json()[0]["previous_scene_id"], "scene-earlier")
+        self.assertEqual(ledger.json()[0]["current_scene_id"], "scene-later")
+        self.assertEqual(ledger.json()[0]["status"], "needs_discussion")
+        invalid_keep = self.client.patch(
+            f"/api/v1/projects/{project_id}/film-scenes/scene-later/decision",
+            json={"decision": "keep"},
+        )
+        self.assertEqual(invalid_keep.status_code, 422)
+        kept = self.client.patch(
+            f"/api/v1/projects/{project_id}/film-scenes/scene-later/decision",
+            json={"decision": "keep", "reason": "The wet coat is intentional."},
+        )
+        self.assertEqual(kept.status_code, 200, kept.text)
+        self.assertEqual(kept.json()["intentional_reason"], "The wet coat is intentional.")
+        audit = self.client.get("/api/v1/audit-logs")
+        self.assertIn("film.consent.recorded", {event["action"] for event in audit.json()["events"]})
+
+    def test_film_job_requires_consent_before_any_asset_lookup(self) -> None:
+        project_response = self.client.post(
+            "/api/v1/projects",
+            headers={"Idempotency-Key": "film-gate-project-0001"},
+            json={
+                "name": "Consent gate fixture",
+                "video_type": "feature_film",
+                "objective": "Scene review",
+                "audience": "Internal",
+                "platform_placement": "Internal",
+                "territory": "Global",
+                "language": "English",
+                "production_stage": "rough_cut",
+            },
+        )
+        self.assertEqual(project_response.status_code, 201, project_response.text)
+        response = self.client.post(
+            f"/api/v1/projects/{project_response.json()['id']}/jobs",
+            headers={"Idempotency-Key": "film-job-gate-key-0001"},
+            json={
+                "main_asset_id": "00000000-0000-0000-0000-000000000001",
+                "review_mode": "film",
+            },
+        )
+        self.assertEqual(response.status_code, 409, response.text)
+        self.assertEqual(response.json()["detail"]["code"], "FILM_CONSENT_REQUIRED")
+
+        project_id = project_response.json()["id"]
+        consent = self.client.put(
+            f"/api/v1/projects/{project_id}/film-consent",
+            json={
+                "footage_destination": "Project storage",
+                "retention_period": "30 days",
+                "authorized_viewers": ["producer", "director"],
+                "written_consent": "The project team consents to this processing.",
+            },
+        )
+        self.assertEqual(consent.status_code, 200, consent.text)
+        with SessionLocal() as session:
+            asset = Asset(
+                workspace_id="workspace-a",
+                project_id=project_id,
+                idempotency_key="film-asset-key-0001",
+                category="main_video",
+                original_filename="long-film.mp4",
+                storage_key=str(Path(test_root.name) / "long-film.mp4"),
+                media_type="video/mp4",
+                size_bytes=1,
+                version=1,
+                validated=True,
+                metadata_json={"duration_seconds": 7200},
+            )
+            session.add(asset)
+            session.commit()
+            asset_id = asset.id
+        with patch("app.api.routes.jobs.enqueue_review", return_value="film-task-id"):
+            started = self.client.post(
+                f"/api/v1/projects/{project_id}/jobs",
+                headers={"Idempotency-Key": "film-job-queued-key-01"},
+                json={"main_asset_id": asset_id, "review_mode": "film"},
+            )
+        self.assertEqual(started.status_code, 202, started.text)
+        self.assertEqual(started.json()["estimated_cost_micros"], 0)
+        self.assertEqual(started.json()["cost_limit_micros"], 0)
 
     def test_rubric_endpoint_requires_authentication_and_returns_versioned_profiles(self) -> None:
         unauthenticated = TestClient(app)
@@ -258,7 +436,11 @@ class ReviewApiTests(unittest.TestCase):
         profiles = {profile["rubric_id"]: profile for profile in response.json()}
         self.assertEqual(
             set(profiles),
-            {video_type.value for video_type in VideoType},
+            {
+                video_type.value
+                for video_type in VideoType
+                if video_type is not VideoType.FEATURE_FILM
+            },
         )
         self.assertEqual(profiles["meta_ad"]["version"], 1)
         self.assertEqual(sum(item["weight"] for item in profiles["meta_ad"]["criteria"]), 100)
@@ -1631,7 +1813,7 @@ class ReviewApiTests(unittest.TestCase):
         self.assertEqual(profiles.status_code, 200, profiles.text)
         self.assertEqual(
             [profile["profile_id"] for profile in profiles.json()],
-            ["example_only_netflix_excerpt"],
+            ["example_film_delivery", "example_only_netflix_excerpt"],
         )
 
         project = self.create_project("delivery-qc-project-0001")

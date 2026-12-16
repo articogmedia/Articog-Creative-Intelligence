@@ -19,7 +19,11 @@ class RubricServiceTests(unittest.TestCase):
         profiles = list_rubric_profiles()
         self.assertEqual(
             {profile.rubric_id for profile in profiles},
-            {video_type.value for video_type in VideoType},
+            {
+                video_type.value
+                for video_type in VideoType
+                if video_type != VideoType.FEATURE_FILM
+            },
         )
         for profile in profiles:
             with self.subTest(rubric=profile.rubric_id):

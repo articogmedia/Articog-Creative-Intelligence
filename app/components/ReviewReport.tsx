@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import FindingThumbnail from "./FindingThumbnail";
+import FilmReviewPanel from "./FilmReviewPanel";
 import {
   getProject,
   deleteProjectAssets,
@@ -22,6 +23,7 @@ import {
   type CreativeDirectorCriterionMark,
   updateFindingDecision,
   updateFindingRegeneration,
+  updateLanguageVerification,
   uploadRevisedVersion,
   validateVideoAsset,
   saveLabelRightsChecklist,
@@ -42,6 +44,7 @@ import {
   type LabelRightsChecklistData,
   type ProjectResponse,
   type ReviewJobResponse,
+  type TechnicalCheckResponse,
   type ReviewApprovalResponse,
   type RightsCheckStatus,
   type VersionSummaryResponse,
@@ -65,6 +68,28 @@ type FindingRegenerationDraft = {
   prompt: string;
 };
 type CheckDisplayState = "Checked" | "Failed" | "Incomplete" | "In progress" | "Not checked";
+type LanguageReviewItem = { index: number; text: string; timeLabel: string };
+
+function languageReviewItems(check: TechnicalCheckResponse): LanguageReviewItem[] {
+  const key = check.check_id === "speech_transcription" ? "segments" : "text_blocks";
+  const items = check.measured_values[key];
+  if (!Array.isArray(items)) return [];
+  return items.flatMap((item, index) => {
+    if (typeof item !== "object" || item === null || !("text" in item) || typeof item.text !== "string") {
+      return [];
+    }
+    const time = "start_seconds" in item && typeof item.start_seconds === "number"
+      ? item.start_seconds
+      : "timestamp_seconds" in item && typeof item.timestamp_seconds === "number"
+        ? item.timestamp_seconds
+        : null;
+    return [{
+      index,
+      text: item.text,
+      timeLabel: time === null ? `Text ${index + 1}` : `${time.toFixed(2)}s`,
+    }];
+  });
+}
 type CreativeAssessmentStatus =
   | "scored"
   | "not_applicable"
@@ -82,6 +107,7 @@ const CREATIVE_SECTION_BY_VIDEO_TYPE: Record<VideoType, string> = {
   youtube_ad: "4.4",
   product_demo: "4.5",
   brand_film: "4.6",
+  feature_film: "5",
   trailer: "4.7",
   d2c_product_commercial: "4.8",
   corporate_b2b_film: "4.8",
@@ -662,6 +688,11 @@ export default function ReviewReport({
     useState<Record<string, FindingRegenerationDraft>>({});
   const [regenerationSaving, setRegenerationSaving] = useState<string | null>(null);
   const [regenerationError, setRegenerationError] = useState("");
+  const [languageCorrectionDrafts, setLanguageCorrectionDrafts] =
+    useState<Record<string, string>>({});
+  const [languageVerificationSaving, setLanguageVerificationSaving] = useState<string | null>(null);
+  const [languageVerificationError, setLanguageVerificationError] = useState("");
+  const [languageVerificationMessage, setLanguageVerificationMessage] = useState("");
   const [versionUploadState, setVersionUploadState] = useState<
     "idle" | "uploading" | "validating" | "starting" | "queued" | "retryable"
   >("idle");
@@ -721,7 +752,7 @@ export default function ReviewReport({
     if (
       !job?.id ||
       !currentUserRole ||
-      (currentUserRole !== "admin" && currentUserRole !== "reviewer") ||
+      !["admin", "producer", "creative_director"].includes(currentUserRole) ||
       demoMode ||
       isDemoMode()
     ) {
@@ -1037,9 +1068,15 @@ export default function ReviewReport({
   const visualCheck = job ? getCheck(job, "visual_review") : null;
   const notVerifiedChecks = (job?.check_results_json ?? [])
     .filter((check) =>
-      (check.check_id.startsWith("visual_") ||
-        ["order_of_events", "speech_lip_sync"].includes(check.check_id)) &&
-      check.measured_values.verification_status === "not_verified",
+      (
+        (check.check_id.startsWith("visual_") ||
+          ["order_of_events", "speech_lip_sync"].includes(check.check_id)) &&
+        check.measured_values.verification_status === "not_verified"
+      ) ||
+      (
+        ["speech_transcription", "on_screen_text"].includes(check.check_id) &&
+        check.measured_values.human_verification_required === true
+      ),
     )
     .map((check) => check.check_id);
   const rightsComplete =
@@ -1492,11 +1529,71 @@ export default function ReviewReport({
     }
   }
 
+  async function saveLanguageCheckVerification(check: TechnicalCheckResponse) {
+    if (!job) return;
+    const items = languageReviewItems(check);
+    const corrections = items.flatMap((item) => {
+      const key = `${check.check_id}:${item.index}`;
+      const text = languageCorrectionDrafts[key];
+      return text !== undefined && text !== item.text
+        ? [{ index: item.index, text: text.trim() }]
+        : [];
+    });
+    if (corrections.some((correction) => !correction.text)) {
+      setLanguageVerificationError("Corrected text cannot be blank.");
+      return;
+    }
+    setLanguageVerificationSaving(check.check_id);
+    setLanguageVerificationError("");
+    setLanguageVerificationMessage("");
+    try {
+      const updated = await updateLanguageVerification(job.id, {
+        check_id: check.check_id as "speech_transcription" | "on_screen_text",
+        corrections,
+      });
+      onCreativeAssessmentUpdated(updated);
+      setApproval(null);
+      setApprovalRefresh((current) => current + 1);
+      setLanguageVerificationMessage("Transcript/OCR text was verified and saved.");
+    } catch (error) {
+      setLanguageVerificationError(
+        displayError(error, "Could not save language verification. Try again."),
+      );
+    } finally {
+      setLanguageVerificationSaving(null);
+    }
+  }
+
+  async function saveLanguageFindingVerification(finding: FindingResponse) {
+    if (!job) return;
+    setLanguageVerificationSaving(finding.id);
+    setLanguageVerificationError("");
+    setLanguageVerificationMessage("");
+    try {
+      const correction = languageCorrectionDrafts[finding.id]?.trim();
+      const updated = await updateLanguageVerification(job.id, {
+        finding_id: finding.id,
+        correction_text: correction || undefined,
+      });
+      onCreativeAssessmentUpdated(updated);
+      onRetryFindings();
+      setApproval(null);
+      setApprovalRefresh((current) => current + 1);
+      setLanguageVerificationMessage("Finding language text was verified and saved.");
+    } catch (error) {
+      setLanguageVerificationError(
+        displayError(error, "Could not save language verification. Try again."),
+      );
+    } finally {
+      setLanguageVerificationSaving(null);
+    }
+  }
+
   async function approveCurrentReview() {
     if (
       !job ||
       reviewState !== "Human review required" ||
-      !["admin", "reviewer"].includes(currentUserRole ?? "")
+      !["admin", "creative_director"].includes(currentUserRole ?? "")
     ) return;
     setApprovalSaving(true);
     setApprovalError("");
@@ -1776,7 +1873,7 @@ export default function ReviewReport({
     if (
       !job ||
       isDemoMode() ||
-      (currentUserRole !== "admin" && currentUserRole !== "reviewer")
+      !["admin", "producer", "creative_director"].includes(currentUserRole ?? "")
     ) {
       return;
     }
@@ -1814,7 +1911,7 @@ export default function ReviewReport({
     if (
       !job ||
       isDemoMode() ||
-      (currentUserRole !== "admin" && currentUserRole !== "reviewer")
+      !["admin", "producer", "creative_director"].includes(currentUserRole ?? "")
     ) {
       return;
     }
@@ -2092,7 +2189,7 @@ export default function ReviewReport({
     Boolean(job) &&
     !demoMode &&
     !isDemoMode() &&
-    (currentUserRole === "admin" || currentUserRole === "reviewer");
+    ["admin", "producer", "creative_director"].includes(currentUserRole ?? "");
   const activeClientReportLinks = clientReportLinks.filter(
     (link) => !link.revoked_at && Date.parse(link.expires_at) > Date.now(),
   );
@@ -2205,6 +2302,14 @@ export default function ReviewReport({
         )}
       </section>
 
+      {project?.video_type === "feature_film" && (
+        <FilmReviewPanel
+          projectId={project.id}
+          currentUserRole={currentUserRole}
+          demoMode={demoMode}
+        />
+      )}
+
       <section className="report-verdict" aria-label="Review status">
         <div>
           <span className="small muted">Review status</span>
@@ -2242,7 +2347,7 @@ export default function ReviewReport({
             </p>
           )}
           {reviewState === "Human review required" &&
-            ["admin", "reviewer"].includes(currentUserRole ?? "") &&
+            ["admin", "creative_director"].includes(currentUserRole ?? "") &&
             !approval &&
             approvalState !== "error" && (
             <button
@@ -2510,7 +2615,7 @@ export default function ReviewReport({
                           };
                           const canEditRegeneration =
                             !demoMode &&
-                            ["admin", "reviewer"].includes(currentUserRole ?? "");
+                            ["admin", "editor", "creative_director", "legal_reviewer"].includes(currentUserRole ?? "");
                           return (
                             <tr key={finding.id}>
                               <td>
@@ -2550,7 +2655,34 @@ export default function ReviewReport({
                                   {finding.title}
                                 </button>
                                 {finding.human_verification_required && (
-                                  <p className="small muted">Human verification required for this speech finding.</p>
+                                  <div className="field">
+                                    <p className="small muted">
+                                      Human verification required for {finding.speech_language ?? "detected"} language text.
+                                    </p>
+                                    <label htmlFor={`language-correction-${finding.id}`}>Confirm or correct the text</label>
+                                    <textarea
+                                      id={`language-correction-${finding.id}`}
+                                      className="textarea"
+                                      maxLength={3000}
+                                      value={languageCorrectionDrafts[finding.id] ?? finding.description}
+                                      onChange={(event) =>
+                                        setLanguageCorrectionDrafts((current) => ({
+                                          ...current,
+                                          [finding.id]: event.target.value,
+                                        }))
+                                      }
+                                    />
+                                    <button
+                                      type="button"
+                                      className="button"
+                                      disabled={languageVerificationSaving === finding.id}
+                                      onClick={() => void saveLanguageFindingVerification(finding)}
+                                    >
+                                      {languageVerificationSaving === finding.id
+                                        ? "Saving..."
+                                        : "Confirm / correct finding"}
+                                    </button>
+                                  </div>
                                 )}
                                 <label className="small muted">
                                   <input
@@ -2769,6 +2901,17 @@ export default function ReviewReport({
             </p>
           </div>
         )}
+        {job?.review_mode === "film" && (
+          <div className="detail-notice" role="note">
+            <strong>Film scene review — no aggregate score or automated approval.</strong>
+            <p>
+              Scene summaries and continuity data are organized for review, but the story and
+              original-frame passes remain incomplete until a person reviews them. Directors and
+              writers adjudicate narrative findings; technical, rights, safety, and delivery
+              blockers are not dismissed by a scene-level Keep decision.
+            </p>
+          </div>
+        )}
         <h3 className="section-title">Analysis coverage</h3>
         <div className="technical-file-checklist">
           <h4>Technical file checklist</h4>
@@ -2830,17 +2973,63 @@ export default function ReviewReport({
           ))}
         </div>
         {job?.check_results_json.length ? (
-          <ul className="check-detail-list">
-            {job.check_results_json.map((check) => (
-              <li key={check.check_id}>
-                <strong>{check.check_id.replaceAll("_", " ")}</strong>
-                <span className={`check-state ${check.status === "complete" ? "checked" : "incomplete"}`}>
-                  {check.status === "complete" ? "Checked" : "Incomplete"}
-                </span>
-                <p>{check.message}</p>
-              </li>
-            ))}
-          </ul>
+          <>
+            {job.check_results_json
+              .filter((check) =>
+                check.measured_values.human_verification_required === true &&
+                ["speech_transcription", "on_screen_text"].includes(check.check_id),
+              )
+              .map((check) => (
+                <div className="report-rubric" key={`language-${check.check_id}`}>
+                  <h4>Human language verification</h4>
+                  <p className="small muted">
+                    Telugu, Hindi, Hinglish, and accent-derived text may be incorrect. Confirm or correct the
+                    transcript/OCR text before Ready status is available.
+                  </p>
+                  {languageReviewItems(check).map((item) => (
+                    <label className="field" key={`${check.check_id}-${item.index}`}>
+                      <span>{item.timeLabel}</span>
+                      <input
+                        type="text"
+                        value={
+                          languageCorrectionDrafts[`${check.check_id}:${item.index}`] ??
+                          item.text
+                        }
+                        onChange={(event) =>
+                          setLanguageCorrectionDrafts((current) => ({
+                            ...current,
+                            [`${check.check_id}:${item.index}`]: event.target.value,
+                          }))
+                        }
+                      />
+                    </label>
+                  ))}
+                  <button
+                    type="button"
+                    className="button"
+                    disabled={languageVerificationSaving === check.check_id}
+                    onClick={() => void saveLanguageCheckVerification(check)}
+                  >
+                    {languageVerificationSaving === check.check_id
+                      ? "Saving..."
+                      : "Confirm or correct"}
+                  </button>
+                  {languageVerificationError && <p className="small muted">{languageVerificationError}</p>}
+                  {languageVerificationMessage && <p className="small muted">{languageVerificationMessage}</p>}
+                </div>
+              ))}
+            <ul className="check-detail-list">
+              {job.check_results_json.map((check) => (
+                <li key={check.check_id}>
+                  <strong>{check.check_id.replaceAll("_", " ")}</strong>
+                  <span className={`check-state ${check.status === "complete" ? "checked" : "incomplete"}`}>
+                    {check.status === "complete" ? "Checked" : "Incomplete"}
+                  </span>
+                  <p>{check.message}</p>
+                </li>
+              ))}
+            </ul>
+          </>
         ) : (
           <p className="small muted">
             {job?.status === "queued" || job?.status === "running"

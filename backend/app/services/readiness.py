@@ -60,7 +60,18 @@ def all_required_checks_complete(check_results: list[dict] | None) -> bool:
         and isinstance(score, (int, float))
         and not isinstance(score, bool)
         and not measured_values.get("stop_hold_flags")
+        and not language_verification_pending(check_results)
         and not not_verified_checks(check_results)
+    )
+
+
+def language_verification_pending(check_results: list[dict] | None) -> bool:
+    return any(
+        isinstance(result, dict)
+        and isinstance(result.get("measured_values"), dict)
+        and result["measured_values"].get("human_verification_required") is True
+        and result["measured_values"].get("verification_status") != "verified"
+        for result in check_results or []
     )
 
 

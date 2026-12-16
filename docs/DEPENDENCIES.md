@@ -16,6 +16,12 @@ VMAF is invoked through the configured FFmpeg binary and is attempted only when 
 
 This records the FFmpeg/libvmaf-enabled build inspected in the development environment; it does not assert that every deployment binary uses the same build. Verify the configured FFmpeg build and applicable distribution licenses in each deployment. The VMAF comparison does not certify buyer compliance or approve a video.
 
+## Optional local vision model endpoint
+
+The `AI_PROVIDER=local` adapter sends bounded image/text requests to the OpenAI-compatible endpoint configured by `LOCAL_AI_BASE_URL` and `LOCAL_AI_MODEL`. The app does not download, install, or bundle a model, and reports local inference cost as zero. Operators must verify the exact model and endpoint software version, model licence, commercial-use rights, acceptable-use terms, and data handling before use. Qwen-VL and any other model name are configuration examples only; no model licence has been verified or approved by this project.
+
+The adapter uses the existing `httpx` dependency and standard-library frame/data handling; it adds no Python package dependency. Pilot comparison can invoke both Gemini and local inference, so it requires current Gemini prices and may make paid Gemini calls.
+
 ## Local media and OCR dependencies
 
 License and compatibility checks recorded on 2026-12-14, before installation. These components run inference in the local worker; they do not call a paid inference API. First use downloads public model files into the local model cache; keep that cache on private storage and pre-download the files during deployment if workers have no outbound network access.

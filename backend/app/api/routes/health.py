@@ -13,3 +13,8 @@ def health(user: CurrentUserDep) -> dict[str, str]:
         "service": "articog-review-api",
         "processing": "not_configured",
     }
+
+
+@router.get("/health/live", summary="Public liveness probe")
+def health_live() -> dict[str, str]:
+    return {"status": "ok"}

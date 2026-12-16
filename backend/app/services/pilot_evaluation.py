@@ -323,7 +323,7 @@ def evaluate_pilot(
         return _sanitize_output(
             {
                 "mode": "dry-run",
-                "model_id": settings.gemini_model,
+                "model_id": settings.ai_model_label,
                 "runs": runs,
                 "video_count": len(videos),
                 "planned_run_count": runs * len(videos),
@@ -369,7 +369,7 @@ def evaluate_pilot(
                     "video_id": video.manifest.id,
                     "run_number": run_number,
                     "run_status": run_status,
-                    "model_id": result.get("model_id", settings.gemini_model),
+                    "model_id": result.get("model_id", settings.ai_model_label),
                     "prompt_versions": result.get(
                         "prompt_versions",
                         {
@@ -403,7 +403,7 @@ def evaluate_pilot(
                     "video_id": video.manifest.id,
                     "run_number": run_number,
                     "run_status": "failed",
-                    "model_id": settings.gemini_model,
+                    "model_id": settings.ai_model_label,
                     "prompt_versions": {
                         "visual": _VISUAL_PROMPT_VERSION,
                         "full_video": _FULL_VIDEO_PROMPT_VERSION,
@@ -439,7 +439,7 @@ def evaluate_pilot(
     )
     output = {
         "format_version": 1,
-        "model_id": settings.gemini_model,
+        "model_id": settings.ai_model_label,
         "requested_runs_per_video": runs,
         "tolerance_seconds": tolerance_seconds,
         "summary": summary,
@@ -456,6 +456,82 @@ def evaluate_pilot(
         "failed_runs": sum(item["run_status"] == "failed" for item in run_records),
         "files": ["pilot_results.csv", "summary.md", "runs.json"],
     }
+
+
+def compare_pilot_providers(
+    manifest_path: Path,
+    *,
+    runs: int,
+    output_dir: Path,
+    tolerance_seconds: float = 2.0,
+    feedback_path: Path | None = None,
+) -> dict[str, Any]:
+    from app.core.config import get_settings
+
+    comparisons: dict[str, dict[str, Any]] = {}
+    prior_provider = os.environ.get("AI_PROVIDER")
+    try:
+        for provider in ("gemini", "local"):
+            os.environ["AI_PROVIDER"] = provider
+            get_settings.cache_clear()
+            result = evaluate_pilot(
+                manifest_path,
+                runs=runs,
+                output_dir=output_dir / provider,
+                tolerance_seconds=tolerance_seconds,
+                feedback_path=feedback_path,
+            )
+            detail_file = output_dir / provider / "runs.json"
+            summary_document = json.loads(detail_file.read_text(encoding="utf-8"))
+            summary = summary_document["summary"]
+            marks = summary["pass_marks"]
+            latency_cost = summary["cost_latency"]
+            comparisons[provider] = {
+                "model_id": get_settings().ai_model_label,
+                "must_fix_recall": marks["must_fix_recall"]["value"],
+                "false_alarms_per_30_seconds": marks[
+                    "false_alarms_per_30_seconds"
+                ]["value"],
+                "latency_ms_average": latency_cost["latency_ms_average"],
+                "known_cost_usd_total": latency_cost["known_cost_usd_total"],
+                "cost_unknown_runs": latency_cost["cost_unknown_runs"],
+            }
+    finally:
+        if prior_provider is None:
+            os.environ.pop("AI_PROVIDER", None)
+        else:
+            os.environ["AI_PROVIDER"] = prior_provider
+        get_settings.cache_clear()
+
+    table = [
+        "| Provider | Recall | False alarms / 30s | Avg latency (ms) | Known cost (USD) | Unknown-cost runs |",
+        "|---|---:|---:|---:|---:|---:|",
+    ]
+    for provider, values in comparisons.items():
+        table.append(
+            f"| {provider} ({values['model_id']}) | {values['must_fix_recall']} | "
+            f"{values['false_alarms_per_30_seconds']} | {values['latency_ms_average']} | "
+            f"{values['known_cost_usd_total']} | {values['cost_unknown_runs']} |"
+        )
+    report = {
+        "mode": "provider_comparison",
+        "providers": comparisons,
+        "model_calls_made": True,
+    }
+    output_dir.mkdir(parents=True, exist_ok=True)
+    (output_dir / "provider_comparison.json").write_text(
+        json.dumps(report, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    (output_dir / "provider_comparison.md").write_text(
+        "# AI provider comparison\n\n"
+        "The same manifest was evaluated separately with Gemini and the configured local endpoint. "
+        "Incomplete runs do not count as passing metrics.\n\n"
+        + "\n".join(table)
+        + "\n",
+        encoding="utf-8",
+    )
+    return report
 
 
 def _run_video_pipeline(
@@ -560,7 +636,7 @@ def _run_video_pipeline(
 
                 session.refresh(job)
                 return {
-                    "model_id": settings.gemini_model,
+                    "model_id": settings.ai_model_label,
                     "prompt_versions": {
                         "visual": _VISUAL_PROMPT_VERSION,
                         "full_video": _FULL_VIDEO_PROMPT_VERSION,

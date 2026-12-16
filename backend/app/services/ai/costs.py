@@ -271,6 +271,18 @@ def estimate_review_cost(duration_seconds: float, settings: Settings | None = No
     settings = settings or get_settings()
     if not math.isfinite(duration_seconds) or duration_seconds <= 0:
         raise ValueError("Video duration must be a positive finite number.")
+    if getattr(settings, "ai_provider", "gemini") == "local":
+        return ReviewCostEstimate(
+            estimated_cost_micros=0,
+            cost_limit_micros=0,
+            estimated_duration_seconds=(
+                settings.review_estimate_fixed_seconds
+                + math.ceil(
+                    duration_seconds / 60
+                    * settings.review_estimate_seconds_per_video_minute
+                )
+            ),
+        )
     prices = _model_prices(settings)
     frame_count = min(MAX_REVIEW_FRAMES, max(1, math.ceil(duration_seconds / 10)))
     input_tokens = (

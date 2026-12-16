@@ -1,15 +1,25 @@
 import logging
+from copy import deepcopy
 from uuid import UUID
 
 from fastapi import APIRouter, Header, HTTPException, Query, Response, status
 from sqlalchemy import select
 
-from app.api.deps import SessionDep, WorkspaceDep
-from app.db.models import Asset, Project, ReviewJob, Rubric
+from app.api.deps import (
+    CreativeDirectorDep,
+    DeliveryReadDep,
+    FindingResolveDep,
+    ReviewControlDep,
+    ReviewReadDep,
+    ReviewStartDep,
+    SessionDep,
+)
+from app.db.models import Asset, ConsentRecord, Finding, Project, ReviewJob, Rubric
 from app.schemas.reviews import (
     AssetCategory,
     CreativeDirectorAssessmentUpdate,
     JobStatus,
+    LanguageVerificationUpdate,
     ReviewEstimateRead,
     ReviewJobCreate,
     ReviewJobRead,
@@ -37,8 +47,120 @@ router = APIRouter(tags=["review jobs"])
 logger = logging.getLogger("articog.api.jobs")
 
 
+@router.post(
+    "/jobs/{job_id}/language-verification",
+    response_model=ReviewJobRead,
+)
+def verify_transcript_or_ocr(
+    job_id: UUID,
+    payload: LanguageVerificationUpdate,
+    reviewer: FindingResolveDep,
+    session: SessionDep,
+) -> ReviewJob:
+    job = session.scalar(
+        select(ReviewJob).where(
+            ReviewJob.id == str(job_id),
+            ReviewJob.workspace_id == reviewer.workspace_id,
+        )
+    )
+    if job is None:
+        raise HTTPException(status_code=404, detail={"code": "JOB_NOT_FOUND"})
+
+    check_results = deepcopy(job.check_results_json)
+    if payload.check_id is not None:
+        check = next(
+            (
+                item
+                for item in check_results
+                if isinstance(item, dict) and item.get("check_id") == payload.check_id
+            ),
+            None,
+        )
+        if check is None:
+            raise HTTPException(status_code=404, detail={"code": "LANGUAGE_CHECK_NOT_FOUND"})
+        measured_values = check.get("measured_values")
+        if (
+            not isinstance(measured_values, dict)
+            or measured_values.get("human_verification_required") is not True
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "LANGUAGE_VERIFICATION_NOT_REQUIRED"},
+            )
+        item_key = "segments" if payload.check_id == "speech_transcription" else "text_blocks"
+        items = measured_values.get(item_key)
+        if not isinstance(items, list):
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "LANGUAGE_REVIEW_DATA_UNAVAILABLE"},
+            )
+        seen_indices: set[int] = set()
+        for correction in payload.corrections:
+            if correction.index in seen_indices or correction.index >= len(items):
+                raise HTTPException(
+                    status_code=422,
+                    detail={"code": "LANGUAGE_CORRECTION_INDEX_INVALID"},
+                )
+            seen_indices.add(correction.index)
+            item = items[correction.index]
+            if not isinstance(item, dict):
+                raise HTTPException(
+                    status_code=409,
+                    detail={"code": "LANGUAGE_REVIEW_DATA_UNAVAILABLE"},
+                )
+            items[correction.index] = {**item, "text": correction.text}
+        measured_values[item_key] = items
+        measured_values["human_verification_required"] = False
+        measured_values["verification_status"] = "verified"
+        check["measured_values"] = measured_values
+        check["status"] = "complete"
+        check["message"] = (
+            "A reviewer confirmed or corrected the transcript/OCR text."
+        )
+        job.check_results_json = check_results
+
+    if payload.finding_id is not None:
+        finding = session.scalar(
+            select(Finding).where(
+                Finding.id == str(payload.finding_id),
+                Finding.job_id == job.id,
+                Finding.workspace_id == reviewer.workspace_id,
+            )
+        )
+        if finding is None:
+            raise HTTPException(status_code=404, detail={"code": "FINDING_NOT_FOUND"})
+        if not finding.human_verification_required:
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "LANGUAGE_VERIFICATION_NOT_REQUIRED"},
+            )
+        if payload.correction_text is not None:
+            finding.description = payload.correction_text
+        finding.human_verification_required = False
+        finding.verification_status = "verified"
+
+    invalidate_project_approval(session, reviewer.workspace_id, job.project_id)
+    record_audit_event(
+        session,
+        workspace_id=reviewer.workspace_id,
+        actor_user_id=reviewer.user_id,
+        action="language_verification.recorded",
+        entity_type="review_job",
+        entity_id=job.id,
+        details={
+            "check_id": payload.check_id,
+            "finding_id": str(payload.finding_id) if payload.finding_id else None,
+            "correction_count": len(payload.corrections)
+            + int(payload.correction_text is not None),
+        },
+    )
+    session.commit()
+    session.refresh(job)
+    return job
+
+
 @router.get("/delivery-profiles", response_model=list[DeliveryQCProfile])
-def read_delivery_profiles(workspace: WorkspaceDep) -> list[DeliveryQCProfile]:
+def read_delivery_profiles(workspace: DeliveryReadDep) -> list[DeliveryQCProfile]:
     del workspace
     try:
         return list_delivery_profiles()
@@ -55,7 +177,7 @@ def read_delivery_profiles(workspace: WorkspaceDep) -> list[DeliveryQCProfile]:
 
 @router.get("/jobs/estimate", response_model=ReviewEstimateRead)
 def estimate_review_job(
-    workspace: WorkspaceDep,
+    workspace: ReviewStartDep,
     video_type: VideoType = Query(),
     duration_seconds: float = Query(gt=0, le=86_400),
 ) -> ReviewEstimateRead:
@@ -96,11 +218,47 @@ def start_review_job(
     project_id: UUID,
     payload: ReviewJobCreate,
     response: Response,
-    workspace: WorkspaceDep,
+    workspace: ReviewStartDep,
     session: SessionDep,
     idempotency_key: str = Header(alias="Idempotency-Key", min_length=16, max_length=128),
 ) -> ReviewJob:
     project = get_project(session, workspace.workspace_id, project_id)
+    if project.video_type == "feature_film":
+        consent = session.scalar(
+            select(ConsentRecord).where(
+                ConsentRecord.workspace_id == workspace.workspace_id,
+                ConsentRecord.project_id == project.id,
+                ConsentRecord.consent_type == "film_processing_consent",
+                ConsentRecord.granted.is_(True),
+            )
+        )
+        details = consent.details_json if consent is not None else None
+        if (
+            payload.review_mode != "film"
+            or not isinstance(details, dict)
+            or not all(
+                isinstance(details.get(key), str) and details[key].strip()
+                for key in ("footage_destination", "retention_period", "written_consent")
+            )
+            or not isinstance(details.get("authorized_viewers"), list)
+            or not details["authorized_viewers"]
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "FILM_CONSENT_REQUIRED",
+                    "message": (
+                        "Film review requires producer-recorded written consent for footage "
+                        "destination, retention period, and authorized viewers."
+                    ),
+                },
+            )
+    elif payload.review_mode == "film":
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "FILM_REVIEW_REQUIRES_FEATURE_FILM_PROJECT"},
+        )
+
     delivery_profile: DeliveryQCProfile | None = None
     if payload.review_mode == "delivery_qc":
         if payload.delivery_profile_id is None:
@@ -162,7 +320,11 @@ def start_review_job(
         return existing
 
     try:
-        rubric_version = get_rubric_profile(project.video_type).version
+        rubric_version = (
+            1
+            if payload.review_mode == "film"
+            else get_rubric_profile(project.video_type).version
+        )
     except RubricConfigurationError as error:
         logger.exception("Could not load active rubric for project %s.", project.id)
         raise HTTPException(
@@ -194,7 +356,7 @@ def start_review_job(
     if not isinstance(duration_seconds, (int, float)) or isinstance(duration_seconds, bool):
         raise HTTPException(status_code=409, detail={"code": "VIDEO_METADATA_UNAVAILABLE"})
     pricing_not_configured = False
-    if payload.review_mode == "delivery_qc":
+    if payload.review_mode in {"delivery_qc", "film"}:
         estimate = None
     else:
         try:
@@ -228,48 +390,49 @@ def start_review_job(
         if not reference_master.validated:
             raise HTTPException(status_code=409, detail={"code": "REFERENCE_MASTER_NOT_VALIDATED"})
 
-    previous_rubric = session.scalar(
-        select(Rubric)
-        .where(
-            Rubric.workspace_id == workspace.workspace_id,
-            Rubric.video_type == project.video_type,
+    if payload.review_mode != "film":
+        previous_rubric = session.scalar(
+            select(Rubric)
+            .where(
+                Rubric.workspace_id == workspace.workspace_id,
+                Rubric.video_type == project.video_type,
+            )
+            .order_by(Rubric.version.desc())
+            .limit(1)
         )
-        .order_by(Rubric.version.desc())
-        .limit(1)
-    )
-    current_rubric = session.scalar(
-        select(Rubric).where(
-            Rubric.workspace_id == workspace.workspace_id,
-            Rubric.video_type == project.video_type,
-            Rubric.version == rubric_version,
-        )
-    )
-    if current_rubric is None:
-        session.add(
-            Rubric(
-                workspace_id=workspace.workspace_id,
-                video_type=project.video_type,
-                version=rubric_version,
-                criteria_json=[
-                    criterion.model_dump(mode="json")
-                    for criterion in get_rubric_profile(project.video_type).criteria
-                ],
+        current_rubric = session.scalar(
+            select(Rubric).where(
+                Rubric.workspace_id == workspace.workspace_id,
+                Rubric.video_type == project.video_type,
+                Rubric.version == rubric_version,
             )
         )
-    if previous_rubric is not None and previous_rubric.version != rubric_version:
-        record_audit_event(
-            session,
-            workspace_id=workspace.workspace_id,
-            actor_user_id=workspace.user_id,
-            action="rubric.changed",
-            entity_type="rubric",
-            entity_id=f"{project.video_type}:v{rubric_version}",
-            details={
-                "video_type": project.video_type,
-                "previous_version": previous_rubric.version,
-                "version": rubric_version,
-            },
-        )
+        if current_rubric is None:
+            session.add(
+                Rubric(
+                    workspace_id=workspace.workspace_id,
+                    video_type=project.video_type,
+                    version=rubric_version,
+                    criteria_json=[
+                        criterion.model_dump(mode="json")
+                        for criterion in get_rubric_profile(project.video_type).criteria
+                    ],
+                )
+            )
+        if previous_rubric is not None and previous_rubric.version != rubric_version:
+            record_audit_event(
+                session,
+                workspace_id=workspace.workspace_id,
+                actor_user_id=workspace.user_id,
+                action="rubric.changed",
+                entity_type="rubric",
+                entity_id=f"{project.video_type}:v{rubric_version}",
+                details={
+                    "video_type": project.video_type,
+                    "previous_version": previous_rubric.version,
+                    "version": rubric_version,
+                },
+            )
 
     job = ReviewJob(
         workspace_id=workspace.workspace_id,
@@ -342,7 +505,7 @@ def start_review_job(
 
 
 @router.get("/jobs/{job_id}", response_model=ReviewJobRead)
-def get_review_job(job_id: UUID, workspace: WorkspaceDep, session: SessionDep) -> ReviewJob:
+def get_review_job(job_id: UUID, workspace: ReviewReadDep, session: SessionDep) -> ReviewJob:
     job = session.scalar(
         select(ReviewJob).where(
             ReviewJob.id == str(job_id),
@@ -358,7 +521,7 @@ def get_review_job(job_id: UUID, workspace: WorkspaceDep, session: SessionDep) -
 def update_creative_effectiveness(
     job_id: UUID,
     payload: CreativeDirectorAssessmentUpdate,
-    workspace: WorkspaceDep,
+    workspace: CreativeDirectorDep,
     session: SessionDep,
 ) -> ReviewJob:
     job = session.scalar(
@@ -417,7 +580,7 @@ def update_creative_effectiveness(
 
 
 @router.post("/jobs/{job_id}/cancel", response_model=ReviewJobRead)
-def cancel_review_job(job_id: UUID, workspace: WorkspaceDep, session: SessionDep) -> ReviewJob:
+def cancel_review_job(job_id: UUID, workspace: ReviewControlDep, session: SessionDep) -> ReviewJob:
     job = session.scalar(
         select(ReviewJob).where(
             ReviewJob.id == str(job_id),
@@ -441,7 +604,7 @@ def cancel_review_job(job_id: UUID, workspace: WorkspaceDep, session: SessionDep
 
 
 @router.post("/jobs/{job_id}/retry", response_model=ReviewJobRead, status_code=202)
-def retry_review_job(job_id: UUID, workspace: WorkspaceDep, session: SessionDep) -> ReviewJob:
+def retry_review_job(job_id: UUID, workspace: ReviewControlDep, session: SessionDep) -> ReviewJob:
     job = session.scalar(
         select(ReviewJob).where(
             ReviewJob.id == str(job_id),

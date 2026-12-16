@@ -26,6 +26,7 @@ import RubricEditor from "./components/RubricEditor";
 import FindingThumbnail from "./components/FindingThumbnail";
 import {
   getCurrentUser,
+  getUserRoleLabel,
   getFindings,
   getProject,
   getProjectVersionHistory,
@@ -385,7 +386,7 @@ function ProjectList({
             <span className="small muted">People involved</span>
             <strong>
               {currentUser
-                ? `${currentUser.display_name} · ${currentUser.role}`
+                ? `${currentUser.display_name} · ${getUserRoleLabel(currentUser.role)}`
                 : "Workspace account unavailable"}
             </strong>
           </div>
@@ -738,9 +739,15 @@ export default function Home() {
     creativeMeasuredValues.stop_hold_flags.length > 0;
   const detailNotVerifiedChecks = (detailJob?.check_results_json ?? [])
     .filter((check) =>
-      check.check_id.startsWith("visual_") &&
-      typeof check.measured_values.verification_status === "string" &&
-      check.measured_values.verification_status === "not_verified",
+      (
+        check.check_id.startsWith("visual_") &&
+        typeof check.measured_values.verification_status === "string" &&
+        check.measured_values.verification_status === "not_verified"
+      ) ||
+      (
+        ["speech_transcription", "on_screen_text"].includes(check.check_id) &&
+        check.measured_values.human_verification_required === true
+      ),
     )
     .map((check) => check.check_id);
   const detailMustFixCount = detailFindings.filter(
@@ -988,7 +995,7 @@ export default function Home() {
               {name}
             </button>
           ))}
-          {!demoMode && ["admin", "reviewer"].includes(currentUser?.role ?? "") && (
+          {!demoMode && ["admin", "creative_director"].includes(currentUser?.role ?? "") && (
             <button
               type="button"
               className={`nav-item ${page === "Rubrics" ? "active" : ""}`}
@@ -1043,18 +1050,24 @@ export default function Home() {
             <summary
               aria-label={
                 currentUser
-                  ? `Account menu for ${currentUser.display_name}, ${currentUser.role}`
+                  ? `Account menu for ${currentUser.display_name}, ${getUserRoleLabel(currentUser.role)}`
                   : "Account menu"
               }
             >
               <span className="user-menu-name">{currentUser?.display_name ?? "Account"}</span>
               <span className="small muted user-menu-role">
-                {currentUser?.role ?? (accountError ? "Unavailable" : "Loading")}
+                {currentUser
+                  ? getUserRoleLabel(currentUser.role)
+                  : accountError
+                    ? "Unavailable"
+                    : "Loading"}
               </span>
             </summary>
             <div className="user-menu-panel">
               <strong>{currentUser?.display_name ?? "Account"}</strong>
-              <span className="small muted">{currentUser?.role ?? "Account details unavailable"}</span>
+              <span className="small muted">
+                {currentUser ? getUserRoleLabel(currentUser.role) : "Account details unavailable"}
+              </span>
               <button type="button" className="btn ghost" onClick={() => void signOut()}>
                 Sign out
               </button>
@@ -1342,7 +1355,7 @@ export default function Home() {
                         <span className="small muted">People involved</span>
                         <strong>
                           {currentUser
-                            ? `${currentUser.display_name} · ${currentUser.role}`
+                            ? `${currentUser.display_name} · ${getUserRoleLabel(currentUser.role)}`
                             : "Workspace account unavailable"}
                         </strong>
                         <p>

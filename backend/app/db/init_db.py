@@ -9,8 +9,10 @@ from app.db.migrate_cost_audit import migrate_cost_and_evidence_fields
 from app.db.migrate_outcome_records import migrate_outcome_records
 from app.db.migrate_ai_response_cache import migrate_ai_response_cache
 from app.db.migrate_finding_regeneration import migrate_finding_regeneration
+from app.db.migrate_finding_language import migrate_finding_language
 from app.db.migrate_review_mode import migrate_review_mode
 from app.db.migrate_delivery_qc import migrate_delivery_qc
+from app.db.migrate_user_roles import migrate_user_roles
 from app.db.session import engine
 
 
@@ -26,8 +28,10 @@ def initialize_database() -> None:
         migrate_outcome_records(engine)
         migrate_ai_response_cache(engine)
         migrate_finding_regeneration(engine)
+        migrate_finding_language(engine)
         migrate_review_mode(engine)
         migrate_delivery_qc(engine)
+        migrate_user_roles(engine)
     elif engine.dialect.name == "postgresql":
         from alembic import command
         from alembic.config import Config

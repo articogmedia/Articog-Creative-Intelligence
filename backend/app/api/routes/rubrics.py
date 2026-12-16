@@ -3,7 +3,7 @@ import logging
 from fastapi import APIRouter, HTTPException, status
 from sqlalchemy.exc import SQLAlchemyError
 
-from app.api.deps import ReviewerDep, SessionDep, WorkspaceDep
+from app.api.deps import CreativeDirectorDep, SessionDep, WorkspaceDep
 from app.services.audit import record_audit_event
 from app.services.rubrics import (
     RubricConfigurationError,
@@ -43,7 +43,7 @@ def read_rubrics(workspace: WorkspaceDep) -> list[RubricProfile]:
 def create_rubric_version(
     rubric_id: str,
     rubric: RubricProfile,
-    reviewer: ReviewerDep,
+    reviewer: CreativeDirectorDep,
     session: SessionDep,
 ) -> RubricProfile:
     if rubric_id not in SUPPORTED_RUBRIC_IDS or rubric.rubric_id != rubric_id:

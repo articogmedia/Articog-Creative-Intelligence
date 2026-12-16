@@ -3,7 +3,7 @@ from uuid import UUID
 from fastapi import APIRouter, HTTPException, status
 from sqlalchemy import func, select
 
-from app.api.deps import SessionDep, WorkspaceDep
+from app.api.deps import OutcomeReadDep, OutcomeWriteDep, SessionDep
 from app.db.models import Asset, OutcomeRecord, ReviewJob
 from app.schemas.reviews import (
     AssetCategory,
@@ -49,7 +49,7 @@ def _record_read(record: OutcomeRecord) -> OutcomeRecordRead:
 )
 def list_outcomes(
     project_id: UUID,
-    workspace: WorkspaceDep,
+    workspace: OutcomeReadDep,
     session: SessionDep,
 ) -> list[OutcomeRecordRead]:
     get_project(session, workspace.workspace_id, project_id)
@@ -70,7 +70,7 @@ def list_outcomes(
 )
 def prediction_status(
     project_id: UUID,
-    workspace: WorkspaceDep,
+    workspace: OutcomeReadDep,
     session: SessionDep,
 ) -> OutcomePredictionStatus:
     get_project(session, workspace.workspace_id, project_id)
@@ -93,7 +93,7 @@ def prediction_status(
 def import_outcomes(
     project_id: UUID,
     payload: OutcomeCsvImportRequest,
-    workspace: WorkspaceDep,
+    workspace: OutcomeWriteDep,
     session: SessionDep,
 ) -> OutcomeCsvImportResponse:
     project = get_project(session, workspace.workspace_id, project_id)

@@ -39,6 +39,7 @@ from app.services.delivery_qc import (
     run_delivery_qc,
     run_optional_vmaf_check,
 )
+from app.services.film_review import process_film_story_pass
 from app.services.approvals import invalidate_project_approval
 from app.services.jobs.queue import create_celery_app
 from app.services.media.checks import (
@@ -132,7 +133,10 @@ def process_review_job(job_id: str) -> None:
             job.cost_currency = "USD"
             if job.cost_limit_micros is None:
                 job.cost_limit_micros = int(get_settings().gemini_job_cost_limit_usd * 1_000_000)
-            cost_tracker = ReviewJobCostTracker(session, job, job.cost_limit_micros)
+            tracker_limit = job.cost_limit_micros
+            if getattr(get_settings(), "ai_provider", "gemini") == "local":
+                tracker_limit = max(1, tracker_limit)
+            cost_tracker = ReviewJobCostTracker(session, job, tracker_limit)
             cost_context_token = set_cost_tracker(cost_tracker)
 
             def update_stage(stage: str, progress: int) -> None:
@@ -144,6 +148,18 @@ def process_review_job(job_id: str) -> None:
                 job.stage = stage
                 job.progress = progress
                 session.commit()
+
+            if job.review_mode == "film":
+                update_stage("film_story_pass", 20)
+                session.refresh(job)
+                job.check_results_json = process_film_story_pass(session, job)
+                job.status = JobStatus.INCOMPLETE.value
+                job.stage = "incomplete"
+                job.error_code = "FILM_REVIEW_PASSES_INCOMPLETE"
+                job.cost_micros = 0
+                job.progress = 100
+                session.commit()
+                return
 
             if job.review_mode == "delivery_qc":
                 update_stage("delivery_qc", 20)
@@ -603,6 +619,9 @@ def _save_visual_findings(
                 matching_finding.human_verification_required
                 or draft.human_verification_required
             )
+            matching_finding.speech_language = (
+                draft.speech_language or matching_finding.speech_language
+            )
             if draft.verification_status != "not_required":
                 matching_finding.verification_status = draft.verification_status
             existing_keys.add(dedupe_key)
@@ -621,6 +640,7 @@ def _save_visual_findings(
             suggested_fix=draft.suggested_fix,
             confidence=draft.confidence,
             human_verification_required=draft.human_verification_required,
+            speech_language=draft.speech_language,
             merged_sources=[reviewer] if draft.verification_source == "original" else [],
             verification_status=draft.verification_status,
             verification_source=draft.verification_source,

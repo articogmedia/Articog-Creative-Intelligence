@@ -69,28 +69,6 @@ def require_user(
     )
 
 
-def require_reviewer(
-    user: AuthenticatedUser = Depends(require_user),
-) -> AuthenticatedUser:
-    if user.role not in {"reviewer", "admin"}:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail={"code": "REVIEWER_ROLE_REQUIRED", "message": "A reviewer or admin role is required."},
-        )
-    return user
-
-
-def require_admin(
-    user: AuthenticatedUser = Depends(require_user),
-) -> AuthenticatedUser:
-    if user.role != "admin":
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail={"code": "ADMIN_ROLE_REQUIRED", "message": "An admin role is required."},
-        )
-    return user
-
-
 def _authentication_required() -> HTTPException:
     return HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,

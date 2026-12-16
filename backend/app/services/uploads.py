@@ -17,7 +17,10 @@ from app.services.storage import StorageError, StorageFileTooLarge, get_storage_
 ALLOWED_EXTENSIONS: dict[AssetCategory, set[str]] = {
     AssetCategory.MAIN_VIDEO: {".mp4", ".mov", ".webm", ".m4v"},
     AssetCategory.REFERENCE_MASTER: {".mp4", ".mov", ".webm", ".m4v"},
-    AssetCategory.APPROVED_SCRIPT: {".pdf", ".doc", ".docx", ".txt"},
+    AssetCategory.APPROVED_SCRIPT: {".pdf", ".doc", ".docx", ".txt", ".fdx"},
+    AssetCategory.STORYBOARD_IMAGES: {".jpg", ".jpeg", ".png", ".webp"},
+    AssetCategory.SERIES_BIBLE: {".pdf", ".doc", ".docx", ".txt"},
+    AssetCategory.EDITORIAL_TIMELINE: {".edl", ".otio", ".json"},
     AssetCategory.PRODUCT_REFERENCE_IMAGES: {".jpg", ".jpeg", ".png", ".webp", ".pdf"},
     AssetCategory.CHARACTER_REFERENCE_SHEETS: {".jpg", ".jpeg", ".png", ".webp", ".pdf"},
     AssetCategory.LOCATION_REFERENCE_SHEETS: {".jpg", ".jpeg", ".png", ".webp", ".pdf"},
@@ -35,6 +38,10 @@ CANONICAL_MEDIA_TYPES = {
     ".doc": "application/msword",
     ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     ".txt": "text/plain",
+    ".fdx": "application/xml",
+    ".edl": "text/plain",
+    ".otio": "application/json",
+    ".json": "application/json",
     ".jpg": "image/jpeg",
     ".jpeg": "image/jpeg",
     ".png": "image/png",
@@ -65,6 +72,21 @@ def _validate_signature(extension: str, header: bytes) -> bool:
             return True
         except UnicodeDecodeError:
             return False
+    if extension == ".fdx":
+        try:
+            return header.decode("utf-8").lstrip().startswith("<")
+        except UnicodeDecodeError:
+            return False
+    if extension == ".edl":
+        try:
+            return bool(header.decode("utf-8").strip())
+        except UnicodeDecodeError:
+            return False
+    if extension in {".json", ".otio"}:
+        try:
+            return header.decode("utf-8").lstrip().startswith(("{", "["))
+        except UnicodeDecodeError:
+            return False
     return False
 
 
@@ -85,10 +107,11 @@ async def store_upload(
     settings = get_settings()
     if category in {AssetCategory.MAIN_VIDEO, AssetCategory.REFERENCE_MASTER}:
         max_bytes = settings.max_video_bytes
-    elif category == AssetCategory.APPROVED_SCRIPT:
+    elif category in {AssetCategory.APPROVED_SCRIPT, AssetCategory.SERIES_BIBLE}:
         max_bytes = settings.max_approved_script_bytes
     elif category in {
         AssetCategory.PRODUCT_REFERENCE_IMAGES,
+        AssetCategory.STORYBOARD_IMAGES,
         AssetCategory.CHARACTER_REFERENCE_SHEETS,
         AssetCategory.LOCATION_REFERENCE_SHEETS,
         AssetCategory.BRAND_GUIDELINES,

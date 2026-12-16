@@ -20,12 +20,16 @@ class VideoType(StrEnum):
     DOCUMENTARY_TESTIMONIAL = "documentary_testimonial"
     VERTICAL_EPISODIC_FICTION = "vertical_episodic_fiction"
     RECRUITMENT_REAL_ESTATE = "recruitment_real_estate"
+    FEATURE_FILM = "feature_film"
 
 
 class AssetCategory(StrEnum):
     MAIN_VIDEO = "main_video"
     REFERENCE_MASTER = "reference_master"
     APPROVED_SCRIPT = "approved_script"
+    STORYBOARD_IMAGES = "storyboard_images"
+    SERIES_BIBLE = "series_bible"
+    EDITORIAL_TIMELINE = "editorial_timeline"
     PRODUCT_REFERENCE_IMAGES = "product_reference_images"
     CHARACTER_REFERENCE_SHEETS = "character_reference_sheets"
     LOCATION_REFERENCE_SHEETS = "location_reference_sheets"
@@ -77,8 +81,19 @@ class FindingReviewStatus(StrEnum):
 
 class UserRole(StrEnum):
     ADMIN = "admin"
-    REVIEWER = "reviewer"
+    PRODUCER = "producer"
+    CREATIVE_DIRECTOR = "creative_director"
     EDITOR = "editor"
+    MARKETER = "marketer"
+    QC_LEAD = "qc_lead"
+    LEGAL_REVIEWER = "legal_reviewer"
+    CLIENT = "client"
+
+
+class FilmSceneDecision(StrEnum):
+    KEEP = "keep"
+    DISCUSS = "discuss"
+    FIX = "fix"
 
 
 class RightsCheckStatus(StrEnum):
@@ -104,6 +119,106 @@ class AIGeneratedComponent(StrEnum):
 
 class ApiSchema(BaseModel):
     model_config = ConfigDict(extra="forbid", from_attributes=True)
+
+
+class FilmProcessingConsentRequest(ApiSchema):
+    footage_destination: str = Field(min_length=1, max_length=500)
+    retention_period: str = Field(min_length=1, max_length=240)
+    authorized_viewers: list[str] = Field(min_length=1, max_length=100)
+    written_consent: str = Field(min_length=1, max_length=2000)
+
+
+class FilmEvidenceFrame(ApiSchema):
+    source_time_seconds: float = Field(ge=0)
+    reference: str = Field(min_length=1, max_length=500)
+    note: str | None = Field(default=None, max_length=1000)
+
+
+class FilmSceneUpsert(ApiSchema):
+    story_order: int = Field(ge=0)
+    story_time: str | None = Field(default=None, max_length=120)
+    screen_time_start_seconds: float | None = Field(default=None, ge=0)
+    screen_time_end_seconds: float | None = Field(default=None, ge=0)
+    source_pts_start_seconds: float | None = Field(default=None, ge=0)
+    source_pts_end_seconds: float | None = Field(default=None, ge=0)
+    source_take: str | None = Field(default=None, max_length=160)
+    shot_ids: list[str] = Field(default_factory=list, max_length=500)
+    characters: list[str] = Field(default_factory=list, max_length=100)
+    costume: list[str] = Field(default_factory=list, max_length=100)
+    props: list[str] = Field(default_factory=list, max_length=100)
+    injuries: list[str] = Field(default_factory=list, max_length=100)
+    location: str | None = Field(default=None, max_length=240)
+    time_of_day: str | None = Field(default=None, max_length=120)
+    weather: str | None = Field(default=None, max_length=120)
+    screen_direction: str | None = Field(default=None, max_length=240)
+    action_state: dict[str, str] = Field(default_factory=dict, max_length=100)
+    narrative_knowledge: list[str] = Field(default_factory=list, max_length=100)
+    reference_ids: list[str] = Field(default_factory=list, max_length=100)
+    evidence_frames: list[FilmEvidenceFrame] = Field(default_factory=list, max_length=100)
+    approved_exceptions: list[str] = Field(default_factory=list, max_length=100)
+    continuity_start: dict[str, str] = Field(default_factory=dict, max_length=100)
+    continuity_end: dict[str, str] = Field(default_factory=dict, max_length=100)
+    summary: str = Field(default="", max_length=5000)
+    timecode_mode: Literal["drop_frame", "non_drop_frame"] = "non_drop_frame"
+    decision: FilmSceneDecision = FilmSceneDecision.DISCUSS
+
+    @model_validator(mode="after")
+    def validate_screen_time_range(self) -> "FilmSceneUpsert":
+        if (
+            self.screen_time_start_seconds is not None
+            and self.screen_time_end_seconds is not None
+            and self.screen_time_end_seconds < self.screen_time_start_seconds
+        ):
+            raise ValueError("Screen-time end must not precede screen-time start.")
+        if (
+            self.source_pts_start_seconds is not None
+            and self.source_pts_end_seconds is not None
+            and self.source_pts_end_seconds < self.source_pts_start_seconds
+        ):
+            raise ValueError("Source PTS end must not precede source PTS start.")
+        return self
+
+
+class FilmSceneRead(FilmSceneUpsert):
+    scene_id: str
+    content_hash: str
+    intentional_reason: str | None = None
+    updated_at: datetime
+
+
+class FilmSceneDecisionUpdate(ApiSchema):
+    decision: FilmSceneDecision
+    reason: str | None = Field(default=None, max_length=1000)
+
+    @model_validator(mode="after")
+    def require_reason_for_keep(self) -> "FilmSceneDecisionUpdate":
+        if self.decision == FilmSceneDecision.KEEP and (
+            self.reason is None or not self.reason.strip()
+        ):
+            raise ValueError("A director's reason is required to mark a scene Keep.")
+        if self.reason is not None:
+            self.reason = self.reason.strip()
+        return self
+
+
+class FilmConsentRead(ApiSchema):
+    project_id: UUID
+    footage_destination: str
+    retention_period: str
+    authorized_viewers: list[str]
+    written_consent: str
+    approved_by: str
+    approved_at: datetime
+
+
+class FilmContinuityConflict(ApiSchema):
+    continuity_key: str
+    previous_scene_id: str
+    current_scene_id: str
+    previous_end_state: str
+    current_start_state: str
+    evidence_frames: list[FilmEvidenceFrame]
+    status: Literal["needs_discussion"] = "needs_discussion"
 
 
 class LabelRightsChecklistData(ApiSchema):
@@ -312,7 +427,7 @@ class TechnicalCheckRead(ApiSchema):
 
 class ReviewJobCreate(ApiSchema):
     main_asset_id: UUID
-    review_mode: Literal["standard", "quick_scan", "delivery_qc"] = "standard"
+    review_mode: Literal["standard", "quick_scan", "delivery_qc", "film"] = "standard"
     delivery_profile_id: str | None = Field(default=None, pattern=r"^[a-z0-9][a-z0-9_-]{0,63}$")
     reference_master_asset_id: UUID | None = None
 
@@ -375,7 +490,7 @@ class ReviewJobRead(ApiSchema):
     project_id: UUID
     main_asset_id: UUID
     status: JobStatus
-    review_mode: Literal["standard", "quick_scan", "delivery_qc"] = "standard"
+    review_mode: Literal["standard", "quick_scan", "delivery_qc", "film"] = "standard"
     delivery_profile_id: str | None = None
     delivery_profile_json: dict[str, Any] | None = None
     reference_master_asset_id: UUID | None = None
@@ -431,7 +546,7 @@ class AuthUserRead(ApiSchema):
     email: str
     display_name: str
     workspace_id: str
-    role: UserRole
+    role: str
 
 
 class AuthLoginRead(ApiSchema):
@@ -504,6 +619,7 @@ class FindingRead(ApiSchema):
     confidence: float = Field(ge=0, le=1)
     rubric_version: int = Field(ge=1)
     human_verification_required: bool = False
+    speech_language: Literal["telugu", "hindi", "hinglish", "other", "unknown"] | None = None
     merged_sources: list[str] = Field(default_factory=list)
     verification_status: Literal[
         "not_required",
@@ -513,6 +629,45 @@ class FindingRead(ApiSchema):
     ] = "not_required"
     verification_source: Literal["original", "second_pass"] = "original"
     evidence: list[Evidence]
+
+
+class LanguageTextCorrection(ApiSchema):
+    index: int = Field(ge=0)
+    text: str = Field(min_length=1, max_length=1200)
+
+    @model_validator(mode="after")
+    def normalize_text(self) -> "LanguageTextCorrection":
+        self.text = self.text.strip()
+        if not self.text:
+            raise ValueError("Corrected text cannot be blank.")
+        return self
+
+
+class LanguageVerificationUpdate(ApiSchema):
+    check_id: Literal["speech_transcription", "on_screen_text"] | None = None
+    finding_id: UUID | None = None
+    corrections: list[LanguageTextCorrection] = Field(default_factory=list, max_length=500)
+    correction_text: str | None = Field(default=None, max_length=3000)
+
+    @model_validator(mode="after")
+    def validate_target_and_correction(self) -> "LanguageVerificationUpdate":
+        if self.check_id is None and self.finding_id is None:
+            raise ValueError("A transcript/OCR check or finding must be selected.")
+        if self.correction_text is not None:
+            self.correction_text = self.correction_text.strip()
+            if not self.correction_text:
+                self.correction_text = None
+        if self.finding_id is None and self.correction_text is not None:
+            raise ValueError("correction_text is only valid for a finding.")
+        if self.finding_id is not None and not self.corrections and self.correction_text is not None:
+            return self
+        if self.finding_id is not None and self.corrections:
+            raise ValueError("Check-item corrections cannot be mixed with a finding correction.")
+        if self.check_id is None and self.corrections:
+            raise ValueError("Corrections require a transcript or OCR check.")
+        if self.finding_id is not None and self.correction_text is None:
+            return self
+        return self
 
 
 class FindingRegenerationUpdate(ApiSchema):
@@ -580,6 +735,14 @@ class ClientReportFinding(ApiSchema):
     category: Literal["technical", "visual", "review"]
     severity: FindingSeverity
     confidence: float = Field(ge=0, le=1)
+    human_verification_required: bool = False
+    speech_language: Literal["telugu", "hindi", "hinglish", "other", "unknown"] | None = None
+    verification_status: Literal[
+        "not_required",
+        "verified",
+        "disagreed",
+        "incomplete",
+    ] = "not_required"
     description: str
     suggested_fix: str
     ai_generated_shot: bool = False

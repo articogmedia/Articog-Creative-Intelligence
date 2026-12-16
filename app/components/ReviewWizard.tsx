@@ -73,6 +73,10 @@ const VIDEO_TYPE_COPY: Record<VideoType, {
     description: "Story-led films that build brand meaning, trust and long-term recall.",
     purpose: "Designed to express a brand point of view and create a memorable emotional connection.",
   },
+  "Feature Film": {
+    description: "Scene-indexed story and continuity review for long-form narrative work.",
+    purpose: "No aggregate score; every scene remains Keep, Discuss, or Fix for human adjudication.",
+  },
   "Trailer / Teaser": {
     description: "Do I want to see the film?",
     purpose: "Section 4.7 · Trailer or teaser",
@@ -118,11 +122,15 @@ const OBJECTIVES: Partial<Record<VideoType, string[]>> = {
     "Internal communication",
     "Other",
   ],
+  "Feature Film": ["Feature film"],
 };
 
 const ACCEPTED_TYPES: Record<AssetCategory, string> = {
   "Main video": ".mp4,.mov,.webm,.m4v",
-  "Approved script": ".pdf,.doc,.docx,.txt",
+  "Approved script": ".pdf,.doc,.docx,.txt,.fdx",
+  "Storyboard Images": ".jpg,.jpeg,.png,.webp",
+  "Series Bible": ".pdf,.doc,.docx,.txt",
+  "Editorial Timeline": ".edl,.otio,.json",
   "Product reference images": ".jpg,.jpeg,.png,.webp,.pdf",
   "Character reference sheets": ".jpg,.jpeg,.png,.webp,.pdf",
   "Location reference sheets": ".jpg,.jpeg,.png,.webp,.pdf",
@@ -133,6 +141,8 @@ const ACCEPTED_TYPES: Record<AssetCategory, string> = {
 const VIDEO_EXTENSIONS = [".mp4", ".mov", ".webm", ".m4v"];
 const IMAGE_EXTENSIONS = [".jpg", ".jpeg", ".png", ".webp"];
 const DOCUMENT_EXTENSIONS = [".pdf", ".doc", ".docx", ".txt"];
+const SCREENPLAY_EXTENSIONS = [...DOCUMENT_EXTENSIONS, ".fdx"];
+const TIMELINE_EXTENSIONS = [".edl", ".otio", ".json"];
 const VIDEO_LIMIT_BYTES = 2 * 1024 * 1024 * 1024;
 const VISUAL_REFERENCE_LIMIT_BYTES = 5 * 1024 * 1024;
 const APPROVED_SCRIPT_LIMIT_BYTES = 2 * 1024 * 1024;
@@ -148,7 +158,10 @@ function isAllowedFile(category: AssetCategory, file: File): boolean {
   if (category === "Main video") {
     return VIDEO_EXTENSIONS.includes(extension) && (!file.type || file.type.startsWith("video/"));
   }
-  if (category === "Approved script") return DOCUMENT_EXTENSIONS.includes(extension);
+  if (category === "Approved script") return SCREENPLAY_EXTENSIONS.includes(extension);
+  if (category === "Series Bible") return DOCUMENT_EXTENSIONS.includes(extension);
+  if (category === "Editorial Timeline") return TIMELINE_EXTENSIONS.includes(extension);
+  if (category === "Storyboard Images") return IMAGE_EXTENSIONS.includes(extension);
   if (
     category === "Product reference images" ||
     category === "Character reference sheets" ||
@@ -179,7 +192,10 @@ function getFileError(category: AssetCategory, file: File): string | null {
     category === "Main video"
       ? VIDEO_LIMIT_BYTES
       : category === "Approved script"
+        || category === "Series Bible"
         ? APPROVED_SCRIPT_LIMIT_BYTES
+        : category === "Editorial Timeline"
+          ? SUPPORTING_MATERIAL_LIMIT_BYTES
         : category === "Other supporting materials"
           ? SUPPORTING_MATERIAL_LIMIT_BYTES
           : VISUAL_REFERENCE_LIMIT_BYTES;
@@ -239,8 +255,9 @@ function UploadSection({
     category === "Main video"
       ? "2 GB"
       : category === "Approved script"
+        || category === "Series Bible"
         ? "2 MB"
-        : category === "Other supporting materials"
+        : category === "Other supporting materials" || category === "Editorial Timeline"
           ? "25 MB"
           : "5 MB";
   const helper =
@@ -317,6 +334,14 @@ export default function ReviewWizard({
   const [estimateState, setEstimateState] = useState<"loading" | "ready" | "error">("loading");
   const [estimateError, setEstimateError] = useState("");
   const selectedVideo = data.assets["Main video"][0]?.file ?? null;
+  const visibleAssetCategories = data.videoType === "Feature Film"
+    ? ASSET_CATEGORIES
+    : ASSET_CATEGORIES.filter(
+        (category) =>
+          category !== "Storyboard Images" &&
+          category !== "Series Bible" &&
+          category !== "Editorial Timeline",
+      );
   const idempotencyKeys = useRef({
     project: "",
     job: "",
@@ -357,6 +382,18 @@ export default function ReviewWizard({
     setEstimateError("");
     if (demoMode || !selectedVideo || !selectedVideoType) {
       setEstimateState("loading");
+      return () => {
+        active = false;
+      };
+    }
+    if (selectedVideoType === "Feature Film") {
+      setReviewEstimate({
+        estimated_cost_micros: 0,
+        cost_limit_micros: 0,
+        estimated_duration_seconds: 0,
+        cost_currency: "USD",
+      });
+      setEstimateState("ready");
       return () => {
         active = false;
       };
@@ -499,6 +536,19 @@ export default function ReviewWizard({
   }
 
   async function confirmSetup() {
+    if (data.videoType === "Feature Film" && data.reviewMode !== "film") {
+      setValidationMessage("Film mode is required for a feature-film project.");
+      return;
+    }
+    if (data.reviewMode === "film" && (
+      !data.filmConsent.footageDestination.trim() ||
+      !data.filmConsent.retentionPeriod.trim() ||
+      !data.filmConsent.authorizedViewers.trim() ||
+      !data.filmConsent.writtenConsent.trim()
+    )) {
+      setValidationMessage("Complete the written footage-consent details before starting film mode.");
+      return;
+    }
     if (data.reviewMode === "delivery_qc") {
       if (!data.deliveryProfileId || !deliveryProfiles?.some(
         (profile) => profile.profile_id === data.deliveryProfileId,
@@ -594,7 +644,9 @@ export default function ReviewWizard({
               </p>
             )}
             <div className="grid type-grid wizard-options">
-              {VIDEO_TYPE_OPTIONS.map(({ name, description, purpose }) => (
+              {VIDEO_TYPE_OPTIONS
+                .filter(({ name }) => !demoMode || name !== "Feature Film")
+                .map(({ name, description, purpose }) => (
                 <button
                   type="button"
                   key={name}
@@ -604,6 +656,19 @@ export default function ReviewWizard({
                     onDataChange({
                       ...data,
                       videoType: name,
+                      reviewMode: name === "Feature Film"
+                        ? "film"
+                        : data.reviewMode === "film"
+                          ? "standard"
+                          : data.reviewMode,
+                      assets: name === "Feature Film"
+                        ? data.assets
+                        : {
+                            ...data.assets,
+                            "Storyboard Images": [],
+                            "Series Bible": [],
+                            "Editorial Timeline": [],
+                          },
                       objective: OBJECTIVES[name]?.includes(data.objective) ? data.objective : "",
                     });
                     setValidationMessage("");
@@ -703,7 +768,7 @@ export default function ReviewWizard({
               Add the main video and any approved materials that should guide the review.
             </p>
             <div className="upload-grid wizard-options">
-              {ASSET_CATEGORIES.map((category) => (
+              {visibleAssetCategories.map((category) => (
                 <UploadSection
                   key={category}
                   category={category}
@@ -892,6 +957,8 @@ export default function ReviewWizard({
               <strong>
                 {demoMode
                   ? "Demo placeholder"
+                  : data.reviewMode === "film"
+                    ? "$0 AI cost · no paid calls"
                   : estimateState === "ready" && reviewEstimate
                     ? `${new Intl.NumberFormat(undefined, {
                         style: "currency",
@@ -904,6 +971,8 @@ export default function ReviewWizard({
               <p>
                 {demoMode
                   ? "No processing will run and no cost will be incurred in demo mode."
+                  : data.reviewMode === "film"
+                    ? "The current film story and shot passes are not run automatically; film checks remain incomplete for human review."
                   : estimateState === "ready" && reviewEstimate
                     ? `Estimate based on the selected video and configured model prices. Per-job cap: ${new Intl.NumberFormat(undefined, {
                         style: "currency",
@@ -932,6 +1001,13 @@ export default function ReviewWizard({
             {!demoMode && (
               <fieldset className="field wizard-options">
                 <legend>Review mode</legend>
+                {data.videoType === "Feature Film" ? (
+                  <p className="small muted">
+                    Film mode is required. It does not create an overall score or approve a film;
+                    scene and shot review remains incomplete until human review is performed.
+                  </p>
+                ) : (
+                  <>
                 <label className="confirmation-checkbox">
                   <input
                     type="radio"
@@ -968,6 +1044,8 @@ export default function ReviewWizard({
                     Unknown requirements remain not verified; this is not approval.
                   </span>
                 </label>
+                  </>
+                )}
                 {data.reviewMode === "delivery_qc" && (
                   <div className="field">
                     <label htmlFor="delivery-profile">Buyer delivery profile</label>
@@ -1054,6 +1132,75 @@ export default function ReviewWizard({
                     </p>
                   </div>
                 )}
+                {data.reviewMode === "film" && (
+                  <div className="film-consent-form">
+                    <h3 className="section-title">Footage consent</h3>
+                    <p className="small muted">
+                      A producer must record written consent for where footage goes, how long it
+                      is retained, and who can see it before a film review can start.
+                    </p>
+                    <label className="field" htmlFor="film-footage-destination">
+                      <span>Where footage goes</span>
+                      <input
+                        id="film-footage-destination"
+                        className="input"
+                        value={data.filmConsent.footageDestination}
+                        onChange={(event) => updateField("filmConsent", {
+                          ...data.filmConsent,
+                          footageDestination: event.target.value,
+                        })}
+                      />
+                      {fieldError("filmFootageDestination") && (
+                        <span className="field-error" role="alert">{fieldError("filmFootageDestination")}</span>
+                      )}
+                    </label>
+                    <label className="field" htmlFor="film-retention-period">
+                      <span>Retention period</span>
+                      <input
+                        id="film-retention-period"
+                        className="input"
+                        value={data.filmConsent.retentionPeriod}
+                        onChange={(event) => updateField("filmConsent", {
+                          ...data.filmConsent,
+                          retentionPeriod: event.target.value,
+                        })}
+                      />
+                      {fieldError("filmRetentionPeriod") && (
+                        <span className="field-error" role="alert">{fieldError("filmRetentionPeriod")}</span>
+                      )}
+                    </label>
+                    <label className="field" htmlFor="film-authorized-viewers">
+                      <span>Who can see the footage (comma separated)</span>
+                      <input
+                        id="film-authorized-viewers"
+                        className="input"
+                        value={data.filmConsent.authorizedViewers}
+                        onChange={(event) => updateField("filmConsent", {
+                          ...data.filmConsent,
+                          authorizedViewers: event.target.value,
+                        })}
+                      />
+                      {fieldError("filmAuthorizedViewers") && (
+                        <span className="field-error" role="alert">{fieldError("filmAuthorizedViewers")}</span>
+                      )}
+                    </label>
+                    <label className="field" htmlFor="film-written-consent">
+                      <span>Written consent</span>
+                      <textarea
+                        id="film-written-consent"
+                        className="textarea"
+                        value={data.filmConsent.writtenConsent}
+                        onChange={(event) => updateField("filmConsent", {
+                          ...data.filmConsent,
+                          writtenConsent: event.target.value,
+                        })}
+                      />
+                      {fieldError("filmWrittenConsent") && (
+                        <span className="field-error" role="alert">{fieldError("filmWrittenConsent")}</span>
+                      )}
+                    </label>
+                  </div>
+                )}
                 <p className="small muted">
                   The earlier cost estimate is for a standard review. Quick scan makes only one AI pass.
                 </p>
@@ -1079,7 +1226,7 @@ export default function ReviewWizard({
             </dl>
             <div className="summary-assets">
               <h3>Selected assets</h3>
-              {ASSET_CATEGORIES.map((category) => {
+              {visibleAssetCategories.map((category) => {
                 const assets = data.assets[category];
                 return (
                   <div className="summary-row" key={category}>

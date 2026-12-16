@@ -14,9 +14,89 @@ from app.db.migrate_outcome_records import migrate_outcome_records
 from app.db.migrate_retention import migrate_retention_fields
 from app.db.migrate_review_mode import migrate_review_mode
 from app.db.migrate_technical_checks import migrate_technical_checks
+from app.db.migrate_user_roles import migrate_user_roles
 
 
 class ExistingDatabaseMigrationTests(unittest.TestCase):
+    def test_sqlite_user_role_migration_maps_legacy_reviewer_idempotently(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="articog-user-role-migration-") as directory:
+            engine = create_engine(f"sqlite:///{(Path(directory) / 'legacy.db').as_posix()}")
+            with engine.begin() as connection:
+                connection.execute(
+                    text(
+                        "CREATE TABLE users (id VARCHAR(36) PRIMARY KEY, role VARCHAR(32) NOT NULL)"
+                    )
+                )
+                connection.execute(
+                    text(
+                        "INSERT INTO users (id, role) VALUES "
+                        "('legacy-reviewer', 'reviewer'), "
+                        "('legacy-admin', 'admin'), "
+                        "('legacy-editor', 'editor')"
+                    )
+                )
+
+            migrate_user_roles(engine)
+            migrate_user_roles(engine)
+
+            with engine.connect() as connection:
+                roles = dict(connection.execute(text("SELECT id, role FROM users")).all())
+            self.assertEqual(
+                roles,
+                {
+                    "legacy-reviewer": "creative_director",
+                    "legacy-admin": "admin",
+                    "legacy-editor": "editor",
+                },
+            )
+            engine.dispose()
+
+    def test_sqlite_user_role_migration_rebuilds_legacy_role_constraint(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="articog-user-role-constraint-") as directory:
+            engine = create_engine(f"sqlite:///{(Path(directory) / 'legacy.db').as_posix()}")
+            with engine.connect() as connection:
+                connection.exec_driver_sql("PRAGMA foreign_keys=ON")
+                connection.commit()
+            with engine.begin() as connection:
+                connection.execute(
+                    text(
+                        "CREATE TABLE users (id VARCHAR(36) PRIMARY KEY, role VARCHAR(32) "
+                        "NOT NULL CONSTRAINT ck_users_role "
+                        "CHECK (role IN ('admin', 'reviewer', 'editor')))"
+                    )
+                )
+                connection.execute(
+                    text(
+                        "CREATE TABLE login_sessions (id VARCHAR(36) PRIMARY KEY, "
+                        "user_id VARCHAR(36) NOT NULL REFERENCES users(id))"
+                    )
+                )
+                connection.execute(
+                    text("INSERT INTO users (id, role) VALUES ('legacy-reviewer', 'reviewer')")
+                )
+                connection.execute(
+                    text(
+                        "INSERT INTO login_sessions (id, user_id) "
+                        "VALUES ('session-1', 'legacy-reviewer')"
+                    )
+                )
+
+            migrate_user_roles(engine)
+
+            with engine.begin() as connection:
+                connection.execute(
+                    text("INSERT INTO users (id, role) VALUES ('new-producer', 'producer')")
+                )
+                role = connection.execute(
+                    text("SELECT role FROM users WHERE id = 'legacy-reviewer'")
+                ).scalar_one()
+                session_count = connection.execute(
+                    text("SELECT COUNT(*) FROM login_sessions WHERE user_id = 'legacy-reviewer'")
+                ).scalar_one()
+            self.assertEqual(role, "creative_director")
+            self.assertEqual(session_count, 1)
+            engine.dispose()
+
     def test_sqlite_initializer_keeps_existing_additive_migrations(self) -> None:
         backend_root = Path(__file__).resolve().parents[1]
         with tempfile.TemporaryDirectory(prefix="articog-sqlite-init-tests-") as directory:
@@ -36,6 +116,7 @@ class ExistingDatabaseMigrationTests(unittest.TestCase):
             engine = create_engine(environment["DATABASE_URL"])
             self.assertIn("review_jobs", inspect(engine).get_table_names())
             self.assertIn("client_report_links", inspect(engine).get_table_names())
+            self.assertIn("film_scenes", inspect(engine).get_table_names())
             self.assertIn(
                 "review_mode",
                 {column["name"] for column in inspect(engine).get_columns("review_jobs")},
@@ -62,6 +143,7 @@ class ExistingDatabaseMigrationTests(unittest.TestCase):
             engine = create_engine(environment["DATABASE_URL"])
             self.assertIn("review_jobs", inspect(engine).get_table_names())
             self.assertIn("client_report_links", inspect(engine).get_table_names())
+            self.assertIn("film_scenes", inspect(engine).get_table_names())
             self.assertIn(
                 "review_mode",
                 {column["name"] for column in inspect(engine).get_columns("review_jobs")},

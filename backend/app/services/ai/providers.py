@@ -255,7 +255,9 @@ def get_ai_provider() -> AIProvider:
         from app.services.ai.gemini import GeminiProvider
 
         return GeminiProvider()
-    return LocalAIProviderStub()
+    from app.services.ai.local_provider import LocalAIProvider
+
+    return LocalAIProvider(settings)
 
 
 def ai_provider_unavailable_reason(
@@ -263,11 +265,14 @@ def ai_provider_unavailable_reason(
 ) -> tuple[str, str] | None:
     settings = settings or get_settings()
     if getattr(settings, "ai_provider", "gemini") == "local":
-        return (
-            "LOCAL_AI_PROVIDER_STUB",
-            "AI review was not run because the selected local provider is a documented stub. "
-            "Local media checks still run.",
-        )
+        if not getattr(settings, "local_ai_base_url", "").strip() or not getattr(
+            settings, "local_ai_model", ""
+        ).strip():
+            return (
+                "LOCAL_AI_NOT_CONFIGURED",
+                "AI review was not run because LOCAL_AI_BASE_URL and LOCAL_AI_MODEL are required.",
+            )
+        return None
     if not settings.gemini_api_key:
         return (
             "GEMINI_NOT_CONFIGURED",

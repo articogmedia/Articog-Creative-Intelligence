@@ -17,6 +17,9 @@ x-backend-environment: &backend-environment
   FFPROBE_BIN: ${FFPROBE_BIN:-ffprobe}
   MEDIA_TIMEOUT_SECONDS: ${MEDIA_TIMEOUT_SECONDS:-120}
   AI_PROVIDER: ${AI_PROVIDER:-gemini}
+  LOCAL_AI_BASE_URL: ${LOCAL_AI_BASE_URL:-}
+  LOCAL_AI_MODEL: ${LOCAL_AI_MODEL:-}
+  LOCAL_AI_TIMEOUT_SECONDS: ${LOCAL_AI_TIMEOUT_SECONDS:-90}
   GEMINI_API_KEY: ${GEMINI_API_KEY:-}
   GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.8-flash}
   GEMINI_MODEL_PRICES_JSON: '${GEMINI_MODEL_PRICES_JSON:-}'
@@ -61,7 +64,7 @@ services:
         - CMD
         - python
         - -c
-        - "import socket; s=socket.create_connection(('127.0.0.1', 8000), timeout=3); s.close()"
+        - "import json, urllib.request; r=urllib.request.urlopen('http://127.0.0.1:8000/health/live', timeout=3); assert json.load(r) == {'status': 'ok'}"
       interval: 30s
       timeout: 5s
       retries: 3

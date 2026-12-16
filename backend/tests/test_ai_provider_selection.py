@@ -4,7 +4,6 @@ from unittest.mock import patch
 
 from app.services.ai.providers import (
     AIProviderUnavailable,
-    LocalAIProviderStub,
     ai_provider_unavailable_reason,
     get_ai_provider,
 )
@@ -22,22 +21,24 @@ class AIProviderSelectionTests(unittest.IsolatedAsyncioTestCase):
         ):
             self.assertIs(get_ai_provider(), sentinel)
 
-    async def test_local_stub_makes_no_provider_call_and_marks_ai_unavailable(self) -> None:
-        settings = SimpleNamespace(ai_provider="local", gemini_api_key="configured")
+    async def test_local_provider_is_available_when_endpoint_and_model_are_configured(self) -> None:
+        settings = SimpleNamespace(
+            ai_provider="local",
+            local_ai_base_url="http://127.0.0.1:8000/v1",
+            local_ai_model="qwen-vl",
+        )
         with patch("app.services.ai.providers.get_settings", return_value=settings):
             provider = get_ai_provider()
 
-        self.assertIsInstance(provider, LocalAIProviderStub)
-        with self.assertRaisesRegex(AIProviderUnavailable, "documented stub"):
-            await provider.generate_findings("prompt")
-        self.assertEqual(
-            ai_provider_unavailable_reason(settings),
-            (
-                "LOCAL_AI_PROVIDER_STUB",
-                "AI review was not run because the selected local provider is a documented stub. "
-                "Local media checks still run.",
-            ),
+        self.assertEqual(type(provider).__name__, "LocalAIProvider")
+        self.assertIsNone(ai_provider_unavailable_reason(settings))
+
+    async def test_local_provider_requires_explicit_endpoint_and_model(self) -> None:
+        reason = ai_provider_unavailable_reason(
+            SimpleNamespace(ai_provider="local", gemini_api_key="configured")
         )
+        self.assertEqual(reason[0], "LOCAL_AI_NOT_CONFIGURED")
+        self.assertIn("LOCAL_AI_BASE_URL", reason[1])
 
     async def test_gemini_without_a_key_is_not_available(self) -> None:
         self.assertEqual(

@@ -8,7 +8,13 @@ from fastapi import APIRouter, File, Form, Header, HTTPException, Query, UploadF
 from fastapi.responses import FileResponse
 from sqlalchemy import func, select
 
-from app.api.deps import AdminDep, CurrentUserDep, SessionDep, WorkspaceDep
+from app.api.deps import (
+    AssetDeleteDep,
+    AssetReadDep,
+    AssetUploadDep,
+    AssetValidateDep,
+    SessionDep,
+)
 from app.core.config import get_settings
 from app.db.models import Asset, ProjectReference
 from app.schemas.reviews import AssetCategory, AssetRead, SignedAssetUrl, VideoValidationRead
@@ -43,7 +49,7 @@ def _read_asset(asset_id: UUID, workspace_id: str, session: SessionDep) -> Asset
 )
 async def upload_asset(
     project_id: UUID,
-    workspace: WorkspaceDep,
+    workspace: AssetUploadDep,
     session: SessionDep,
     category: AssetCategory = Form(...),
     upload: UploadFile = File(...),
@@ -115,7 +121,7 @@ async def upload_asset(
 
 
 @router.post("/assets/{asset_id}/validate-video", response_model=VideoValidationRead)
-def validate_video(asset_id: UUID, workspace: WorkspaceDep, session: SessionDep) -> dict:
+def validate_video(asset_id: UUID, workspace: AssetValidateDep, session: SessionDep) -> dict:
     asset = _read_asset(asset_id, workspace.workspace_id, session)
     if asset.category not in {
         AssetCategory.MAIN_VIDEO.value,
@@ -130,7 +136,7 @@ def validate_video(asset_id: UUID, workspace: WorkspaceDep, session: SessionDep)
 
 
 @router.get("/assets/{asset_id}/signed-url", response_model=SignedAssetUrl)
-def create_signed_asset_url(asset_id: UUID, workspace: WorkspaceDep, session: SessionDep) -> SignedAssetUrl:
+def create_signed_asset_url(asset_id: UUID, workspace: AssetReadDep, session: SessionDep) -> SignedAssetUrl:
     settings = get_settings()
     if len(settings.asset_signing_secret) < 32:
         raise HTTPException(
@@ -150,7 +156,7 @@ def create_signed_asset_url(asset_id: UUID, workspace: WorkspaceDep, session: Se
 @router.get("/assets/{asset_id}/download")
 def download_asset(
     asset_id: UUID,
-    user: CurrentUserDep,
+    user: AssetReadDep,
     session: SessionDep,
     workspace_id: str | None = Query(default=None, alias="workspace"),
     expires: int | None = None,
@@ -189,12 +195,11 @@ def download_asset(
 @router.delete("/assets/{asset_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_asset(
     asset_id: UUID,
-    admin: AdminDep,
-    workspace: WorkspaceDep,
+    admin: AssetDeleteDep,
     session: SessionDep,
     confirmation: str | None = Header(default=None, alias="X-Confirm-Delete"),
 ) -> None:
-    asset = _read_asset(asset_id, workspace.workspace_id, session)
+    asset = _read_asset(asset_id, admin.workspace_id, session)
     if asset.category == AssetCategory.MAIN_VIDEO.value and asset.version > 1:
         raise HTTPException(status_code=409, detail={"code": "VERSION_IN_USE"})
     if asset.category == AssetCategory.MAIN_VIDEO.value and asset.validated:
@@ -202,7 +207,7 @@ def delete_asset(
 
         used_by_job = session.scalar(
             select(ReviewJob.id).where(
-                ReviewJob.workspace_id == workspace.workspace_id,
+                ReviewJob.workspace_id == admin.workspace_id,
                 ReviewJob.main_asset_id == asset.id,
             )
         )
@@ -231,7 +236,7 @@ def delete_asset(
 )
 async def upload_revised_version(
     project_id: UUID,
-    workspace: WorkspaceDep,
+    workspace: AssetUploadDep,
     session: SessionDep,
     upload: UploadFile = File(...),
     idempotency_key: str = Header(alias="Idempotency-Key", min_length=16, max_length=128),

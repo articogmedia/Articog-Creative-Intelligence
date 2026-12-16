@@ -6,13 +6,14 @@ Articog is a video-review workspace for creative review and buyer-specific Deliv
 
 - Uploaded videos are validated with ffprobe. Background review jobs run deterministic technical checks for metadata, black/frozen frames, silence, and loudness.
 - PySceneDetect chooses representative scene frames; local PaddleOCR reads on-screen text and coordinates, with selected Reels, Stories or Feed placement margins checked against OCR positions. Faster Whisper locally transcribes extracted audio with timestamps and compares it with the approved script. Local model steps that fail are marked incomplete, never passed; Telugu, Hindi, and Hinglish speech findings require human verification. Model versions, licenses, and setup notes are in [docs/DEPENDENCIES.md](./docs/DEPENDENCIES.md).
-- When `AI_PROVIDER=gemini` and `GEMINI_API_KEY` are configured, the worker runs separate checks for characters, product/brand, objects, hands/contact, place/light, visible text, country details, full-video order-of-events, speech/lip-sync, creative effectiveness, and attention risk. It uses relevant uploaded references, shares one temporary full-video upload for full-video reviewers, then deletes that upload. It extracts approved-script text from TXT, DOCX, and PDF files. Missing references are reported as not verified; files are treated as data, and size-limited. `AI_PROVIDER=local` makes no AI requests; deterministic local media checks continue and AI checks remain incomplete.
+- When `AI_PROVIDER=gemini` and `GEMINI_API_KEY` are configured, the worker runs separate checks for characters, product/brand, objects, hands/contact, place/light, visible text, country details, full-video order-of-events, speech/lip-sync, creative effectiveness, and attention risk. It uses relevant uploaded references, shares one temporary full-video upload for full-video reviewers, then deletes that upload. It extracts approved-script text from TXT, DOCX, and PDF files. Missing references are reported as not verified; files are treated as data, and size-limited. Optional `AI_PROVIDER=local` sends selected image frames and references to a configured OpenAI-compatible local endpoint; the app does not fetch models, and an unavailable or invalid response remains incomplete.
 - Creative Effectiveness sends the complete video, including audio, to Gemini via the Files API. Meta Ads and Brand Films are assessed against the weighted criteria in sections 4.1 and 4.6, with 0-4 ratings, timestamp evidence, suggested fixes, score, and coverage. Brand Film emotion and craft receive AI questions and timestamped moments for creative-director marks. Missing criteria stay out of the score and lower coverage; a missing required check blocks ready status. Meta Ad stop/hold flags and must-fix findings take precedence over a score. A score is never approval.
-- Rubric criteria and weights are editable in the admin/reviewer Rubric editor and stored as validated, versioned JSON profiles in `backend/app/rubrics/`. New jobs pin the active rubric version, and reports use the saved assessment weights so later rubric edits do not rewrite old results. See [backend/README.md](./backend/README.md#editing-review-rubrics) for versioning and editing instructions.
+- Rubric criteria and weights are editable by admins and creative directors in the Rubric editor and stored as validated, versioned JSON profiles in `backend/app/rubrics/`. New jobs pin the active rubric version, and reports use the saved assessment weights so later rubric edits do not rewrite old results. See [backend/README.md](./backend/README.md#editing-review-rubrics) for versioning and editing instructions.
 - AI-label guidance uses the project's territory, selected AI-generated components, and label/rights checklist to show "likely needed," "check needed," or "not indicated" with a reason for India ASCI, India IT Rules, New York, California, and US FTC considerations. California's reported 1 Jan 2027 item is explicitly unconfirmed. This is not legal advice; counsel must confirm applicability.
 - Attention risk is presented as qualitative, time-coded notes on hook timing, information density, repetitive beats, payoff, and share/rewatch chances. It does not produce a virality score, probability, or view prediction.
 - Standard review is the default. Quick scan is optional fast triage: it runs technical checks and one attention-risk pass only; all omitted checks remain incomplete. Its report is not a release certificate, cannot reach ready-for-human-approval status, and a person makes the final decision.
 - Delivery QC compares measurable FFmpeg/ffprobe results from the actual master with an editable, pinned buyer profile. Unknown values stay not verified. Optional VMAF runs locally only when a reference master is supplied; its score is informational, not a buyer pass or approval. An example-only profile is included and must be replaced with the buyer's current sheet.
+- Feature-film projects use film mode, require producer-recorded written consent for footage destination, retention, and authorized viewers, and do not produce an aggregate score. Scene summaries, source presentation timestamps, drop-frame mode, continuity states, evidence references, and Keep/Discuss/Fix decisions are scene-indexed; the story and original-frame passes stay incomplete until actually reviewed. Editable genre guidance and rough-cut decision ownership live in `backend/app/config/film_review_guidance.json`.
 - Findings include evidence and suggested fixes. Reviewers can accept, reject, or mark findings intentional; rejected and intentional findings require a reason and are excluded from must-fix totals.
 - Findings on AI-generated shots may include an optional regeneration prompt with known model, reference assets, and constraints; the report does not assume the editor must regenerate.
 - Uploading a revised video keeps it in the same project, creates a new version, and can start a new review job. Version history and comparisons are available in Review Details.
@@ -22,6 +23,10 @@ The app does not provide legal advice or approve videos. A completed review is n
 ## Secrets
 
 Copy `.env.example` to `.env.local` for local development, and generate required secrets locally (for example, `python -c "import secrets; print(secrets.token_urlsafe(48))"`). Never commit real secret values. If a secret was ever committed, rotate it immediately; deleting it from the current file does not remove it from Git history. For Vercel, set `DEMO_MODE` and `DEMO_SESSION_SECRET` in the project settings, not in files.
+
+## Language verification and offline learning
+
+Transcript and OCR-derived findings for Telugu, Hindi, Hinglish and project-declared accents remain blocked until a reviewer confirms or corrects the text. Confirmation and correction are audited and invalidate approval. The offline `python -m app.cli learning --minimum 100 --out learning_report.md` command reports consented independent outcomes and refuses to produce a forecast below the configured minimum. It prints "prediction unavailable" when insufficient data exists and never applies learned rubric weights automatically.
 
 ## Run locally
 
@@ -65,16 +70,24 @@ celery -A app.services.jobs.tasks.celery_app beat --loglevel=INFO
 
 The first local OCR/transcription run downloads the selected models into package-managed caches. Pre-warm models before running workers without outbound network access. Set `GEMINI_API_KEY` in `backend/.env` to enable the separate Gemini-based review checks; local scene detection, OCR, and transcription do not require paid inference APIs. The key stays in the backend process. Configure `GEMINI_MODEL`, request timeouts, and Files API upload/processing timeouts as needed.
 
+An optional local vision provider can be selected with `AI_PROVIDER=local`, `LOCAL_AI_BASE_URL`, and `LOCAL_AI_MODEL` in `backend/.env`. This endpoint must already be running; the app samples video frames and sends them to the configured endpoint without downloading a model. Local usage is labelled at zero cost. Check the configured model's licence and commercial-use terms before use; see [docs/DEPENDENCIES.md](./docs/DEPENDENCIES.md#optional-local-vision-model-endpoint).
+
 The review setup estimates cost and processing time from the selected video's duration and configured model prices before submission. Set `GEMINI_MODEL_PRICES_JSON` to current input/output USD prices for `GEMINI_MODEL`, and choose `GEMINI_JOB_COST_LIMIT_USD`; the sample prices in environment examples are illustrative, not provider quotes. Each paid response is metered from returned token usage. A reached cap stops subsequent paid calls and marks the review incomplete.
 
 3. In a second terminal at the project root:
 
 ```powershell
+
+Compare Gemini and the configured local endpoint against the same pilot clips (this makes real calls and may incur paid Gemini usage):
+
+```powershell
+python -m app.cli evaluate --manifest pilot.json --runs 3 --out ./pilot_results --compare-providers
+```powershell
 npm install
 npm run dev
 ```
 
-Open http://localhost:3000 and sign in with the account created above. API routes, health, media downloads, and application pages require a session; interactive API documentation is disabled.
+Open http://localhost:3000 and sign in with the account created above. API routes, detailed health, media downloads, and application pages require a session; `/health/live` is a public probe that returns only `{"status":"ok"}`. Interactive API documentation is disabled.
 
 ## Run with Docker Compose
 
@@ -95,7 +108,7 @@ docker compose ps
 docker compose exec api python -m app.cli create-user --workspace-id local-workspace --email admin@example.com --name "Workspace Admin" --role admin
 ```
 
-The create-user command prompts for a password. Sign in at http://localhost:3000, then check http://localhost:8000/health; this endpoint requires an authenticated session and returns `{"status":"ok",...}`. Compose health checks cover Redis, the API listener, the worker and Beat broker/worker connectivity, and the website; dependent services wait for healthy prerequisites. The API initializes the configured database before accepting requests. Existing `DATABASE_URL` support is retained: by default, API, worker, and Beat share the persistent `sqlite-data` volume at `/data/articog.db`; for PostgreSQL, set `DATABASE_URL` in `.env` to the same `postgresql+psycopg://...` connection string for every service. The included Redis container is internal to the Compose network; `REDIS_URL` can be overridden for an external broker.
+The create-user command prompts for a password. Sign in at http://localhost:3000, then check http://localhost:8000/health/live; this public endpoint returns exactly `{"status":"ok"}`. Detailed `/health` remains authenticated. Compose health checks cover Redis, the `/health/live` API probe, worker and Beat broker/worker connectivity, and the website; dependent services wait for healthy prerequisites. The API initializes the configured database before accepting requests. Existing `DATABASE_URL` support is retained: by default, API, worker, and Beat share the persistent `sqlite-data` volume at `/data/articog.db`; for PostgreSQL, set `DATABASE_URL` in `.env` to the same `postgresql+psycopg://...` connection string for every service. The included Redis container is internal to the Compose network; `REDIS_URL` can be overridden for an external broker.
 
 Uploaded files persist in the shared `private-assets` volume. The worker's OCR/transcription model downloads persist in `model-cache`. Back up the SQLite and private-assets volumes together when using the default database. `API_PORT` and `WEB_PORT` can change the published host ports; worker logging can be set with `CELERY_LOG_LEVEL`. This Compose setup does not add a PostgreSQL service, object storage, TLS termination, or production database migration management; configure those separately before production use.
 

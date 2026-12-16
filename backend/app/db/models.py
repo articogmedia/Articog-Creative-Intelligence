@@ -220,6 +220,7 @@ class Finding(Base):
     confidence: Mapped[float] = mapped_column(nullable=False)
     rubric_version: Mapped[int] = mapped_column(Integer, default=1, server_default="1", nullable=False)
     human_verification_required: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    speech_language: Mapped[str | None] = mapped_column(String(24), nullable=True)
     merged_sources: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
     verification_status: Mapped[str] = mapped_column(String(24), default="not_required", nullable=False)
     verification_source: Mapped[str] = mapped_column(String(24), default="original", nullable=False)
@@ -328,6 +329,31 @@ class ConsentRecord(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
 
+class FilmScene(Base):
+    __tablename__ = "film_scenes"
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "project_id", "scene_id", name="uq_film_scene"),
+        Index("ix_film_scenes_story_order", "workspace_id", "project_id", "story_order"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    workspace_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), nullable=False)
+    scene_id: Mapped[str] = mapped_column(String(120), nullable=False)
+    story_order: Mapped[int] = mapped_column(Integer, nullable=False)
+    content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    story_pass_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    shot_pass_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    data_json: Mapped[dict] = mapped_column(JSON, nullable=False)
+    intentional_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utc_now,
+        onupdate=utc_now,
+        nullable=False,
+    )
+
+
 class OutcomeRecord(Base):
     __tablename__ = "outcome_records"
 
@@ -357,7 +383,11 @@ class User(Base):
     __tablename__ = "users"
     __table_args__ = (
         UniqueConstraint("workspace_id", "email", name="uq_users_workspace_email"),
-        CheckConstraint("role IN ('admin', 'reviewer', 'editor')", name="ck_users_role"),
+        CheckConstraint(
+            "role IN ('admin', 'producer', 'creative_director', 'editor', 'marketer', "
+            "'qc_lead', 'legal_reviewer', 'client', 'reviewer')",
+            name="ck_users_role",
+        ),
         Index("ix_users_workspace", "workspace_id"),
     )
 

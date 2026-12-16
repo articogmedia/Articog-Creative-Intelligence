@@ -687,8 +687,8 @@ class FullVideoReviewTests(unittest.IsolatedAsyncioTestCase):
                 "The approved English dialogue",
             )
 
-        self.assertEqual(result.status, TechnicalCheckStatus.COMPLETE)
-        self.assertEqual(result.verification_status, "human_review_required")
+        self.assertEqual(result.status, TechnicalCheckStatus.INCOMPLETE)
+        self.assertEqual(result.verification_status, "pending")
         self.assertEqual(len(result.findings), 1)
         self.assertTrue(result.findings[0].human_verification_required)
         self.assertEqual(result.findings[0].speech_language, "hindi")

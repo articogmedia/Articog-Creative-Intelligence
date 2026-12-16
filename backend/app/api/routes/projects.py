@@ -4,7 +4,13 @@ from fastapi import APIRouter, Header, HTTPException, Query, Response, status
 from sqlalchemy import and_, case, func, select
 from sqlalchemy.exc import IntegrityError
 
-from app.api.deps import SessionDep, WorkspaceDep
+from app.api.deps import (
+    ProjectContextDep,
+    ProjectCreateDep,
+    SessionDep,
+    WorkspaceDep,
+)
+from app.core.permissions import Permission, has_permission
 from app.db.models import Asset, ConsentRecord, Finding, Project, ReviewerDecision, ReviewJob
 from app.schemas.reviews import (
     ProjectContextUpdate,
@@ -124,6 +130,16 @@ def list_projects(
                     ~finding_has_excluded_decision,
                 )
             ) or 0
+            pending_language_verification = session.scalar(
+                select(func.count(Finding.id)).where(
+                    Finding.workspace_id == workspace.workspace_id,
+                    Finding.job_id == latest_job.id,
+                    Finding.human_verification_required.is_(True),
+                    Finding.verification_status != "verified",
+                )
+            ) or 0
+        else:
+            pending_language_verification = 0
         result.append(
             ProjectListItem(
                 id=project.id,
@@ -139,6 +155,7 @@ def list_projects(
                     and latest_job.review_mode == "standard"
                     and latest_job.status == "completed"
                     and must_fix_count == 0
+                    and pending_language_verification == 0
                     and _all_required_checks_complete(check_results)
                     and label_rights_complete
                     and not label_rights_failed
@@ -254,6 +271,7 @@ def get_project_summary(workspace: WorkspaceDep, session: SessionDep) -> Project
     latest_job_rows = session.execute(
         select(
             latest_jobs.c.project_id,
+            latest_jobs.c.id,
             latest_jobs.c.status,
             latest_jobs.c.check_results_json,
             latest_job_has_must_fix,
@@ -275,9 +293,21 @@ def get_project_summary(workspace: WorkspaceDep, session: SessionDep) -> Project
     }
     ready_for_review = sum(
         1
-        for project_id, job_status, check_results, has_must_fix in latest_job_rows
+        for project_id, job_id, job_status, check_results, has_must_fix in latest_job_rows
         if job_status == "completed"
         and not has_must_fix
+        and (
+            session.scalar(
+                select(func.count(Finding.id)).where(
+                    Finding.workspace_id == workspace.workspace_id,
+                    Finding.job_id == job_id,
+                    Finding.human_verification_required.is_(True),
+                    Finding.verification_status != "verified",
+                )
+            )
+            or 0
+        )
+        == 0
         and _all_required_checks_complete(check_results)
         and rights_complete_by_project.get(project_id, False)
         and not rights_failed_by_project.get(project_id, False)
@@ -296,7 +326,7 @@ def get_project_summary(workspace: WorkspaceDep, session: SessionDep) -> Project
 def create_project(
     payload: ProjectCreateRequest,
     response: Response,
-    workspace: WorkspaceDep,
+    workspace: ProjectCreateDep,
     session: SessionDep,
     idempotency_key: str = Header(alias="Idempotency-Key", min_length=16, max_length=128),
 ) -> Project:
@@ -349,11 +379,29 @@ def read_project(project_id: UUID, workspace: WorkspaceDep, session: SessionDep)
 def update_context(
     project_id: UUID,
     payload: ProjectContextUpdate,
-    workspace: WorkspaceDep,
+    workspace: ProjectContextDep,
     session: SessionDep,
 ) -> Project:
     project = get_project(session, workspace.workspace_id, project_id)
-    for field, value in payload.model_dump(exclude_unset=True).items():
+    changes = payload.model_dump(exclude_unset=True)
+    if "objective" in changes and not has_permission(
+        workspace.role,
+        Permission.PROJECT_OBJECTIVE_EDIT,
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail={"code": "ROLE_PERMISSION_REQUIRED", "permission": Permission.PROJECT_OBJECTIVE_EDIT.value},
+        )
+    restricted_fields = changes.keys() - {"objective"}
+    if restricted_fields and not has_permission(
+        workspace.role,
+        Permission.PROJECT_BRIEF_EDIT,
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail={"code": "ROLE_PERMISSION_REQUIRED", "permission": Permission.PROJECT_BRIEF_EDIT.value},
+        )
+    for field, value in changes.items():
         setattr(project, field, value)
     session.commit()
     session.refresh(project)

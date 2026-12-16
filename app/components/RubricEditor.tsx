@@ -62,7 +62,7 @@ export default function RubricEditor({
   }
 
   useEffect(() => {
-    if (!demoMode && ["admin", "reviewer"].includes(currentUser?.role ?? "")) {
+    if (!demoMode && ["admin", "creative_director"].includes(currentUser?.role ?? "")) {
       void loadProfiles();
     } else {
       setLoading(false);
@@ -132,12 +132,12 @@ export default function RubricEditor({
     }
   }
 
-  if (demoMode || !["admin", "reviewer"].includes(currentUser?.role ?? "")) {
+  if (demoMode || !["admin", "creative_director"].includes(currentUser?.role ?? "")) {
     return (
       <section className="card" aria-label="Rubric editor access">
         <h2 className="section-title">Rubric editor unavailable</h2>
         <p className="small muted">
-          Only workspace admins and reviewers can edit rubric versions.
+          Only workspace admins and creative directors can edit rubric versions.
         </p>
       </section>
     );
@@ -157,7 +157,7 @@ export default function RubricEditor({
               setMessage("");
             }}
           >
-            {VIDEO_TYPES.map((videoType) => (
+            {VIDEO_TYPES.filter((videoType) => videoType.id !== "feature_film").map((videoType) => (
               <option key={videoType.id} value={videoType.id}>
                 {getVideoTypeLabel(videoType.id)}
               </option>

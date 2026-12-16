@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Query
 from sqlalchemy import select
 
-from app.api.deps import AdminDep, SessionDep
+from app.api.deps import AuditReadDep, SessionDep
 from app.db.models import AuditLog
 from app.schemas.reviews import AuditLogListRead
 
@@ -10,7 +10,7 @@ router = APIRouter(prefix="/audit-logs", tags=["audit log"])
 
 @router.get("", response_model=AuditLogListRead)
 def list_audit_events(
-    admin: AdminDep,
+    admin: AuditReadDep,
     session: SessionDep,
     limit: int = Query(default=100, ge=1, le=200),
 ) -> AuditLogListRead:
