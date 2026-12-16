@@ -355,6 +355,18 @@ class ReviewApiTests(unittest.TestCase):
         self.assertEqual(ledger.json()[0]["previous_scene_id"], "scene-earlier")
         self.assertEqual(ledger.json()[0]["current_scene_id"], "scene-later")
         self.assertEqual(ledger.json()[0]["status"], "needs_discussion")
+        marked_fix = self.client.patch(
+            f"/api/v1/projects/{project_id}/film-scenes/scene-later/decision",
+            json={"decision": "fix"},
+        )
+        self.assertEqual(marked_fix.status_code, 200, marked_fix.text)
+        self.assertEqual(marked_fix.json()["decision"], "fix")
+        marked_discuss = self.client.patch(
+            f"/api/v1/projects/{project_id}/film-scenes/scene-later/decision",
+            json={"decision": "discuss"},
+        )
+        self.assertEqual(marked_discuss.status_code, 200, marked_discuss.text)
+        self.assertEqual(marked_discuss.json()["decision"], "discuss")
         invalid_keep = self.client.patch(
             f"/api/v1/projects/{project_id}/film-scenes/scene-later/decision",
             json={"decision": "keep"},

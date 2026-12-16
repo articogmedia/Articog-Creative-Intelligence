@@ -205,16 +205,20 @@ export default function FilmReviewPanel({
     }
   }
 
-  async function setDecision(decision: "keep" | "discuss" | "fix") {
-    if (!selectedId) return;
+  async function saveDecision(
+    targetSceneId: string,
+    decision: "keep" | "discuss" | "fix",
+    reason?: string,
+  ) {
+    if (!targetSceneId) return;
     setError("");
     setSaving(true);
     try {
       await updateFilmSceneDecision(
         projectId,
-        selectedId,
+        targetSceneId,
         decision,
-        decision === "keep" ? decisionReason : undefined,
+        decision === "keep" ? reason : undefined,
       );
       await load();
     } catch {
@@ -226,6 +230,14 @@ export default function FilmReviewPanel({
     } finally {
       setSaving(false);
     }
+  }
+
+  async function setDecision(decision: "keep" | "discuss" | "fix") {
+    await saveDecision(
+      selectedId,
+      decision,
+      decision === "keep" ? decisionReason : undefined,
+    );
   }
 
   async function exportPdf() {
@@ -409,12 +421,38 @@ export default function FilmReviewPanel({
               <li key={`${item.previous_scene_id}-${item.current_scene_id}-${item.continuity_key}-${index}`}>
                 <strong>{item.continuity_key}</strong>: {item.previous_scene_id} ends as “{item.previous_end_state}”;
                 {` ${item.current_scene_id} starts as “${item.current_start_state}”. `}
-                <span>Needs director/writer discussion.</span>
+                <span>
+                  Continuity conflict — discuss with the director or writer, then mark the affected scene Discuss or Fix.
+                </span>
                 {item.evidence_frames.map((frame, frameIndex) => (
                   <span key={`${frame.reference}-${frameIndex}`}>
                     {" "}Evidence at {frame.source_time_seconds}s: {frame.reference}.
                   </span>
                 ))}
+                {canManage && (
+                  <div
+                    className="button-row"
+                    role="group"
+                    aria-label={`Resolve ${item.current_scene_id} continuity conflict`}
+                  >
+                    <button
+                      type="button"
+                      className="btn ghost"
+                      disabled={saving}
+                      onClick={() => void saveDecision(item.current_scene_id, "discuss")}
+                    >
+                      Discuss
+                    </button>
+                    <button
+                      type="button"
+                      className="btn ghost"
+                      disabled={saving}
+                      onClick={() => void saveDecision(item.current_scene_id, "fix")}
+                    >
+                      Fix
+                    </button>
+                  </div>
+                )}
               </li>
             ))}
           </ul>
