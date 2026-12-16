@@ -346,6 +346,7 @@ export type OutcomeRecordResponse = {
   version: number;
   metric_name: string;
   metric_value: Record<string, unknown>;
+  pre_release_findings: Array<Record<string, unknown>>;
   observed_at: string;
 };
 

@@ -298,6 +298,8 @@ class OutcomeCsvImportRequest(ApiSchema):
     client_id: str = Field(min_length=1, max_length=128)
     csv_text: str = Field(min_length=1, max_length=1_048_576)
     consent: bool = Field(strict=True)
+    platform_account: str | None = Field(default=None, max_length=240)
+    observation_horizon: str | None = Field(default=None, max_length=120)
 
 
 class OutcomeRecordRead(ApiSchema):
@@ -318,6 +320,7 @@ class OutcomeRecordRead(ApiSchema):
     version: int
     metric_name: str
     metric_value: dict[str, Any]
+    pre_release_findings: list[dict[str, Any]] = Field(default_factory=list)
     observed_at: datetime
 
 

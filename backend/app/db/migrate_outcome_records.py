@@ -21,6 +21,7 @@ def migrate_outcome_records(database_engine: Engine) -> None:
         ("client_id", "VARCHAR(128)"),
         ("media_hash", "VARCHAR(64)"),
         ("version", "INTEGER"),
+        ("pre_release_findings_json", "JSON NOT NULL DEFAULT '[]'"),
     )
     with database_engine.begin() as connection:
         for column, sql_type in additions:

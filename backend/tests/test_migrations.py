@@ -340,6 +340,7 @@ class ExistingDatabaseMigrationTests(unittest.TestCase):
                     "client_id",
                     "media_hash",
                     "version",
+                    "pre_release_findings_json",
                 }.issubset(columns)
             )
             engine.dispose()

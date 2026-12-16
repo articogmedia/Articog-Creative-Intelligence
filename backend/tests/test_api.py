@@ -32,7 +32,16 @@ from sqlalchemy import select
 
 from app.db.base import Base
 from app.db import models  # noqa: F401
-from app.db.models import Asset, ConsentRecord, EvidenceRecord, Finding, ReviewerDecision, ReviewJob, User
+from app.db.models import (
+    Asset,
+    ConsentRecord,
+    EvidenceRecord,
+    Finding,
+    OutcomeRecord,
+    ReviewerDecision,
+    ReviewJob,
+    User,
+)
 from app.db.session import SessionLocal, engine
 from app.api.routes.findings import _safe_csv_cell
 from app.main import _safe_log_path, app
@@ -51,6 +60,7 @@ from app.services.ai.gemini import GeminiProvider
 from app.services.auth import hash_password
 from app.services.rubrics import get_rubric_profile
 import app.services.rubrics as rubric_service
+from app.services.outcomes import creative_version_hash
 
 TEST_PASSWORD = "Correct-Horse-Battery"
 TEST_PASSWORD_HASH = hash_password(TEST_PASSWORD)
@@ -642,6 +652,85 @@ class ReviewApiTests(unittest.TestCase):
             f"/api/v1/projects/{project['id']}",
         )
         self.assertEqual(other_workspace.status_code, 404)
+
+    def test_outcome_import_snapshots_findings_for_the_exact_creative_version(self) -> None:
+        project = self.create_project("outcome-snapshot-project-0001")
+        with SessionLocal() as session:
+            asset = Asset(
+                workspace_id="workspace-a",
+                project_id=project["id"],
+                idempotency_key="outcome-snapshot-asset-0001",
+                category="main_video",
+                original_filename="review.mp4",
+                storage_key=str(
+                    Path(test_root.name) / "private" / "outcome-snapshot.mp4"
+                ),
+                media_type="video/mp4",
+                size_bytes=1,
+                version=1,
+                validated=True,
+            )
+            session.add(asset)
+            session.flush()
+            job = ReviewJob(
+                workspace_id="workspace-a",
+                project_id=project["id"],
+                main_asset_id=asset.id,
+                idempotency_key="outcome-snapshot-job-0001",
+                status="completed",
+            )
+            session.add(job)
+            session.flush()
+            session.add(
+                Finding(
+                    workspace_id="workspace-a",
+                    job_id=job.id,
+                    dedupe_key="outcome-snapshot-finding-0001",
+                    code="OUTCOME_SNAPSHOT_TEST",
+                    category="visual",
+                    severity="must_fix",
+                    title="Pre-release finding",
+                    description="A finding attached to the reviewed version.",
+                    suggested_fix="Correct the issue.",
+                    confidence=0.9,
+                )
+            )
+            asset_id = asset.id
+            session.commit()
+
+        payload = {
+            "asset_id": asset_id,
+            "client_id": "client-1",
+            "consent": True,
+            "csv_text": (
+                "Account name,Reporting starts,Reporting ends,Amount spent (USD),Impressions\n"
+                "Acme Ads,2025-01-01,2025-01-07,12.50,1000\n"
+            ),
+        }
+        with patch("app.api.routes.outcomes.hash_file", return_value="a" * 64):
+            response = self.client.post(
+                f"/api/v1/projects/{project['id']}/outcomes/import",
+                json=payload,
+            )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        records = response.json()["records"]
+        self.assertTrue(records)
+        self.assertEqual(
+            records[0]["creative_version_hash"],
+            creative_version_hash("a" * 64, 1),
+        )
+        self.assertEqual(
+            records[0]["pre_release_findings"][0]["title"],
+            "Pre-release finding",
+        )
+        with SessionLocal() as session:
+            stored = session.get(OutcomeRecord, records[0]["id"])
+            self.assertIsNotNone(stored)
+            self.assertEqual(
+                stored.pre_release_findings_json[0]["code"],
+                "OUTCOME_SNAPSHOT_TEST",
+            )
 
     def test_project_api_accepts_every_video_type_with_a_versioned_rubric(self) -> None:
         for video_type in VideoType:

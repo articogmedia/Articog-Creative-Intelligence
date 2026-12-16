@@ -382,6 +382,12 @@ class OutcomeRecord(Base):
     version: Mapped[int] = mapped_column(Integer, nullable=False)
     metric_name: Mapped[str] = mapped_column(String(120), nullable=False)
     value_json: Mapped[dict] = mapped_column(JSON, nullable=False)
+    pre_release_findings_json: Mapped[list[dict]] = mapped_column(
+        JSON,
+        default=list,
+        server_default="[]",
+        nullable=False,
+    )
     observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
 
