@@ -151,6 +151,7 @@ export type ReviewJobResponse = {
   estimated_duration_seconds: number | null;
   cost_limit_micros: number | null;
   check_results_json: TechnicalCheckResponse[];
+  review_mode?: "standard" | "quick_scan";
 };
 
 export type ReviewEstimateResponse = {
@@ -173,6 +174,17 @@ export type RubricProfileResponse = {
   stop_hold_rules: { id: string; label: string }[];
   objective_weights: Record<string, Record<string, number>>;
 };
+
+export function saveRubricVersion(
+  rubric: RubricProfileResponse,
+): Promise<RubricProfileResponse> {
+  if (isDemoMode()) return demoUnavailable();
+  return requestJson(
+    `/rubrics/${rubric.rubric_id}/versions`,
+    "POST",
+    rubric,
+  );
+}
 
 export type ReviewApprovalResponse = {
   project_id: string;
@@ -445,12 +457,13 @@ export function startReviewJob(
   projectId: string,
   assetId: string,
   idempotencyKey: string,
+  reviewMode: "standard" | "quick_scan" = "standard",
 ): Promise<ReviewJobResponse> {
   if (isDemoMode()) return demoUnavailable();
   return requestJson(
     `/projects/${projectId}/jobs`,
     "POST",
-    { main_asset_id: assetId },
+    { main_asset_id: assetId, review_mode: reviewMode },
     idempotencyKey,
   );
 }
@@ -539,7 +552,7 @@ export async function submitReview(
     }
     if (!mainAsset) throw new ReviewApiError("A main video is required.", 400, "MAIN_VIDEO_REQUIRED");
 
-    const job = await startReviewJob(project.id, mainAsset.id, keys.job);
+    const job = await startReviewJob(project.id, mainAsset.id, keys.job, data.reviewMode);
     if (job.status === "failed") {
       throw new ReviewApiError("The review job was not queued.", 503, job.error_code ?? "JOB_FAILED", job.id);
     }
@@ -678,6 +691,8 @@ export type FindingResponse = {
   title: string;
   description: string;
   suggested_fix: string;
+  ai_generated_shot?: boolean;
+  regeneration_prompt?: string | null;
   confidence: number;
   rubric_version: number;
   human_verification_required: boolean;
@@ -692,6 +707,51 @@ export type FindingResponse = {
     reviewer?: string | null;
   }>;
 };
+
+export type ClientReportLinkResponse = {
+  id: string;
+  expires_at: string;
+  revoked_at: string | null;
+  created_at: string;
+};
+
+export type ClientReportLinkCreatedResponse = {
+  id: string;
+  token: string;
+  expires_at: string;
+};
+
+export function getClientReportUrl(token: string): string {
+  return `${API_PREFIX}/client-reports/${encodeURIComponent(token)}`;
+}
+
+export function getClientReportLinks(jobId: string): Promise<{ links: ClientReportLinkResponse[] }> {
+  if (isDemoMode()) return demoUnavailable();
+  return requestJson(`/jobs/${encodeURIComponent(jobId)}/client-links`, "GET");
+}
+
+export function createClientReportLink(
+  jobId: string,
+): Promise<ClientReportLinkCreatedResponse> {
+  if (isDemoMode()) return demoUnavailable();
+  return requestJson(`/jobs/${encodeURIComponent(jobId)}/client-links`, "POST", {});
+}
+
+export async function revokeClientReportLink(jobId: string, linkId: string): Promise<void> {
+  if (isDemoMode()) throw new ReviewApiError(DEMO_UNAVAILABLE_MESSAGE, 501, "DEMO_UNAVAILABLE");
+  const response = await fetch(
+    `${API_PREFIX}/jobs/${encodeURIComponent(jobId)}/client-links/${encodeURIComponent(linkId)}`,
+    { method: "DELETE", cache: "no-store" },
+  );
+  if (!response.ok) {
+    await parseResponse<never>(response);
+    throw new ReviewApiError(
+      "Could not revoke the client link.",
+      response.status,
+      "CLIENT_LINK_REVOKE_FAILED",
+    );
+  }
+}
 
 export function getFindings(jobId: string): Promise<{ job_id: string; findings: FindingResponse[] }> {
   if (isDemoMode()) return demoValue(demoFixtures.demoFindingsByJob[jobId]).then((findings) => ({ job_id: jobId, findings }));
@@ -738,6 +798,22 @@ export function updateFindingDecision(
 }> {
   if (isDemoMode()) return demoUnavailable();
   return requestJson(`/findings/${findingId}/decision`, "PATCH", { decision, comment });
+}
+
+export function updateFindingRegeneration(
+  findingId: string,
+  aiGeneratedShot: boolean,
+  regenerationPrompt: string | null,
+): Promise<{
+  finding_id: string;
+  ai_generated_shot: boolean;
+  regeneration_prompt: string | null;
+}> {
+  if (isDemoMode()) return demoUnavailable();
+  return requestJson(`/findings/${findingId}/regeneration`, "PATCH", {
+    ai_generated_shot: aiGeneratedShot,
+    regeneration_prompt: regenerationPrompt,
+  });
 }
 
 export function getLabelRightsChecklist(projectId: string): Promise<LabelRightsChecklistResponse> {

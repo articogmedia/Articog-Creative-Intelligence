@@ -21,6 +21,7 @@ import {
   startReviewJob,
   type CreativeDirectorCriterionMark,
   updateFindingDecision,
+  updateFindingRegeneration,
   uploadRevisedVersion,
   validateVideoAsset,
   saveLabelRightsChecklist,
@@ -28,6 +29,10 @@ import {
   getOutcomePredictionStatus,
   importOutcomeCsv,
   downloadFindingsExport,
+  createClientReportLink,
+  getClientReportLinks,
+  getClientReportUrl,
+  revokeClientReportLink,
   type AILabelGuidanceItem,
   type AssetDeletionLogResponse,
   type AIGeneratedComponent,
@@ -43,6 +48,7 @@ import {
   type UserRole,
   type OutcomePredictionStatusResponse,
   type OutcomeRecordResponse,
+  type ClientReportLinkResponse,
 } from "../lib/api";
 import { CREATIVE_DIRECTOR_RATING_OPTIONS } from "../reviews/rubrics";
 import {
@@ -53,6 +59,10 @@ import {
 
 type VideoType = "meta_ad" | "brand_film";
 type ReviewFindingStatus = FindingResponse["review_status"];
+type FindingRegenerationDraft = {
+  aiGeneratedShot: boolean;
+  prompt: string;
+};
 type CheckDisplayState = "Checked" | "Failed" | "Incomplete" | "In progress" | "Not checked";
 type CreativeAssessmentStatus =
   | "scored"
@@ -549,6 +559,7 @@ export default function ReviewReport({
   onSeek,
   onFindingSelected,
   onFindingDecisionSaved,
+  onFindingRegenerationSaved,
   onReviewJobStarted,
   onCreativeAssessmentUpdated,
   currentUserRole,
@@ -571,6 +582,11 @@ export default function ReviewReport({
     findingId: string,
     status: ReviewFindingStatus,
     comment: string | null,
+  ) => void;
+  onFindingRegenerationSaved: (
+    findingId: string,
+    aiGeneratedShot: boolean,
+    prompt: string | null,
   ) => void;
   onReviewJobStarted: (job: ReviewJobResponse) => void;
   onCreativeAssessmentUpdated: (job: ReviewJobResponse) => void;
@@ -618,6 +634,10 @@ export default function ReviewReport({
   const [decisionDraftStatuses, setDecisionDraftStatuses] = useState<Record<string, ReviewFindingStatus>>({});
   const [decisionComments, setDecisionComments] = useState<Record<string, string>>({});
   const [decisionSaved, setDecisionSaved] = useState<Record<string, boolean>>({});
+  const [regenerationDrafts, setRegenerationDrafts] =
+    useState<Record<string, FindingRegenerationDraft>>({});
+  const [regenerationSaving, setRegenerationSaving] = useState<string | null>(null);
+  const [regenerationError, setRegenerationError] = useState("");
   const [versionUploadState, setVersionUploadState] = useState<
     "idle" | "uploading" | "validating" | "starting" | "queued" | "retryable"
   >("idle");
@@ -655,10 +675,56 @@ export default function ReviewReport({
   const [pdfExporting, setPdfExporting] = useState(false);
   const [pdfExportError, setPdfExportError] = useState("");
   const [exportError, setExportError] = useState("");
+  const [clientReportLinks, setClientReportLinks] = useState<ClientReportLinkResponse[]>([]);
+  const [clientLinksRefresh, setClientLinksRefresh] = useState(0);
+  const [clientLinksLoading, setClientLinksLoading] = useState(false);
+  const [clientLinkCreating, setClientLinkCreating] = useState(false);
+  const [clientLinkBusyId, setClientLinkBusyId] = useState<string | null>(null);
+  const [clientLinkError, setClientLinkError] = useState("");
+  const [clientLinkMessage, setClientLinkMessage] = useState("");
+  const [createdClientReport, setCreatedClientReport] = useState<{
+    id: string;
+    jobId: string;
+    url: string;
+  } | null>(null);
 
   useEffect(() => {
     setDemoMode(isDemoMode());
   }, []);
+
+  useEffect(() => {
+    let active = true;
+    if (
+      !job?.id ||
+      !currentUserRole ||
+      (currentUserRole !== "admin" && currentUserRole !== "reviewer") ||
+      demoMode ||
+      isDemoMode()
+    ) {
+      setClientReportLinks([]);
+      setClientLinksLoading(false);
+      return () => {
+        active = false;
+      };
+    }
+
+    setClientLinksLoading(true);
+    setClientReportLinks([]);
+    setClientLinkError("");
+    getClientReportLinks(job.id)
+      .then((response) => {
+        if (active) setClientReportLinks(response.links);
+      })
+      .catch((error: unknown) => {
+        if (active) setClientLinkError(displayError(error, "Could not load client links."));
+      })
+      .finally(() => {
+        if (active) setClientLinksLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [job?.id, currentUserRole, demoMode, clientLinksRefresh]);
 
   useEffect(() => {
     let active = true;
@@ -870,6 +936,17 @@ export default function ReviewReport({
     setDecisionComments(
       Object.fromEntries(findings.map((finding) => [finding.id, finding.review_comment ?? ""])),
     );
+    setRegenerationDrafts(
+      Object.fromEntries(
+        findings.map((finding) => [
+          finding.id,
+          {
+            aiGeneratedShot: finding.ai_generated_shot ?? false,
+            prompt: finding.regeneration_prompt ?? "",
+          },
+        ]),
+      ),
+    );
   }, [findings]);
 
   const creativeCheck = getCheck(job, "creative_effectiveness");
@@ -983,6 +1060,7 @@ export default function ReviewReport({
     ? "Loading"
     : deriveReviewStatus({
         jobStatus: job?.status ?? null,
+        reviewMode: job?.review_mode,
         mustFixCount: findingsLoaded ? counts.must_fix : null,
         checkStatuses: Object.fromEntries(
           (job?.check_results_json ?? []).map((check) => [check.check_id, check.status]),
@@ -1356,6 +1434,40 @@ export default function ReviewReport({
     }
   }
 
+  async function saveFindingRegeneration(
+    findingId: string,
+    draftOverride?: FindingRegenerationDraft,
+  ) {
+    const draft = draftOverride ?? regenerationDrafts[findingId];
+    if (!draft) return;
+    setRegenerationSaving(findingId);
+    setRegenerationError("");
+    try {
+      const saved = await updateFindingRegeneration(
+        findingId,
+        draft.aiGeneratedShot,
+        draft.aiGeneratedShot ? draft.prompt.trim() || null : null,
+      );
+      const prompt = saved.regeneration_prompt;
+      setRegenerationDrafts((current) => ({
+        ...current,
+        [findingId]: {
+          aiGeneratedShot: saved.ai_generated_shot,
+          prompt: prompt ?? "",
+        },
+      }));
+      onFindingRegenerationSaved(
+        findingId,
+        saved.ai_generated_shot,
+        prompt,
+      );
+    } catch (error) {
+      setRegenerationError(displayError(error, "Could not save this regeneration prompt."));
+    } finally {
+      setRegenerationSaving(null);
+    }
+  }
+
   async function approveCurrentReview() {
     if (
       !job ||
@@ -1602,6 +1714,8 @@ export default function ReviewReport({
       "confidence",
       "description",
       "suggested_fix",
+      "ai_generated_shot",
+      "regeneration_prompt",
       "human_decision",
       "human_decision_reason",
       "status",
@@ -1623,6 +1737,8 @@ export default function ReviewReport({
         finding.confidence,
         finding.description,
         finding.suggested_fix,
+        finding.ai_generated_shot ?? false,
+        finding.ai_generated_shot ? finding.regeneration_prompt : "",
         decision,
         decisionComments[finding.id] ?? finding.review_comment,
         status,
@@ -1630,6 +1746,67 @@ export default function ReviewReport({
     });
     const content = [header, ...rows].map((row) => row.map(csvEscape).join(",")).join("\r\n");
     downloadText(`${fileSafeName(project?.name ?? "review")}-findings.csv`, "text/csv;charset=utf-8", content);
+  }
+
+  async function createClientLink() {
+    if (
+      !job ||
+      isDemoMode() ||
+      (currentUserRole !== "admin" && currentUserRole !== "reviewer")
+    ) {
+      return;
+    }
+    setClientLinkError("");
+    setClientLinkMessage("");
+    setClientLinkCreating(true);
+    try {
+      const link = await createClientReportLink(job.id);
+      setCreatedClientReport({
+        id: link.id,
+        jobId: job.id,
+        url: new URL(getClientReportUrl(link.token), window.location.origin).toString(),
+      });
+      setClientLinkMessage(`Link created. It expires ${new Date(link.expires_at).toLocaleString()}.`);
+      setClientLinksRefresh((value) => value + 1);
+    } catch (error) {
+      setClientLinkError(displayError(error, "Could not create a client link."));
+    } finally {
+      setClientLinkCreating(false);
+    }
+  }
+
+  async function copyClientLink() {
+    if (!createdClientReport || createdClientReport.jobId !== job?.id) return;
+    setClientLinkError("");
+    try {
+      await navigator.clipboard.writeText(createdClientReport.url);
+      setClientLinkMessage("Client link copied.");
+    } catch (error) {
+      setClientLinkError(displayError(error, "Could not copy the client link. Select and copy the URL instead."));
+    }
+  }
+
+  async function revokeClientLink(linkId: string) {
+    if (
+      !job ||
+      isDemoMode() ||
+      (currentUserRole !== "admin" && currentUserRole !== "reviewer")
+    ) {
+      return;
+    }
+    setClientLinkError("");
+    setClientLinkMessage("");
+    setClientLinkBusyId(linkId);
+    try {
+      await revokeClientReportLink(job.id, linkId);
+      if (createdClientReport?.id === linkId) setCreatedClientReport(null);
+      setClientLinkMessage("Client link revoked.");
+      setClientLinksRefresh((value) => value + 1);
+    } catch (error) {
+      setClientLinkError(displayError(error, "Could not revoke the client link."));
+    } finally {
+      setClientLinkBusyId(null);
+    }
   }
 
   async function exportReviewPdf() {
@@ -1776,6 +1953,9 @@ export default function ReviewReport({
             writeText(`Category: ${finding.category} | Human decision: ${decision}`);
             writeText(`Description: ${finding.description}`);
             writeText(`Suggested fix: ${finding.suggested_fix || "Unavailable"}`);
+            if (finding.ai_generated_shot && finding.regeneration_prompt) {
+              writeText(`Optional regeneration prompt: ${finding.regeneration_prompt}`);
+            }
             const decisionReason =
               decisionComments[finding.id] ?? finding.review_comment;
             writeText(
@@ -1883,6 +2063,18 @@ export default function ReviewReport({
     }
   }
 
+  const canManageClientLinks =
+    projectState === "loaded" &&
+    Boolean(job) &&
+    !demoMode &&
+    !isDemoMode() &&
+    (currentUserRole === "admin" || currentUserRole === "reviewer");
+  const activeClientReportLinks = clientReportLinks.filter(
+    (link) => !link.revoked_at && Date.parse(link.expires_at) > Date.now(),
+  );
+  const createdClientReportForJob =
+    createdClientReport?.jobId === job?.id ? createdClientReport : null;
+
   return (
     <div className="review-report">
       <section className="report-export-toolbar" aria-label="Report export">
@@ -1943,6 +2135,50 @@ export default function ReviewReport({
             Export CSV
           </button>
         </div>
+        {canManageClientLinks && (
+          <div className="report-export-actions" aria-label="Read-only client report links">
+            <span className="small muted">Read-only links expire after 7 days.</span>
+            <button
+              type="button"
+              className="btn ghost"
+              disabled={clientLinkCreating}
+              onClick={() => void createClientLink()}
+            >
+              {clientLinkCreating ? "Creating link…" : "Create client link"}
+            </button>
+            {activeClientReportLinks.map((link) => (
+              <button
+                type="button"
+                className="btn ghost"
+                key={link.id}
+                disabled={clientLinkBusyId === link.id}
+                onClick={() => void revokeClientLink(link.id)}
+              >
+                {clientLinkBusyId === link.id ? "Revoking…" : "Revoke link"}
+                {" · "}
+                {new Date(link.expires_at).toLocaleDateString()}
+              </button>
+            ))}
+            {clientLinksLoading && <span className="small muted">Loading links…</span>}
+            {createdClientReportForJob && (
+              <>
+                <a
+                  className="btn ghost"
+                  href={createdClientReportForJob.url}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  Open client report
+                </a>
+                <button type="button" className="btn ghost" onClick={() => void copyClientLink()}>
+                  Copy client link
+                </button>
+              </>
+            )}
+            {clientLinkError && <span className="error-message" role="alert">{clientLinkError}</span>}
+            {clientLinkMessage && <span className="small muted" role="status">{clientLinkMessage}</span>}
+          </div>
+        )}
       </section>
 
       <section className="report-verdict" aria-label="Review status">
@@ -2244,6 +2480,13 @@ export default function ReviewReport({
                       <tbody>
                         {group.findings.map((finding) => {
                           const start = findingStart(finding);
+                          const regenerationDraft = regenerationDrafts[finding.id] ?? {
+                            aiGeneratedShot: finding.ai_generated_shot ?? false,
+                            prompt: finding.regeneration_prompt ?? "",
+                          };
+                          const canEditRegeneration =
+                            !demoMode &&
+                            ["admin", "reviewer"].includes(currentUserRole ?? "");
                           return (
                             <tr key={finding.id}>
                               <td>
@@ -2284,6 +2527,74 @@ export default function ReviewReport({
                                 </button>
                                 {finding.human_verification_required && (
                                   <p className="small muted">Human verification required for this speech finding.</p>
+                                )}
+                                <label className="small muted">
+                                  <input
+                                    type="checkbox"
+                                    checked={regenerationDraft.aiGeneratedShot}
+                                    disabled={!canEditRegeneration || regenerationSaving === finding.id}
+                                    onChange={(event) => {
+                                      setRegenerationDrafts((current) => ({
+                                        ...current,
+                                        [finding.id]: {
+                                          aiGeneratedShot: event.target.checked,
+                                          prompt: event.target.checked
+                                            ? regenerationDraft.prompt
+                                            : "",
+                                        },
+                                      }));
+                                      setRegenerationError("");
+                                      if (!event.target.checked) {
+                                        void saveFindingRegeneration(finding.id, {
+                                          aiGeneratedShot: false,
+                                          prompt: "",
+                                        });
+                                      }
+                                    }}
+                                  />{" "}
+                                  Finding is on an AI-generated shot
+                                </label>
+                                {regenerationDraft.aiGeneratedShot && (
+                                  <div className="field">
+                                    <label htmlFor={`regeneration-prompt-${finding.id}`}>
+                                      Optional regeneration prompt
+                                    </label>
+                                    <textarea
+                                      id={`regeneration-prompt-${finding.id}`}
+                                      className="textarea"
+                                      maxLength={4000}
+                                      value={regenerationDraft.prompt}
+                                      disabled={!canEditRegeneration || regenerationSaving === finding.id}
+                                      placeholder={"Model: Seedance (if known)\nReference assets: names of supplied assets\nConstraints: preserve required details\nPrompt: optional direction"}
+                                      onChange={(event) => {
+                                        setRegenerationDrafts((current) => ({
+                                          ...current,
+                                          [finding.id]: {
+                                            ...regenerationDraft,
+                                            prompt: event.target.value,
+                                          },
+                                        }));
+                                        setRegenerationError("");
+                                      }}
+                                    />
+                                    <p className="small muted">
+                                      If useful, include the generation model, reference asset names, and constraints.
+                                      This is optional guidance, not an instruction to regenerate.
+                                    </p>
+                                    {canEditRegeneration && (
+                                      <button
+                                        type="button"
+                                        className="btn ghost"
+                                        disabled={regenerationSaving === finding.id}
+                                        onClick={() => void saveFindingRegeneration(finding.id)}
+                                      >
+                                        {regenerationSaving === finding.id ? "Saving…" : "Save prompt"}
+                                      </button>
+                                    )}
+                                  </div>
+                                )}
+                                {regenerationError && (
+                                  <p className="error-message" role="alert">{regenerationError}</p>
                                 )}
                               </td>
                               <td className="finding-why">
@@ -2395,6 +2706,15 @@ export default function ReviewReport({
       </section>
 
       <section className="report-checks" aria-label="Review checks">
+        {job?.review_mode === "quick_scan" && (
+          <div className="detail-notice" role="note">
+            <strong>Fast triage — not a release certificate.</strong>
+            <p>
+              Quick scan runs technical checks and one attention-risk pass only. Remaining checks
+              are incomplete; a person must review the video before any decision.
+            </p>
+          </div>
+        )}
         <h3 className="section-title">Analysis coverage</h3>
         <div className="technical-file-checklist">
           <h4>Technical file checklist</h4>

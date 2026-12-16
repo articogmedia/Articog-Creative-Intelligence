@@ -1,4 +1,5 @@
 export type VideoType = "Meta Ad" | "Brand Film";
+export type ReviewMode = "standard" | "quick_scan";
 
 export type AssetCategory =
   | "Main video"
@@ -16,6 +17,7 @@ export type ReviewAsset = {
 
 export type ReviewFormData = {
   videoType: VideoType | null;
+  reviewMode: ReviewMode;
   projectName: string;
   objective: string;
   audience: string;
@@ -44,6 +46,7 @@ export const ASSET_CATEGORIES: AssetCategory[] = [
 export function createInitialReviewFormData(): ReviewFormData {
   return {
     videoType: null,
+    reviewMode: "standard",
     projectName: "",
     objective: "",
     audience: "",

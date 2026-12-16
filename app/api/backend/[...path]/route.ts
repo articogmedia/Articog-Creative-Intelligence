@@ -41,6 +41,7 @@ async function proxy(request: NextRequest, path: string[]) {
   }
 
   const headers = new Headers();
+  headers.set("x-forwarded-prefix", "/api/backend");
   for (const headerName of ["accept", "content-type", "cookie", "idempotency-key", "origin", "range"]) {
     const value = request.headers.get(headerName);
     if (value) headers.set(headerName, value);
@@ -67,6 +68,8 @@ async function proxy(request: NextRequest, path: string[]) {
       "accept-ranges",
       "content-length",
       "set-cookie",
+      "referrer-policy",
+      "x-robots-tag",
     ]) {
       const value = upstream.headers.get(headerName);
       if (value) responseHeaders.set(headerName, value);

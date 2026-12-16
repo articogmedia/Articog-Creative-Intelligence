@@ -816,6 +816,37 @@ export default function ReviewWizard({
                 <ul>{missingFields.map((field) => <li key={field}>{field}</li>)}</ul>
               </div>
             )}
+            {!demoMode && (
+              <fieldset className="field wizard-options">
+                <legend>Review mode</legend>
+                <label className="confirmation-checkbox">
+                  <input
+                    type="radio"
+                    name="review-mode"
+                    value="standard"
+                    checked={data.reviewMode === "standard"}
+                    onChange={() => onDataChange({ ...data, reviewMode: "standard" })}
+                  />
+                  <span>Standard review — run the full configured review.</span>
+                </label>
+                <label className="confirmation-checkbox">
+                  <input
+                    type="radio"
+                    name="review-mode"
+                    value="quick_scan"
+                    checked={data.reviewMode === "quick_scan"}
+                    onChange={() => onDataChange({ ...data, reviewMode: "quick_scan" })}
+                  />
+                  <span>
+                    Quick scan — fast triage with technical checks and one attention-risk pass;
+                    remaining checks stay incomplete. Not a release certificate.
+                  </span>
+                </label>
+                <p className="small muted">
+                  The earlier cost estimate is for a standard review. Quick scan makes only one AI pass.
+                </p>
+              </fieldset>
+            )}
             <dl className="review-summary wizard-options">
               {[
                 ["Video type", data.videoType || "Not selected"],

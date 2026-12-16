@@ -1,6 +1,14 @@
-# Local media and OCR dependencies
+# Backend runtime dependencies
 
-License and compatibility checks recorded on 2026-12-14, before installation. These components run inference in the local worker; they do not call a paid inference API. First use downloads public model files into the local model cache. Keep that cache on private storage and pre-download the files during deployment if workers have no outbound network access.
+## Database migrations
+
+| Library | Version | License | Purpose | Source |
+|---|---:|---|---|---|
+| Alembic (`alembic`) | 1.14.1 | MIT | Versioned PostgreSQL schema migrations alongside the existing SQLite migration scripts. | [PyPI metadata](https://pypi.org/project/alembic/1.14.1/), [license](https://github.com/sqlalchemy/alembic/blob/rel_1_14_1/LICENSE) |
+
+## Local media and OCR dependencies
+
+License and compatibility checks recorded on 2026-12-14, before installation. These components run inference in the local worker; they do not call a paid inference API. First use downloads public model files into the local model cache; keep that cache on private storage and pre-download the files during deployment if workers have no outbound network access.
 
 ## Runtime libraries
 

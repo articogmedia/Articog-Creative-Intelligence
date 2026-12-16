@@ -11,6 +11,7 @@ export type ReviewStatus =
 
 export type ReviewStatusInput = {
   jobStatus: "queued" | "running" | "completed" | "incomplete" | "failed" | "cancelled" | null;
+  reviewMode?: "standard" | "quick_scan";
   mustFixCount: number | null;
   checkStatuses: Record<string, string>;
   creativeCoverage: number | null;
@@ -42,6 +43,7 @@ export function deriveReviewStatus(input: ReviewStatusInput): ReviewStatus {
   if (input.jobStatus === "failed") return "Checks failed";
   if (input.jobStatus === "incomplete") return "Review incomplete";
   if (input.jobStatus === "cancelled") return "Cancelled";
+  if (input.reviewMode === "quick_scan") return "Review incomplete";
   if ((input.mustFixCount ?? 0) > 0) return "Fix First";
   if (input.creativeStopHold) return "Stop / hold";
   if (input.notVerifiedChecks.length > 0) return "Review incomplete";

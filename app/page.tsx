@@ -6,6 +6,7 @@ import {
   Activity,
   ArrowRight,
   BarChart3,
+  BookOpen,
   ChevronRight,
   CircleAlert,
   FileVideo,
@@ -21,6 +22,7 @@ import {
 import ReviewWizard from "./components/ReviewWizard";
 import ReviewReport from "./components/ReviewReport";
 import AdminAuditLog from "./components/AdminAuditLog";
+import RubricEditor from "./components/RubricEditor";
 import FindingThumbnail from "./components/FindingThumbnail";
 import {
   getCurrentUser,
@@ -52,7 +54,7 @@ import {
   type ReviewStatus,
 } from "./reviews/status";
 
-type Page = "Dashboard" | "New Review" | "Projects" | "Review Details";
+type Page = "Dashboard" | "New Review" | "Projects" | "Review Details" | "Rubrics";
 
 type Review = {
   id: string;
@@ -757,6 +759,7 @@ export default function Home() {
     "New Review": "New review",
     Projects: "Projects",
     "Review Details": "Review details",
+    Rubrics: "Rubric editor",
   };
 
   async function signOut() {
@@ -904,6 +907,24 @@ export default function Home() {
     );
   }
 
+  function onFindingRegenerationSaved(
+    findingId: string,
+    aiGeneratedShot: boolean,
+    prompt: string | null,
+  ) {
+    setDetailFindings((current) =>
+      current.map((finding) =>
+        finding.id === findingId
+          ? {
+              ...finding,
+              ai_generated_shot: aiGeneratedShot,
+              regeneration_prompt: prompt,
+            }
+          : finding,
+      ),
+    );
+  }
+
   function onReviewJobStarted(job: ReviewJobResponse) {
     setReviews((current) =>
       current.map((review) =>
@@ -958,6 +979,17 @@ export default function Home() {
               {name}
             </button>
           ))}
+          {!demoMode && ["admin", "reviewer"].includes(currentUser?.role ?? "") && (
+            <button
+              type="button"
+              className={`nav-item ${page === "Rubrics" ? "active" : ""}`}
+              aria-current={page === "Rubrics" ? "page" : undefined}
+              onClick={() => navigateTo("Rubrics")}
+            >
+              <BookOpen size={16} aria-hidden="true" />
+              Rubrics
+            </button>
+          )}
         </nav>
         <div className="sidebar-bottom">
           <div className="eyebrow">Workspace status</div>
@@ -1049,6 +1081,11 @@ export default function Home() {
               {page === "Review Details" && (
                 <p className="page-purpose">
                   Project context, people, versions and the latest review in one place.
+                </p>
+              )}
+              {page === "Rubrics" && (
+                <p className="page-purpose">
+                  Adjust rubric weights and publish a new version without changing existing reviews.
                 </p>
               )}
             </div>
@@ -1468,6 +1505,7 @@ export default function Home() {
                   onSeek={seekToFinding}
                   onFindingSelected={setSelectedFindingId}
                   onFindingDecisionSaved={onFindingDecisionSaved}
+                  onFindingRegenerationSaved={onFindingRegenerationSaved}
                   onReviewJobStarted={onReviewJobStarted}
                   onCreativeAssessmentUpdated={(updatedJob) => setDetailJob(updatedJob)}
                   currentUserRole={currentUser?.role ?? null}
@@ -1586,6 +1624,9 @@ export default function Home() {
               />
             )}
           </section>
+        )}
+        {page === "Rubrics" && (
+          <RubricEditor currentUser={currentUser} demoMode={demoMode} />
         )}
       </main>
     </div>
