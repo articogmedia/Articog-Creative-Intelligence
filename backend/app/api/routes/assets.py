@@ -117,7 +117,10 @@ async def upload_asset(
 @router.post("/assets/{asset_id}/validate-video", response_model=VideoValidationRead)
 def validate_video(asset_id: UUID, workspace: WorkspaceDep, session: SessionDep) -> dict:
     asset = _read_asset(asset_id, workspace.workspace_id, session)
-    if asset.category != AssetCategory.MAIN_VIDEO.value:
+    if asset.category not in {
+        AssetCategory.MAIN_VIDEO.value,
+        AssetCategory.REFERENCE_MASTER.value,
+    }:
         raise HTTPException(status_code=422, detail={"code": "NOT_A_VIDEO_ASSET"})
     metadata = probe_video(get_storage_backend(get_settings()).local_path(asset.storage_key))
     asset.validated = True

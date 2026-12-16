@@ -1605,6 +1605,77 @@ class ReviewApiTests(unittest.TestCase):
         retained = self.client.delete(f"/api/v1/assets/{asset['id']}", headers=self.auth)
         self.assertEqual(retained.status_code, 409)
 
+    def test_delivery_qc_requires_a_profile_and_pins_the_selected_checklist(self) -> None:
+        profiles = self.client.get("/api/v1/delivery-profiles", headers=self.auth)
+        self.assertEqual(profiles.status_code, 200, profiles.text)
+        self.assertEqual(
+            [profile["profile_id"] for profile in profiles.json()],
+            ["example_only_netflix_excerpt"],
+        )
+
+        project = self.create_project("delivery-qc-project-0001")
+        with SessionLocal() as session:
+            main_asset = Asset(
+                workspace_id="workspace-a",
+                project_id=project["id"],
+                idempotency_key="delivery-qc-main-asset-0001",
+                category="main_video",
+                original_filename="master.mp4",
+                storage_key=str(Path(test_root.name) / "delivery-master.mp4"),
+                media_type="video/mp4",
+                size_bytes=1,
+                version=1,
+                validated=True,
+                metadata_json={"duration_seconds": 30.0},
+            )
+            reference_asset = Asset(
+                workspace_id="workspace-a",
+                project_id=project["id"],
+                idempotency_key="delivery-qc-reference-0001",
+                category="reference_master",
+                original_filename="reference.mp4",
+                storage_key=str(Path(test_root.name) / "delivery-reference.mp4"),
+                media_type="video/mp4",
+                size_bytes=1,
+                version=1,
+                validated=True,
+                metadata_json={"duration_seconds": 30.0},
+            )
+            session.add_all([main_asset, reference_asset])
+            session.commit()
+            main_asset_id = main_asset.id
+            reference_asset_id = reference_asset.id
+
+        missing_profile = self.client.post(
+            f"/api/v1/projects/{project['id']}/jobs",
+            headers={**self.auth, "Idempotency-Key": "delivery-qc-missing-profile"},
+            json={"main_asset_id": main_asset_id, "review_mode": "delivery_qc"},
+        )
+        self.assertEqual(missing_profile.status_code, 422)
+        self.assertEqual(
+            missing_profile.json()["detail"]["code"],
+            "DELIVERY_PROFILE_REQUIRED",
+        )
+
+        with patch("app.api.routes.jobs.enqueue_review", return_value="delivery-qc-task"):
+            started = self.client.post(
+                f"/api/v1/projects/{project['id']}/jobs",
+                headers={**self.auth, "Idempotency-Key": "delivery-qc-selected-profile"},
+                json={
+                    "main_asset_id": main_asset_id,
+                    "review_mode": "delivery_qc",
+                    "delivery_profile_id": "example_only_netflix_excerpt",
+                    "reference_master_asset_id": reference_asset_id,
+                },
+            )
+        self.assertEqual(started.status_code, 202, started.text)
+        body = started.json()
+        self.assertEqual(body["review_mode"], "delivery_qc")
+        self.assertEqual(body["delivery_profile_id"], "example_only_netflix_excerpt")
+        self.assertTrue(body["delivery_profile_json"]["example_only"])
+        self.assertEqual(body["reference_master_asset_id"], reference_asset_id)
+        self.assertEqual(body["estimated_cost_micros"], 0)
+
     def test_visual_reference_and_approved_script_upload_limits(self) -> None:
         project = self.create_project("visual-input-limits-project")
         settings = SimpleNamespace(

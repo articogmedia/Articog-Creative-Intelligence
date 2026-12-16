@@ -16,7 +16,7 @@ export const VIDEO_TYPES = [
 
 export type VideoType = (typeof VIDEO_TYPES)[number]["label"];
 export type VideoTypeId = (typeof VIDEO_TYPES)[number]["id"];
-export type ReviewMode = "standard" | "quick_scan";
+export type ReviewMode = "standard" | "quick_scan" | "delivery_qc";
 
 export function getVideoTypeLabel(value: string): string {
   return VIDEO_TYPES.find((option) => option.id === value)?.label ??
@@ -46,6 +46,8 @@ export type ReviewAsset = {
 export type ReviewFormData = {
   videoType: VideoType | null;
   reviewMode: ReviewMode;
+  deliveryProfileId?: string;
+  referenceMaster?: ReviewAsset[];
   projectName: string;
   objective: string;
   audience: string;
@@ -57,8 +59,9 @@ export type ReviewFormData = {
   assets: Record<AssetCategory, ReviewAsset[]>;
 };
 
-export type ReviewSubmission = Omit<ReviewFormData, "assets"> & {
+export type ReviewSubmission = Omit<ReviewFormData, "assets" | "referenceMaster"> & {
   assets: Record<AssetCategory, File[]>;
+  referenceMaster?: File[];
 };
 
 export const ASSET_CATEGORIES: AssetCategory[] = [
@@ -104,6 +107,7 @@ export function toReviewSubmission(data: ReviewFormData): ReviewSubmission {
         data.assets[category].map(({ file }) => file),
       ]),
     ) as Record<AssetCategory, File[]>,
+    referenceMaster: data.referenceMaster?.map(({ file }) => file),
   };
 }
 

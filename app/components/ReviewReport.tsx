@@ -2739,6 +2739,36 @@ export default function ReviewReport({
             </p>
           </div>
         )}
+        {job?.review_mode === "delivery_qc" && (
+          <div className="detail-notice" role="note">
+            <strong>
+              Delivery QC — buyer-specific checks on the supplied master; not approval.
+            </strong>
+            <p>
+              {job.delivery_profile_json?.buyer ?? "Buyer profile unavailable"}
+              {job.delivery_profile_json?.name
+                ? ` · ${job.delivery_profile_json.name}`
+                : ""}
+              {job.delivery_profile_json?.version
+                ? ` · profile ${job.delivery_profile_json.version}`
+                : ""}
+            </p>
+            {job.delivery_profile_json?.example_only && (
+              <p>
+                Example only. Replace this profile with the buyer&apos;s current sheet;
+                these results cannot verify current buyer compliance.
+              </p>
+            )}
+            {job.delivery_profile_json?.notice && <p>{job.delivery_profile_json.notice}</p>}
+            <p>
+              Unknown or unsupported requirements are not verified. A VLM flag is not a
+              photosensitivity certification; a person makes the final decision.
+              {job.reference_master_asset_id
+                ? " VMAF was requested against the supplied reference master."
+                : " VMAF was not run because no reference master was supplied."}
+            </p>
+          </div>
+        )}
         <h3 className="section-title">Analysis coverage</h3>
         <div className="technical-file-checklist">
           <h4>Technical file checklist</h4>

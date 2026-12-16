@@ -9,7 +9,6 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 from app.core.config import get_settings
 from app.db.models import Project
 from app.schemas.reviews import TechnicalCheckStatus
-from app.services.ai.gemini import GeminiProvider
 from app.services.ai.providers import (
     AIProviderError,
     AIProviderInvalidResponse,
@@ -17,6 +16,8 @@ from app.services.ai.providers import (
     AIProviderTimeout,
     AIProviderUnavailable,
     CreativeAssessmentBatch,
+    ai_provider_unavailable_reason,
+    get_ai_provider,
 )
 from app.services.ai.finding_verification import similar_issue_text
 from app.services.rubrics import (
@@ -242,16 +243,16 @@ async def run_creative_effectiveness(
         return _rubric_configuration_incomplete(project.video_type, rubric_version, str(error))
 
     if provider is None:
-        settings = get_settings()
-        if not settings.gemini_api_key:
+        unavailable = ai_provider_unavailable_reason(get_settings())
+        if unavailable is not None:
             return _incomplete(
                 project.video_type,
-                "GEMINI_NOT_CONFIGURED",
-                "Creative effectiveness was not run because Gemini is not configured.",
+                unavailable[0],
+                unavailable[1],
                 project.objective,
                 rubric_version,
             )
-        provider = GeminiProvider()
+        provider = get_ai_provider()
 
     try:
         prompt = build_creative_effectiveness_prompt(project, duration_seconds, rubric_version)

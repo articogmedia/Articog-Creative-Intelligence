@@ -4,7 +4,6 @@ import json
 import logging
 import re
 import time
-from dataclasses import dataclass
 from pathlib import Path
 from typing import AsyncIterator, Sequence
 from urllib.parse import urlsplit
@@ -24,6 +23,7 @@ from app.services.ai.providers import (
     FindingBatch,
     ProviderImage,
     ProviderReference,
+    ProviderVideo,
 )
 
 
@@ -231,11 +231,7 @@ _ATTENTION_RISK_RESPONSE_SCHEMA = {
 }
 
 
-@dataclass(frozen=True)
-class UploadedGeminiVideo:
-    file_name: str
-    file_uri: str
-    mime_type: str
+UploadedGeminiVideo = ProviderVideo
 
 
 class GeminiProvider:

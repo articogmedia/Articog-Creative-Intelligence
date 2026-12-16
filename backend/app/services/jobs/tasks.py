@@ -34,9 +34,15 @@ from app.services.ai.visual_review import (
     load_approved_script,
     run_visual_review,
 )
+from app.services.delivery_qc import (
+    DeliveryQCProfile,
+    run_delivery_qc,
+    run_optional_vmaf_check,
+)
 from app.services.approvals import invalidate_project_approval
 from app.services.jobs.queue import create_celery_app
 from app.services.media.checks import (
+    TechnicalCheckResult,
     TechnicalChecksReport,
     run_technical_checks,
     serialize_check_results,
@@ -138,6 +144,122 @@ def process_review_job(job_id: str) -> None:
                 job.stage = stage
                 job.progress = progress
                 session.commit()
+
+            if job.review_mode == "delivery_qc":
+                update_stage("delivery_qc", 20)
+                profile_data = job.delivery_profile_json
+                if isinstance(profile_data, dict):
+                    try:
+                        profile = DeliveryQCProfile.model_validate_profile(profile_data)
+                    except (ValueError, TypeError):
+                        logger.exception("Stored delivery profile is invalid for review job %s.", job.id)
+                        delivery_report = TechnicalChecksReport(
+                            metadata={},
+                            findings=[],
+                            checks=[
+                                TechnicalCheckResult(
+                                    "delivery_profile",
+                                    "incomplete",
+                                    "Not verified: the pinned buyer profile is invalid.",
+                                    {},
+                                    "DELIVERY_PROFILE_INVALID",
+                                )
+                            ],
+                        )
+                    else:
+                        delivery_metadata, delivery_checks = run_delivery_qc(video_path, profile)
+                        delivery_report = TechnicalChecksReport(
+                            metadata=delivery_metadata,
+                            findings=[],
+                            checks=delivery_checks,
+                        )
+                else:
+                    delivery_report = TechnicalChecksReport(
+                        metadata={},
+                        findings=[],
+                        checks=[
+                            TechnicalCheckResult(
+                                "delivery_profile",
+                                "incomplete",
+                                "Not verified: no buyer profile was pinned to this job.",
+                                {},
+                                "DELIVERY_PROFILE_UNAVAILABLE",
+                            )
+                        ],
+                    )
+
+                if job.reference_master_asset_id:
+                    update_stage("delivery_vmaf", 78)
+                    reference_asset = session.scalar(
+                        select(Asset).where(
+                            Asset.id == job.reference_master_asset_id,
+                            Asset.workspace_id == job.workspace_id,
+                            Asset.project_id == job.project_id,
+                            Asset.category == AssetCategory.REFERENCE_MASTER.value,
+                            Asset.deleted_at.is_(None),
+                        )
+                    )
+                    if reference_asset is None or not reference_asset.validated:
+                        vmaf_check = TechnicalCheckResult(
+                            "delivery_vmaf",
+                            "incomplete",
+                            "Not verified: the supplied reference master is missing or not validated.",
+                            {"reference_supplied": True, "conformant": None},
+                            "REFERENCE_MASTER_UNAVAILABLE",
+                        )
+                    else:
+                        try:
+                            reference_path = _private_asset_path(reference_asset.storage_key)
+                        except ReviewJobProcessingError as error:
+                            vmaf_check = TechnicalCheckResult(
+                                "delivery_vmaf",
+                                "incomplete",
+                                f"Not verified: the supplied reference master is unavailable ({error.error_code}).",
+                                {"reference_supplied": True, "conformant": None},
+                                error.error_code,
+                            )
+                        else:
+                            vmaf_check = run_optional_vmaf_check(
+                                video_path,
+                                reference_path,
+                                get_settings().media_timeout_seconds,
+                            )
+                            if vmaf_check is None:
+                                vmaf_check = TechnicalCheckResult(
+                                    "delivery_vmaf",
+                                    "incomplete",
+                                    "Not verified: a reference master was not available to VMAF.",
+                                    {"reference_supplied": False, "conformant": None},
+                                    "REFERENCE_MASTER_UNAVAILABLE",
+                                )
+                    delivery_report = TechnicalChecksReport(
+                        metadata=delivery_report.metadata,
+                        findings=delivery_report.findings,
+                        checks=[*delivery_report.checks, vmaf_check],
+                    )
+
+                visual_review = incomplete_visual_review(
+                    "DELIVERY_QC_ONLY",
+                    "Visual AI review was not run in Delivery QC mode; buyer delivery checks are separate.",
+                    project,
+                )
+                full_video_assessment = incomplete_full_video_assessment(
+                    project,
+                    job.rubric_version,
+                    "DELIVERY_QC_ONLY",
+                    "Creative and full-video AI reviews were not run in Delivery QC mode.",
+                )
+                _save_report(
+                    session,
+                    job,
+                    asset,
+                    delivery_report,
+                    visual_review,
+                    full_video_assessment.creative_effectiveness,
+                    full_video_assessment,
+                    cost_tracker,
+                )
+                return
 
             report = run_technical_checks(
                 video_path,
@@ -401,6 +523,13 @@ def _save_report(
         job.status = JobStatus.INCOMPLETE.value
         job.stage = "incomplete"
         job.error_code = "QUICK_SCAN_ONLY"
+    elif job.review_mode == "delivery_qc" and (
+        not report.checks
+        or any(check.status != "complete" for check in report.checks)
+    ):
+        job.status = JobStatus.INCOMPLETE.value
+        job.stage = "incomplete"
+        job.error_code = "DELIVERY_QC_NOT_VERIFIED"
     else:
         job.status = JobStatus.COMPLETED.value
         job.stage = "completed"

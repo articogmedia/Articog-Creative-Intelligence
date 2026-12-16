@@ -7,6 +7,7 @@ from sqlalchemy import select
 from app.api.deps import SessionDep, WorkspaceDep
 from app.db.models import Asset, Project, ReviewJob, Rubric
 from app.schemas.reviews import (
+    AssetCategory,
     CreativeDirectorAssessmentUpdate,
     JobStatus,
     ReviewEstimateRead,
@@ -16,6 +17,12 @@ from app.schemas.reviews import (
 )
 from app.services.ai.creative_effectiveness import apply_creative_director_marks
 from app.services.ai.costs import CostConfigurationError, estimate_review_cost
+from app.services.delivery_qc import (
+    DeliveryQCConfigurationError,
+    DeliveryQCProfile,
+    get_delivery_profile,
+    list_delivery_profiles,
+)
 from app.services.audit import record_audit_event
 from app.services.approvals import invalidate_project_approval
 from app.services.jobs.queue import QueueUnavailable, cancel_review, enqueue_review
@@ -24,6 +31,22 @@ from app.services.rubrics import RubricConfigurationError, get_rubric_profile
 
 router = APIRouter(tags=["review jobs"])
 logger = logging.getLogger("articog.api.jobs")
+
+
+@router.get("/delivery-profiles", response_model=list[DeliveryQCProfile])
+def read_delivery_profiles(workspace: WorkspaceDep) -> list[DeliveryQCProfile]:
+    del workspace
+    try:
+        return list_delivery_profiles()
+    except DeliveryQCConfigurationError as error:
+        logger.exception("Could not load delivery QC profiles.")
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "code": "DELIVERY_PROFILE_CONFIGURATION_INVALID",
+                "message": "Delivery QC profiles are not available.",
+            },
+        ) from error
 
 
 @router.get("/jobs/estimate", response_model=ReviewEstimateRead)
@@ -66,6 +89,35 @@ def start_review_job(
     idempotency_key: str = Header(alias="Idempotency-Key", min_length=16, max_length=128),
 ) -> ReviewJob:
     project = get_project(session, workspace.workspace_id, project_id)
+    delivery_profile: DeliveryQCProfile | None = None
+    if payload.review_mode == "delivery_qc":
+        if payload.delivery_profile_id is None:
+            raise HTTPException(
+                status_code=422,
+                detail={"code": "DELIVERY_PROFILE_REQUIRED"},
+            )
+        try:
+            delivery_profile = get_delivery_profile(payload.delivery_profile_id)
+        except FileNotFoundError as error:
+            raise HTTPException(
+                status_code=404,
+                detail={"code": "DELIVERY_PROFILE_NOT_FOUND"},
+            ) from error
+        except DeliveryQCConfigurationError as error:
+            logger.exception("Could not load delivery profile %s.", payload.delivery_profile_id)
+            raise HTTPException(
+                status_code=503,
+                detail={
+                    "code": "DELIVERY_PROFILE_CONFIGURATION_INVALID",
+                    "message": "The selected delivery profile is not valid.",
+                },
+            ) from error
+    elif payload.delivery_profile_id is not None or payload.reference_master_asset_id is not None:
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "DELIVERY_PROFILE_REQUIRES_DELIVERY_QC"},
+        )
+
     existing = session.scalar(
         select(ReviewJob).where(
             ReviewJob.workspace_id == workspace.workspace_id,
@@ -77,6 +129,12 @@ def start_review_job(
             existing.project_id != project.id
             or existing.main_asset_id != str(payload.main_asset_id)
             or existing.review_mode != payload.review_mode
+            or existing.delivery_profile_id != payload.delivery_profile_id
+            or existing.reference_master_asset_id != (
+                str(payload.reference_master_asset_id)
+                if payload.reference_master_asset_id is not None
+                else None
+            )
         ):
             raise HTTPException(status_code=409, detail={"code": "IDEMPOTENCY_KEY_CONFLICT"})
         if existing.status == JobStatus.FAILED.value:
@@ -123,17 +181,36 @@ def start_review_job(
     )
     if not isinstance(duration_seconds, (int, float)) or isinstance(duration_seconds, bool):
         raise HTTPException(status_code=409, detail={"code": "VIDEO_METADATA_UNAVAILABLE"})
-    try:
-        estimate = estimate_review_cost(float(duration_seconds))
-    except (CostConfigurationError, ValueError) as error:
-        logger.exception("Could not configure review cost estimate for project %s.", project.id)
-        raise HTTPException(
-            status_code=503,
-            detail={
-                "code": "REVIEW_COST_CONFIGURATION_INVALID",
-                "message": "Review pricing and cost-limit configuration must be valid before starting a review.",
-            },
-        ) from error
+    if payload.review_mode == "delivery_qc":
+        estimate = None
+    else:
+        try:
+            estimate = estimate_review_cost(float(duration_seconds))
+        except (CostConfigurationError, ValueError) as error:
+            logger.exception("Could not configure review cost estimate for project %s.", project.id)
+            raise HTTPException(
+                status_code=503,
+                detail={
+                    "code": "REVIEW_COST_CONFIGURATION_INVALID",
+                    "message": "Review pricing and cost-limit configuration must be valid before starting a review.",
+                },
+            ) from error
+
+    reference_master: Asset | None = None
+    if payload.reference_master_asset_id is not None:
+        reference_master = session.scalar(
+            select(Asset).where(
+                Asset.id == str(payload.reference_master_asset_id),
+                Asset.workspace_id == workspace.workspace_id,
+                Asset.project_id == project.id,
+                Asset.category == AssetCategory.REFERENCE_MASTER.value,
+                Asset.deleted_at.is_(None),
+            )
+        )
+        if reference_master is None:
+            raise HTTPException(status_code=404, detail={"code": "REFERENCE_MASTER_NOT_FOUND"})
+        if not reference_master.validated:
+            raise HTTPException(status_code=409, detail={"code": "REFERENCE_MASTER_NOT_VALIDATED"})
 
     previous_rubric = session.scalar(
         select(Rubric)
@@ -183,13 +260,20 @@ def start_review_job(
         project_id=project.id,
         main_asset_id=asset.id,
         review_mode=payload.review_mode,
+        delivery_profile_id=delivery_profile.profile_id if delivery_profile else None,
+        delivery_profile_json=(
+            delivery_profile.model_dump(mode="json")
+            if delivery_profile is not None
+            else None
+        ),
+        reference_master_asset_id=reference_master.id if reference_master else None,
         idempotency_key=idempotency_key,
         rubric_version=rubric_version,
         cost_micros=0,
-        cost_currency=estimate.cost_currency,
-        estimated_cost_micros=estimate.estimated_cost_micros,
-        estimated_duration_seconds=estimate.estimated_duration_seconds,
-        cost_limit_micros=estimate.cost_limit_micros,
+        cost_currency=estimate.cost_currency if estimate else "USD",
+        estimated_cost_micros=estimate.estimated_cost_micros if estimate else 0,
+        estimated_duration_seconds=estimate.estimated_duration_seconds if estimate else 0,
+        cost_limit_micros=estimate.cost_limit_micros if estimate else 0,
     )
     session.add(job)
     session.commit()

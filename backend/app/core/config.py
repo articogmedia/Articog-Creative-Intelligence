@@ -2,7 +2,7 @@ from functools import lru_cache
 import json
 from pathlib import Path
 import re
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -57,6 +57,10 @@ class Settings(BaseSettings):
     ffmpeg_bin: str = "ffmpeg"
     ffprobe_bin: str = "ffprobe"
     media_timeout_seconds: int = 120
+    ai_provider: Literal["gemini", "local"] = Field(
+        default="gemini",
+        validation_alias="AI_PROVIDER",
+    )
     gemini_api_key: str = ""
     gemini_model: str = "gemini-3.8-flash"
     gemini_model_prices_json: str = Field(

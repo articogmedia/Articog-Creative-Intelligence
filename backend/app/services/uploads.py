@@ -16,6 +16,7 @@ from app.services.storage import StorageError, StorageFileTooLarge, get_storage_
 
 ALLOWED_EXTENSIONS: dict[AssetCategory, set[str]] = {
     AssetCategory.MAIN_VIDEO: {".mp4", ".mov", ".webm", ".m4v"},
+    AssetCategory.REFERENCE_MASTER: {".mp4", ".mov", ".webm", ".m4v"},
     AssetCategory.APPROVED_SCRIPT: {".pdf", ".doc", ".docx", ".txt"},
     AssetCategory.PRODUCT_REFERENCE_IMAGES: {".jpg", ".jpeg", ".png", ".webp", ".pdf"},
     AssetCategory.CHARACTER_REFERENCE_SHEETS: {".jpg", ".jpeg", ".png", ".webp", ".pdf"},
@@ -82,7 +83,7 @@ async def store_upload(
         )
 
     settings = get_settings()
-    if category == AssetCategory.MAIN_VIDEO:
+    if category in {AssetCategory.MAIN_VIDEO, AssetCategory.REFERENCE_MASTER}:
         max_bytes = settings.max_video_bytes
     elif category == AssetCategory.APPROVED_SCRIPT:
         max_bytes = settings.max_approved_script_bytes

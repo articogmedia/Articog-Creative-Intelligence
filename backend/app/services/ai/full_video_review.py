@@ -35,8 +35,8 @@ from app.services.ai.costs import (
     mark_current_ai_call_cached,
     track_ai_call,
 )
-from app.services.ai.gemini import GeminiProvider, UploadedGeminiVideo
 from app.services.ai.providers import (
+    AIProvider,
     AIProviderError,
     AIProviderInvalidResponse,
     AIProviderRateLimited,
@@ -46,6 +46,9 @@ from app.services.ai.providers import (
     CreativeAssessmentBatch,
     FindingBatch,
     FindingOutput,
+    ProviderVideo,
+    ai_provider_unavailable_reason,
+    get_ai_provider,
 )
 from app.services.ai.finding_verification import (
     apply_verification_result,
@@ -76,8 +79,8 @@ class FullVideoAssessmentProvider(
     pass
 
 
-class _SharedGeminiVideoProvider(FullVideoAssessmentProvider):
-    def __init__(self, provider: GeminiProvider, video: UploadedGeminiVideo) -> None:
+class _SharedProviderVideo(FullVideoAssessmentProvider):
+    def __init__(self, provider: AIProvider, video: ProviderVideo) -> None:
         self.provider = provider
         self.video = video
 
@@ -387,15 +390,17 @@ async def run_full_video_assessments(
             blocked_reason[1],
         )
 
-    gemini = GeminiProvider()
     settings = get_settings()
-    uploaded_video: UploadedGeminiVideo | None = None
+    uploaded_video: ProviderVideo | None = None
+    upload_provider: AIProvider | None = None
     provider: FullVideoAssessmentProvider | None = None
 
-    if settings.gemini_api_key:
+    if ai_provider_unavailable_reason(settings) is None:
+        selected_provider = get_ai_provider()
         try:
-            uploaded_video = await gemini.upload_video(video_path)
-            provider = _SharedGeminiVideoProvider(gemini, uploaded_video)
+            uploaded_video = await selected_provider.upload_video(video_path)
+            upload_provider = selected_provider
+            provider = _SharedProviderVideo(selected_provider, uploaded_video)
             if cache_session is not None and workspace_id is not None:
                 provider = _CachedFullVideoProvider(
                     provider,
@@ -622,11 +627,11 @@ async def run_full_video_assessments(
             attention_risk=attention_risk,
         )
     finally:
-        if uploaded_video is not None:
+        if uploaded_video is not None and upload_provider is not None:
             try:
-                await gemini.delete_uploaded_video(uploaded_video)
+                await upload_provider.delete_uploaded_video(uploaded_video)
             except Exception:
-                logger.exception("Could not delete the temporary Gemini video upload.")
+                logger.exception("Could not delete the temporary provider video upload.")
 
 
 def incomplete_full_video_assessment(
@@ -726,14 +731,15 @@ async def run_order_of_events(
             "not_verified",
         )
     if provider is None:
-        if not get_settings().gemini_api_key:
+        unavailable = ai_provider_unavailable_reason(get_settings())
+        if unavailable is not None:
             return _incomplete(
                 "order_of_events",
-                "GEMINI_NOT_CONFIGURED",
-                "Order-of-events review was not run because Gemini is not configured.",
+                unavailable[0],
+                unavailable[1],
                 "reference_backed",
             )
-        provider = GeminiProvider()
+        provider = get_ai_provider()
     try:
         batch = await provider.generate_full_video_findings(
             build_order_of_events_prompt(project, approved_script, duration_seconds),
@@ -832,14 +838,15 @@ async def run_speech_lip_sync(
             "not_verified",
         )
     if provider is None:
-        if not get_settings().gemini_api_key:
+        unavailable = ai_provider_unavailable_reason(get_settings())
+        if unavailable is not None:
             return _incomplete(
                 "speech_lip_sync",
-                "GEMINI_NOT_CONFIGURED",
-                "Speech and lip-sync review was not run because Gemini is not configured.",
+                unavailable[0],
+                unavailable[1],
                 "reference_backed",
             )
-        provider = GeminiProvider()
+        provider = get_ai_provider()
     try:
         batch = await provider.generate_full_video_findings(
             build_speech_lip_sync_prompt(project, approved_script, duration_seconds),

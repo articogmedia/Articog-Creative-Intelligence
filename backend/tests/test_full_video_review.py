@@ -98,6 +98,7 @@ class FullVideoReviewTests(unittest.IsolatedAsyncioTestCase):
                 side_effect=AssertionError("Full-video findings must not run.")
             )
 
+        fake_provider = FakeGeminiProvider()
         with (
             patch(
                 "app.services.ai.full_video_review.get_settings",
@@ -106,10 +107,7 @@ class FullVideoReviewTests(unittest.IsolatedAsyncioTestCase):
                     gemini_model="test-model",
                 ),
             ),
-            patch(
-                "app.services.ai.full_video_review.GeminiProvider",
-                FakeGeminiProvider,
-            ),
+            patch("app.services.ai.full_video_review.get_ai_provider", return_value=fake_provider),
             patch(
                 "app.services.ai.full_video_review.run_creative_effectiveness",
                 AsyncMock(side_effect=AssertionError("Creative effectiveness must not run.")),
@@ -139,8 +137,8 @@ class FullVideoReviewTests(unittest.IsolatedAsyncioTestCase):
         order_check.assert_not_awaited()
         lip_sync_check.assert_not_awaited()
         transcription_check.assert_not_awaited()
-        FakeGeminiProvider.generate_attention_risk_with_video.assert_awaited_once()
-        FakeGeminiProvider.delete_uploaded_video.assert_awaited_once_with(uploaded)
+        fake_provider.generate_attention_risk_with_video.assert_awaited_once()
+        fake_provider.delete_uploaded_video.assert_awaited_once_with(uploaded)
         self.assertEqual(result.attention_risk.status, TechnicalCheckStatus.COMPLETE)
         self.assertEqual(result.creative_effectiveness.error_code, "QUICK_SCAN_ONLY")
         self.assertEqual(result.reviewers.order_of_events.error_code, "QUICK_SCAN_ONLY")
@@ -297,9 +295,13 @@ class FullVideoReviewTests(unittest.IsolatedAsyncioTestCase):
             def speech_finding(self) -> FindingOutput:
                 return FullVideoReviewTests.speech_finding(self)
 
+        fake_provider = FakeGeminiProvider()
         with (
-            patch("app.services.ai.full_video_review.get_settings", return_value=SimpleNamespace(gemini_api_key="key")),
-            patch("app.services.ai.full_video_review.GeminiProvider", FakeGeminiProvider),
+            patch(
+                "app.services.ai.full_video_review.get_settings",
+                return_value=SimpleNamespace(ai_provider="gemini", gemini_api_key="key"),
+            ),
+            patch("app.services.ai.full_video_review.get_ai_provider", return_value=fake_provider),
             patch(
                 "app.services.ai.full_video_review.extract_audio",
                 side_effect=RuntimeError("ffmpeg unavailable"),

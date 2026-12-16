@@ -7,7 +7,6 @@ from typing import Protocol
 from app.core.config import get_settings
 from app.db.models import Project
 from app.schemas.reviews import TechnicalCheckStatus
-from app.services.ai.gemini import GeminiProvider
 from app.services.ai.providers import (
     AIProviderError,
     AIProviderInvalidResponse,
@@ -16,6 +15,8 @@ from app.services.ai.providers import (
     AIProviderUnavailable,
     AttentionRiskBatch,
     AttentionRiskNote,
+    ai_provider_unavailable_reason,
+    get_ai_provider,
 )
 
 
@@ -88,12 +89,13 @@ async def run_attention_risk(
     provider: AttentionRiskProvider | None = None,
 ) -> AttentionRiskOutcome:
     if provider is None:
-        if not get_settings().gemini_api_key:
+        unavailable = ai_provider_unavailable_reason(get_settings())
+        if unavailable is not None:
             return _incomplete(
-                "GEMINI_NOT_CONFIGURED",
-                "Estimated attention-risk notes were not generated because Gemini is not configured.",
+                unavailable[0],
+                unavailable[1],
             )
-        provider = GeminiProvider()
+        provider = get_ai_provider()
 
     try:
         batch = await provider.generate_attention_risk(

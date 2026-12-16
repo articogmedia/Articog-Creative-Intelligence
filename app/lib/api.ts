@@ -2,6 +2,7 @@ import {
   getVideoTypeId,
   type AssetCategory,
   type ReviewFormData,
+  type ReviewMode,
   type ReviewSubmission,
   type VideoType,
   type VideoTypeId,
@@ -158,7 +159,25 @@ export type ReviewJobResponse = {
   estimated_duration_seconds: number | null;
   cost_limit_micros: number | null;
   check_results_json: TechnicalCheckResponse[];
-  review_mode?: "standard" | "quick_scan";
+  review_mode?: ReviewMode;
+  delivery_profile_id?: string | null;
+  delivery_profile_json?: DeliveryQCProfileResponse | null;
+  reference_master_asset_id?: string | null;
+};
+
+export type DeliveryQCProfileResponse = {
+  profile_id: string;
+  buyer: string;
+  name: string;
+  version: string | null;
+  example_only: boolean;
+  notice: string | null;
+  video: Record<string, unknown>;
+  audio: Record<string, unknown>;
+  subtitles: Record<string, unknown>;
+  captions: Record<string, unknown>;
+  tests: Record<string, unknown>;
+  delivery: Record<string, unknown>;
 };
 
 export type ReviewEstimateResponse = {
@@ -193,6 +212,11 @@ export function saveRubricVersion(
     "POST",
     rubric,
   );
+}
+
+export function getDeliveryQCProfiles(): Promise<DeliveryQCProfileResponse[]> {
+  if (isDemoMode()) return demoUnavailable();
+  return requestJson("/delivery-profiles", "GET");
 }
 
 export type ReviewApprovalResponse = {
@@ -366,7 +390,7 @@ function toApiVideoType(videoType: VideoType): VideoTypeId {
   return getVideoTypeId(videoType);
 }
 
-function toApiAssetCategory(category: AssetCategory): string {
+function toApiAssetCategory(category: AssetCategory | "Reference master"): string {
   return category
     .replaceAll(" ", "_")
     .replaceAll("-", "_")
@@ -419,7 +443,7 @@ async function parseResponse<T>(response: Response): Promise<T> {
 
 function uploadAsset(
   projectId: string,
-  category: AssetCategory,
+  category: AssetCategory | "Reference master",
   file: File,
   idempotencyKey: string,
   onProgress: (percent: number) => void,
@@ -466,13 +490,20 @@ export function startReviewJob(
   projectId: string,
   assetId: string,
   idempotencyKey: string,
-  reviewMode: "standard" | "quick_scan" = "standard",
+  reviewMode: ReviewMode = "standard",
+  deliveryProfileId?: string,
+  referenceMasterAssetId?: string,
 ): Promise<ReviewJobResponse> {
   if (isDemoMode()) return demoUnavailable();
   return requestJson(
     `/projects/${projectId}/jobs`,
     "POST",
-    { main_asset_id: assetId, review_mode: reviewMode },
+    {
+      main_asset_id: assetId,
+      review_mode: reviewMode,
+      delivery_profile_id: deliveryProfileId ?? null,
+      reference_master_asset_id: referenceMasterAssetId ?? null,
+    },
     idempotencyKey,
   );
 }
@@ -498,9 +529,13 @@ export async function submitReview(
     throw new ReviewApiError(DEMO_UNAVAILABLE_MESSAGE, 501, "DEMO_UNAVAILABLE");
   }
   if (!data.videoType) throw new ReviewApiError("Choose a video type before submitting.", 400, "INVALID_SETUP");
+  if (data.reviewMode === "delivery_qc" && !data.deliveryProfileId) {
+    throw new ReviewApiError("Choose a buyer delivery profile.", 400, "DELIVERY_PROFILE_REQUIRED");
+  }
   const submission: ReviewSubmission = {
     ...data,
     videoType: data.videoType,
+    referenceMaster: data.referenceMaster?.map(({ file }) => file),
     assets: Object.fromEntries(
       Object.entries(data.assets).map(([category, assets]) => [
         category,
@@ -527,11 +562,21 @@ export async function submitReview(
     keys.project,
   );
 
-  const files = Object.entries(data.assets).flatMap(([category, categoryAssets]) =>
+  const files: { id: string; category: AssetCategory | "Reference master"; file: File }[] = Object.entries(data.assets).flatMap(([category, categoryAssets]) =>
     categoryAssets.map(({ id, file }) => ({ id, category: category as AssetCategory, file })),
   );
+  if (data.reviewMode === "delivery_qc") {
+    files.push(
+      ...(data.referenceMaster ?? []).map(({ id, file }) => ({
+        id,
+        category: "Reference master" as const,
+        file,
+      })),
+    );
+  }
   let uploadedCount = 0;
   let mainAsset: AssetResponse | null = null;
+  let referenceMasterAsset: AssetResponse | null = null;
   try {
     for (const { id, category, file } of files) {
       const asset = await uploadAsset(
@@ -557,11 +602,21 @@ export async function submitReview(
       if (category === "Main video") {
         mainAsset = asset;
         await validateVideoAsset(asset.id);
+      } else if (category === "Reference master") {
+        referenceMasterAsset = asset;
+        await validateVideoAsset(asset.id);
       }
     }
     if (!mainAsset) throw new ReviewApiError("A main video is required.", 400, "MAIN_VIDEO_REQUIRED");
 
-    const job = await startReviewJob(project.id, mainAsset.id, keys.job, data.reviewMode);
+    const job = await startReviewJob(
+      project.id,
+      mainAsset.id,
+      keys.job,
+      data.reviewMode,
+      data.deliveryProfileId,
+      referenceMasterAsset?.id,
+    );
     if (job.status === "failed") {
       throw new ReviewApiError("The review job was not queued.", 503, job.error_code ?? "JOB_FAILED", job.id);
     }

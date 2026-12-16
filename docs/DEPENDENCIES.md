@@ -6,6 +6,16 @@
 |---|---:|---|---|---|
 | Alembic (`alembic`) | 1.14.1 | MIT | Versioned PostgreSQL schema migrations alongside the existing SQLite migration scripts. | [PyPI metadata](https://pypi.org/project/alembic/1.14.1/), [license](https://github.com/sqlalchemy/alembic/blob/rel_1_14_1/LICENSE) |
 
+## Optional VMAF runtime
+
+VMAF is invoked through the configured FFmpeg binary and is attempted only when a Delivery QC job includes a reference master. It is not a Python package dependency. The score is informational unless a buyer's current sheet supplies an acceptance rule; this spec supplies none.
+
+| Component | Build inspected | License | Purpose | Source |
+|---|---|---|---|---|
+| libvmaf through FFmpeg's `libvmaf` filter | Windows host build `ffmpeg version 9.0.1-full_build-www.gyan.dev`, `libavfilter 12.1.101`, configured with `--enable-libvmaf` (inspected 2026-12-16). The binary does not report the linked libvmaf release/commit, so that component revision is unverified. | BSD-2-Clause-Patent | Optional local comparison of an uploaded master to a supplied reference master. If the deployed FFmpeg lacks the filter, the check is incomplete. | [Netflix VMAF license](https://github.com/Netflix/vmaf/blob/master/LICENSE), [FFmpeg libvmaf filter documentation](https://ffmpeg.org/ffmpeg-filters.html#libvmaf) |
+
+This records the FFmpeg/libvmaf-enabled build inspected in the development environment; it does not assert that every deployment binary uses the same build. Verify the configured FFmpeg build and applicable distribution licenses in each deployment. The VMAF comparison does not certify buyer compliance or approve a video.
+
 ## Local media and OCR dependencies
 
 License and compatibility checks recorded on 2026-12-14, before installation. These components run inference in the local worker; they do not call a paid inference API. First use downloads public model files into the local model cache; keep that cache on private storage and pre-download the files during deployment if workers have no outbound network access.

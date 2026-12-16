@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState, type ChangeEvent } from "react";
 import {
   getProject,
+  getDeliveryQCProfiles,
   getReviewEstimate,
   getRubrics,
   isDemoMode,
@@ -13,6 +14,7 @@ import {
   type SubmissionProgress,
   type SubmissionResult,
   type ReviewEstimateResponse,
+  type DeliveryQCProfileResponse,
   type RubricProfileResponse,
 } from "../lib/api";
 import {
@@ -296,8 +298,11 @@ export default function ReviewWizard({
   onComplete,
 }: ReviewWizardProps) {
   const [rubricProfiles, setRubricProfiles] = useState<RubricProfileResponse[] | null>(null);
+  const [deliveryProfiles, setDeliveryProfiles] = useState<DeliveryQCProfileResponse[] | null>(null);
   const [demoMode, setDemoMode] = useState(false);
   const [rubricError, setRubricError] = useState("");
+  const [deliveryProfileError, setDeliveryProfileError] = useState("");
+  const [referenceMasterError, setReferenceMasterError] = useState("");
   const [validationMessage, setValidationMessage] = useState("");
   const [assetErrors, setAssetErrors] = useState<Partial<Record<AssetCategory, string>>>({});
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
@@ -327,10 +332,22 @@ export default function ReviewWizard({
     }
   }, []);
 
+  const loadDeliveryProfiles = useCallback(async () => {
+    setDeliveryProfileError("");
+    try {
+      setDeliveryProfiles(await getDeliveryQCProfiles());
+    } catch {
+      setDeliveryProfiles(null);
+      setDeliveryProfileError("Buyer delivery profiles could not be loaded.");
+    }
+  }, []);
+
   useEffect(() => {
-    setDemoMode(isDemoMode());
+    const isDemo = isDemoMode();
+    setDemoMode(isDemo);
     void loadRubrics();
-  }, [loadRubrics]);
+    if (!isDemo) void loadDeliveryProfiles();
+  }, [loadDeliveryProfiles, loadRubrics]);
 
   useEffect(() => {
     let active = true;
@@ -482,6 +499,18 @@ export default function ReviewWizard({
   }
 
   async function confirmSetup() {
+    if (data.reviewMode === "delivery_qc") {
+      if (!data.deliveryProfileId || !deliveryProfiles?.some(
+        (profile) => profile.profile_id === data.deliveryProfileId,
+      )) {
+        setFieldErrors((current) => ({
+          ...current,
+          deliveryProfileId: "Choose an available buyer delivery profile.",
+        }));
+        setValidationMessage("Choose a buyer delivery profile before starting Delivery QC.");
+        return;
+      }
+    }
     if (!confirmationChecked) {
       setValidationMessage("Confirm that you have checked the summary before starting.");
       return;
@@ -926,6 +955,105 @@ export default function ReviewWizard({
                     remaining checks stay incomplete. Not a release certificate.
                   </span>
                 </label>
+                <label className="confirmation-checkbox">
+                  <input
+                    type="radio"
+                    name="review-mode"
+                    value="delivery_qc"
+                    checked={data.reviewMode === "delivery_qc"}
+                    onChange={() => onDataChange({ ...data, reviewMode: "delivery_qc" })}
+                  />
+                  <span>
+                    Delivery QC — compare the actual master with a buyer&apos;s delivery sheet.
+                    Unknown requirements remain not verified; this is not approval.
+                  </span>
+                </label>
+                {data.reviewMode === "delivery_qc" && (
+                  <div className="field">
+                    <label htmlFor="delivery-profile">Buyer delivery profile</label>
+                    <select
+                      id="delivery-profile"
+                      className="select"
+                      value={data.deliveryProfileId ?? ""}
+                      aria-invalid={Boolean(fieldError("deliveryProfileId"))}
+                      onChange={(event) => {
+                        updateField("deliveryProfileId", event.target.value || undefined);
+                        setDeliveryProfileError("");
+                      }}
+                    >
+                      <option value="">
+                        {deliveryProfiles === null ? "Profiles unavailable" : "Choose a profile"}
+                      </option>
+                      {deliveryProfiles?.map((profile) => (
+                        <option key={profile.profile_id} value={profile.profile_id}>
+                          {profile.buyer} · {profile.name}
+                        </option>
+                      ))}
+                    </select>
+                    {fieldError("deliveryProfileId") && (
+                      <p className="field-error" role="alert">{fieldError("deliveryProfileId")}</p>
+                    )}
+                    {deliveryProfileError && (
+                      <p className="error-message" role="alert">
+                        {deliveryProfileError}
+                        <button
+                          type="button"
+                          className="text-button"
+                          onClick={() => void loadDeliveryProfiles()}
+                        >
+                          Retry
+                        </button>
+                      </p>
+                    )}
+                    {deliveryProfiles?.find(
+                      (profile) => profile.profile_id === data.deliveryProfileId,
+                    )?.notice && (
+                      <p className="detail-notice" role="note">
+                        {deliveryProfiles.find(
+                          (profile) => profile.profile_id === data.deliveryProfileId,
+                        )?.notice}
+                      </p>
+                    )}
+                    <label htmlFor="reference-master">Optional reference master for VMAF</label>
+                    <input
+                      id="reference-master"
+                      type="file"
+                      accept=".mp4,.mov,.webm,.m4v"
+                      onChange={(event) => {
+                        const file = event.target.files?.[0];
+                        event.target.value = "";
+                        if (!file) return;
+                        const error = getFileError("Main video", file);
+                        setReferenceMasterError(error ?? "");
+                        if (!error) {
+                          updateField("referenceMaster", [{
+                            id: crypto.randomUUID(),
+                            file,
+                          }]);
+                        }
+                      }}
+                    />
+                    {referenceMasterError && (
+                      <p className="field-error" role="alert">{referenceMasterError}</p>
+                    )}
+                    {data.referenceMaster?.map(({ id, file }) => (
+                      <p className="small" key={id}>
+                        {file.name} · {formatFileSize(file.size)}
+                        <button
+                          type="button"
+                          className="text-button"
+                          onClick={() => updateField("referenceMaster", [])}
+                        >
+                          Remove
+                        </button>
+                      </p>
+                    ))}
+                    <p className="small muted">
+                      VMAF runs locally only when this reference is supplied. Its score is
+                      informational unless the current buyer sheet specifies an acceptance rule.
+                    </p>
+                  </div>
+                )}
                 <p className="small muted">
                   The earlier cost estimate is for a standard review. Quick scan makes only one AI pass.
                 </p>

@@ -29,7 +29,6 @@ from app.services.ai.costs import (
     cost_block_reason,
     track_ai_call,
 )
-from app.services.ai.gemini import GeminiProvider
 from app.services.ai.providers import (
     AIProvider,
     AIProviderError,
@@ -37,6 +36,8 @@ from app.services.ai.providers import (
     AIProviderRateLimited,
     AIProviderTimeout,
     AIProviderUnavailable,
+    ai_provider_unavailable_reason,
+    get_ai_provider,
     FindingOutput,
     ProviderImage,
     ProviderReference,
@@ -410,12 +411,13 @@ async def run_visual_review(
             ],
         },
     )
-    if provider is None and not settings.gemini_api_key:
+    unavailable = ai_provider_unavailable_reason(settings) if provider is None else None
+    if unavailable is not None:
         ai_checks = [
             _failed_check(
                 focus,
-                "GEMINI_NOT_CONFIGURED",
-                "This focused visual check requires Gemini, which is not configured.",
+                unavailable[0],
+                unavailable[1],
                 _missing_reference_note(focus, references, project),
             )
             for focus in focuses
@@ -425,7 +427,7 @@ async def run_visual_review(
             local_findings,
         )
     if provider is None:
-        provider = GeminiProvider()
+        provider = get_ai_provider()
 
     check_outcomes: list[VisualCheckOutcome] = [scene_check, *local_checks]
     all_findings: list[FindingOutput] = list(local_findings)

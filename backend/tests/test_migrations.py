@@ -8,6 +8,7 @@ from pathlib import Path
 from sqlalchemy import create_engine, inspect, text
 
 from app.db.migrate_cost_audit import migrate_cost_and_evidence_fields
+from app.db.migrate_delivery_qc import migrate_delivery_qc
 from app.db.migrate_finding_regeneration import migrate_finding_regeneration
 from app.db.migrate_outcome_records import migrate_outcome_records
 from app.db.migrate_retention import migrate_retention_fields
@@ -110,6 +111,39 @@ class ExistingDatabaseMigrationTests(unittest.TestCase):
                     text("SELECT review_mode FROM review_jobs WHERE id = 'legacy-job'")
                 ).scalar_one()
             self.assertEqual(mode, "standard")
+            engine.dispose()
+
+    def test_delivery_qc_migration_adds_nullable_profile_snapshot_fields_idempotently(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="articog-delivery-qc-migration-") as directory:
+            engine = create_engine(f"sqlite:///{(Path(directory) / 'legacy.db').as_posix()}")
+            with engine.begin() as connection:
+                connection.execute(text("CREATE TABLE review_jobs (id VARCHAR(36) PRIMARY KEY)"))
+                connection.execute(text("INSERT INTO review_jobs (id) VALUES ('legacy-job')"))
+
+            migrate_delivery_qc(engine)
+            migrate_delivery_qc(engine)
+
+            columns = {
+                column["name"]
+                for column in inspect(engine).get_columns("review_jobs")
+            }
+            self.assertTrue(
+                {
+                    "delivery_profile_id",
+                    "delivery_profile_json",
+                    "reference_master_asset_id",
+                }.issubset(columns)
+            )
+            with engine.connect() as connection:
+                migrated = connection.execute(
+                    text(
+                        "SELECT delivery_profile_id, delivery_profile_json, "
+                        "reference_master_asset_id FROM review_jobs WHERE id = 'legacy-job'"
+                    )
+                ).one()
+            self.assertIsNone(migrated.delivery_profile_id)
+            self.assertIsNone(migrated.delivery_profile_json)
+            self.assertIsNone(migrated.reference_master_asset_id)
             engine.dispose()
 
     def test_finding_regeneration_fields_migrate_idempotently(self) -> None:

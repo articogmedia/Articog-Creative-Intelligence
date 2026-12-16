@@ -24,6 +24,7 @@ class VideoType(StrEnum):
 
 class AssetCategory(StrEnum):
     MAIN_VIDEO = "main_video"
+    REFERENCE_MASTER = "reference_master"
     APPROVED_SCRIPT = "approved_script"
     PRODUCT_REFERENCE_IMAGES = "product_reference_images"
     CHARACTER_REFERENCE_SHEETS = "character_reference_sheets"
@@ -311,7 +312,9 @@ class TechnicalCheckRead(ApiSchema):
 
 class ReviewJobCreate(ApiSchema):
     main_asset_id: UUID
-    review_mode: Literal["standard", "quick_scan"] = "standard"
+    review_mode: Literal["standard", "quick_scan", "delivery_qc"] = "standard"
+    delivery_profile_id: str | None = Field(default=None, pattern=r"^[a-z0-9][a-z0-9_-]{0,63}$")
+    reference_master_asset_id: UUID | None = None
 
 
 class ReviewEstimateRead(ApiSchema):
@@ -372,7 +375,10 @@ class ReviewJobRead(ApiSchema):
     project_id: UUID
     main_asset_id: UUID
     status: JobStatus
-    review_mode: Literal["standard", "quick_scan"] = "standard"
+    review_mode: Literal["standard", "quick_scan", "delivery_qc"] = "standard"
+    delivery_profile_id: str | None = None
+    delivery_profile_json: dict[str, Any] | None = None
+    reference_master_asset_id: UUID | None = None
     stage: str
     progress: int = Field(ge=0, le=100)
     retry_count: int
@@ -588,7 +594,7 @@ class ClientReportExportLinks(ApiSchema):
 
 class ClientReportResponse(ApiSchema):
     job_status: JobStatus
-    review_mode: Literal["standard", "quick_scan"] = "standard"
+    review_mode: Literal["standard", "quick_scan", "delivery_qc"] = "standard"
     findings: list[ClientReportFinding]
     exports: ClientReportExportLinks
 

@@ -1,0 +1,55 @@
+{
+  "profile_id": "example_only_netflix_excerpt",
+  "buyer": "Example only - Netflix excerpt",
+  "name": "Example delivery checklist",
+  "version": null,
+  "example_only": true,
+  "notice": "Example only, replace with the buyer's current sheet. Always use the current sheet from the buyer, not this document.",
+  "video": {
+    "container": null,
+    "codec": null,
+    "frame_rate_fps": null,
+    "width_px": null,
+    "height_px": null,
+    "aspect_ratio": null,
+    "color_space": null,
+    "color_primaries": null,
+    "color_transfer": null,
+    "hdr_metadata": null
+  },
+  "audio": {
+    "codec": null,
+    "channels": null,
+    "integrated_loudness_lkfs": -27,
+    "loudness_tolerance_lu": 2,
+    "true_peak_max_db_tp": -2
+  },
+  "subtitles": {
+    "format": null,
+    "sync_tolerance_ms": null
+  },
+  "captions": {
+    "format": null,
+    "sync_tolerance_ms": null
+  },
+  "tests": {
+    "black_frames": {
+      "maximum_interval_seconds": null,
+      "pixel_threshold": null,
+      "picture_threshold": null
+    },
+    "freeze_frames": {
+      "maximum_interval_seconds": null,
+      "minimum_detection_seconds": null,
+      "noise_db": null
+    },
+    "flashing_image_test_required": null,
+    "photosensitivity_certification_required": null
+  },
+  "delivery": {
+    "credits_required": null,
+    "localized_versions": null,
+    "required_reports": null,
+    "specialist_inspection_required": null
+  }
+}

@@ -19,6 +19,14 @@ class TimestampedFrame:
 
 
 def probe_video(path: Path) -> dict:
+    return _probe_video(path, include_delivery_metadata=False)
+
+
+def probe_delivery_video(path: Path) -> dict:
+    return _probe_video(path, include_delivery_metadata=True)
+
+
+def _probe_video(path: Path, include_delivery_metadata: bool) -> dict:
     settings = get_settings()
     binary = shutil.which(settings.ffprobe_bin)
     if binary is None:
@@ -32,7 +40,11 @@ def probe_video(path: Path) -> dict:
                 binary,
                 "-v", "error",
                 "-show_entries",
-                "format=duration:stream=codec_type,codec_name,width,height,display_aspect_ratio,avg_frame_rate,r_frame_rate",
+                "format=duration,format_name:"
+                "stream=codec_type,codec_name,width,height,display_aspect_ratio,"
+                "avg_frame_rate,r_frame_rate,color_space,color_transfer,color_primaries,"
+                "channels,channel_layout,start_time,closed_captions:stream_tags=language:"
+                "stream_side_data=side_data_type",
                 "-of", "json",
                 str(path),
             ],
@@ -76,8 +88,9 @@ def probe_video(path: Path) -> dict:
     frame_rate = _parse_frame_rate(video_stream.get("avg_frame_rate"))
     if frame_rate is None:
         frame_rate = _parse_frame_rate(video_stream.get("r_frame_rate"))
-    audio_stream = next((stream for stream in streams if stream.get("codec_type") == "audio"), None)
-    return {
+    audio_streams = [stream for stream in streams if stream.get("codec_type") == "audio"]
+    audio_stream = audio_streams[0] if audio_streams else None
+    result = {
         "duration_seconds": duration,
         "width": width,
         "height": height,
@@ -87,6 +100,89 @@ def probe_video(path: Path) -> dict:
         "audio_codec": audio_stream.get("codec_name") if audio_stream is not None else None,
         "has_audio": audio_stream is not None,
     }
+    if not include_delivery_metadata:
+        return result
+
+    subtitle_streams = [stream for stream in streams if stream.get("codec_type") == "subtitle"]
+    format_data = metadata.get("format", {})
+    side_data = video_stream.get("side_data_list", [])
+    if not isinstance(side_data, list):
+        side_data = []
+    subtitle_start_times = [
+        float(stream["start_time"])
+        for stream in subtitle_streams
+        if _is_number(stream.get("start_time"))
+    ]
+    closed_captions = video_stream.get("closed_captions")
+    if closed_captions == 0 or closed_captions == "0" or closed_captions is False:
+        caption_format = "absent"
+    elif closed_captions == 1 or closed_captions == "1" or closed_captions is True:
+        caption_format = "present"
+    else:
+        caption_format = None
+    video_start_time = (
+        float(video_stream["start_time"])
+        if _is_number(video_stream.get("start_time"))
+        else None
+    )
+    subtitle_start_offsets_ms = (
+        [
+            round((value - video_start_time) * 1000, 3)
+            for value in subtitle_start_times
+        ]
+        if video_start_time is not None
+        else []
+    )
+    result.update(
+        {
+            "format_name": format_data.get("format_name") if isinstance(format_data, dict) else None,
+            "frame_rate_ratio": (
+                video_stream.get("avg_frame_rate")
+                if _parse_frame_rate(video_stream.get("avg_frame_rate")) is not None
+                else video_stream.get("r_frame_rate")
+            ),
+            "aspect_ratio_ratio": (
+                video_stream.get("display_aspect_ratio")
+                if isinstance(video_stream.get("display_aspect_ratio"), str)
+                and video_stream.get("display_aspect_ratio") != "N/A"
+                else f"{width}:{height}"
+            ),
+            "color_space": video_stream.get("color_space"),
+            "color_primaries": video_stream.get("color_primaries"),
+            "color_transfer": video_stream.get("color_transfer"),
+            "hdr_metadata": (
+                ", ".join(
+                    item["side_data_type"]
+                    for item in side_data
+                    if isinstance(item, dict) and isinstance(item.get("side_data_type"), str)
+                )
+                or "none"
+            ),
+            "audio_channels": (
+                int(audio_stream["channels"])
+                if audio_stream is not None and _is_number(audio_stream.get("channels"))
+                else None
+            ),
+            "subtitle_codecs": [
+                str(stream["codec_name"])
+                for stream in subtitle_streams
+                if isinstance(stream.get("codec_name"), str)
+            ],
+            "subtitle_start_offsets_ms": subtitle_start_offsets_ms,
+            "caption_format": caption_format,
+            "caption_start_offsets_ms": [],
+        }
+    )
+    return result
+
+
+def _is_number(value: object) -> bool:
+    if isinstance(value, bool):
+        return False
+    try:
+        return value is not None and math.isfinite(float(value))
+    except (TypeError, ValueError):
+        return False
 
 
 def _parse_frame_rate(value: object) -> float | None:

@@ -147,7 +147,12 @@ def read_client_report(
     mode_note = (
         "<p><strong>Fast triage only; this is never a release certificate.</strong></p>"
         if report.review_mode == "quick_scan"
-        else ""
+        else (
+            "<p><strong>Delivery QC only:</strong> buyer-specific delivery checks are "
+            "not approval. Unknown requirements are not verified; a person makes the final decision.</p>"
+            if report.review_mode == "delivery_qc"
+            else ""
+        )
     )
     export_base = html.escape(
         f"{_proxy_prefix(request)}/api/v1/client-reports/{token}",
