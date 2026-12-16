@@ -1,4 +1,3 @@
-from pathlib import Path
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, status
@@ -15,6 +14,7 @@ from app.schemas.reviews import (
 )
 from app.services.outcomes import hash_file, parse_outcome_csv
 from app.services.projects import get_project
+from app.services.storage import StorageError, get_storage_backend
 
 
 router = APIRouter(tags=["outcomes"])
@@ -125,8 +125,8 @@ def import_outcomes(
         )
 
     try:
-        media_hash = hash_file(Path(asset.storage_key))
-    except OSError as error:
+        media_hash = hash_file(get_storage_backend().local_path(asset.storage_key))
+    except (OSError, StorageError) as error:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail={

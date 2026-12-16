@@ -1,3 +1,6 @@
+import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -5,12 +8,144 @@ from pathlib import Path
 from sqlalchemy import create_engine, inspect, text
 
 from app.db.migrate_cost_audit import migrate_cost_and_evidence_fields
+from app.db.migrate_finding_regeneration import migrate_finding_regeneration
 from app.db.migrate_outcome_records import migrate_outcome_records
 from app.db.migrate_retention import migrate_retention_fields
+from app.db.migrate_review_mode import migrate_review_mode
 from app.db.migrate_technical_checks import migrate_technical_checks
 
 
 class ExistingDatabaseMigrationTests(unittest.TestCase):
+    def test_sqlite_initializer_keeps_existing_additive_migrations(self) -> None:
+        backend_root = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory(prefix="articog-sqlite-init-tests-") as directory:
+            database_path = Path(directory) / "initialized.db"
+            environment = os.environ.copy()
+            environment["DATABASE_URL"] = f"sqlite:///{database_path.as_posix()}"
+            result = subprocess.run(
+                [sys.executable, "-m", "app.db.init_db"],
+                cwd=backend_root,
+                env=environment,
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            engine = create_engine(environment["DATABASE_URL"])
+            self.assertIn("review_jobs", inspect(engine).get_table_names())
+            self.assertIn("client_report_links", inspect(engine).get_table_names())
+            self.assertIn(
+                "review_mode",
+                {column["name"] for column in inspect(engine).get_columns("review_jobs")},
+            )
+            engine.dispose()
+
+    def test_alembic_postgresql_schema_revisions_upgrade_and_downgrade_on_sqlite(self) -> None:
+        backend_root = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory(prefix="articog-alembic-tests-") as directory:
+            database_path = Path(directory) / "alembic.db"
+            environment = os.environ.copy()
+            environment["DATABASE_URL"] = f"sqlite:///{database_path.as_posix()}"
+            upgrade = subprocess.run(
+                [sys.executable, "-m", "alembic", "upgrade", "head"],
+                cwd=backend_root,
+                env=environment,
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+            )
+            self.assertEqual(upgrade.returncode, 0, upgrade.stderr)
+
+            engine = create_engine(environment["DATABASE_URL"])
+            self.assertIn("review_jobs", inspect(engine).get_table_names())
+            self.assertIn("client_report_links", inspect(engine).get_table_names())
+            self.assertIn(
+                "review_mode",
+                {column["name"] for column in inspect(engine).get_columns("review_jobs")},
+            )
+            engine.dispose()
+
+            check = subprocess.run(
+                [sys.executable, "-m", "alembic", "check"],
+                cwd=backend_root,
+                env=environment,
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+            )
+            self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
+
+            downgrade = subprocess.run(
+                [sys.executable, "-m", "alembic", "downgrade", "base"],
+                cwd=backend_root,
+                env=environment,
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+            )
+            self.assertEqual(downgrade.returncode, 0, downgrade.stderr)
+            engine = create_engine(environment["DATABASE_URL"])
+            self.assertNotIn("review_jobs", inspect(engine).get_table_names())
+            self.assertNotIn("client_report_links", inspect(engine).get_table_names())
+            engine.dispose()
+
+    def test_review_mode_migration_defaults_existing_jobs_to_standard(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="articog-review-mode-migration-") as directory:
+            engine = create_engine(f"sqlite:///{(Path(directory) / 'legacy.db').as_posix()}")
+            with engine.begin() as connection:
+                connection.execute(text("CREATE TABLE review_jobs (id VARCHAR(36) PRIMARY KEY)"))
+                connection.execute(text("INSERT INTO review_jobs (id) VALUES ('legacy-job')"))
+
+            migrate_review_mode(engine)
+            migrate_review_mode(engine)
+
+            columns = {column["name"] for column in inspect(engine).get_columns("review_jobs")}
+            self.assertIn("review_mode", columns)
+            with engine.connect() as connection:
+                mode = connection.execute(
+                    text("SELECT review_mode FROM review_jobs WHERE id = 'legacy-job'")
+                ).scalar_one()
+            self.assertEqual(mode, "standard")
+            engine.dispose()
+
+    def test_finding_regeneration_fields_migrate_idempotently(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="articog-regeneration-migration-tests-") as directory:
+            engine = create_engine(f"sqlite:///{(Path(directory) / 'legacy.db').as_posix()}")
+            with engine.begin() as connection:
+                connection.execute(
+                    text(
+                        "CREATE TABLE findings (id VARCHAR(36) PRIMARY KEY)"
+                    )
+                )
+                connection.execute(
+                    text("INSERT INTO findings (id) VALUES ('legacy-finding')")
+                )
+
+            migrate_finding_regeneration(engine)
+            migrate_finding_regeneration(engine)
+
+            columns = {
+                column["name"]
+                for column in inspect(engine).get_columns("findings")
+            }
+            self.assertTrue(
+                {"ai_generated_shot", "regeneration_prompt"}.issubset(columns)
+            )
+            with engine.connect() as connection:
+                migrated = connection.execute(
+                    text(
+                        "SELECT ai_generated_shot, regeneration_prompt "
+                        "FROM findings WHERE id = 'legacy-finding'"
+                    )
+                ).one()
+            self.assertFalse(migrated.ai_generated_shot)
+            self.assertIsNone(migrated.regeneration_prompt)
+            engine.dispose()
+
     def test_cost_and_reviewer_evidence_fields_migrate_idempotently(self) -> None:
         with tempfile.TemporaryDirectory(prefix="articog-cost-migration-tests-") as directory:
             engine = create_engine(f"sqlite:///{(Path(directory) / 'legacy.db').as_posix()}")

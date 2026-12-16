@@ -141,6 +141,44 @@ def get_rubric_profile(rubric_id: str, version: int | None = None) -> RubricProf
     return max(profiles, key=lambda profile: profile.version)
 
 
+def save_new_rubric_version(rubric: RubricProfile) -> RubricProfile:
+    validated = RubricProfile.model_validate(rubric.model_dump(mode="json"))
+    current_versions = [
+        profile.version
+        for profile in list_rubric_profiles()
+        if profile.rubric_id == validated.rubric_id
+    ]
+    next_profile = validated.model_copy(
+        update={"version": max(current_versions, default=0) + 1}
+    )
+    path = _RUBRIC_DIRECTORY / f"{next_profile.rubric_id}.v{next_profile.version}.json"
+    try:
+        with path.open("x", encoding="utf-8") as output:
+            output.write(next_profile.model_dump_json(indent=2))
+            output.write("\n")
+    except FileExistsError as error:
+        raise RubricConfigurationError(
+            f"Rubric version {next_profile.rubric_id} v{next_profile.version} already exists."
+        ) from error
+    except OSError as error:
+        path.unlink(missing_ok=True)
+        raise RubricConfigurationError("The new rubric version could not be saved.") from error
+
+    _load_rubric_profiles.cache_clear()
+    try:
+        return load_rubric_file(path)
+    except RubricConfigurationError:
+        path.unlink(missing_ok=True)
+        _load_rubric_profiles.cache_clear()
+        raise
+
+
+def remove_rubric_version(rubric_id: str, version: int) -> None:
+    path = _RUBRIC_DIRECTORY / f"{rubric_id}.v{version}.json"
+    path.unlink(missing_ok=True)
+    _load_rubric_profiles.cache_clear()
+
+
 def objective_profile_key(objective: str) -> str:
     normalized = objective.strip().casefold()
     return {

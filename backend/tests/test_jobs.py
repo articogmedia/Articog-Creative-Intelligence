@@ -84,7 +84,12 @@ class ReviewJobProcessingTests(unittest.TestCase):
         Base.metadata.drop_all(bind=self.engine)
         Base.metadata.create_all(bind=self.engine)
 
-    def _create_job(self, source: Path | None, video_type: str = VideoType.META_AD.value) -> tuple[str, Path]:
+    def _create_job(
+        self,
+        source: Path | None,
+        video_type: str = VideoType.META_AD.value,
+        review_mode: str = "standard",
+    ) -> tuple[str, Path]:
         storage_path = self.private_root / "workspace" / str(uuid4()) / "video.mp4"
         storage_path.parent.mkdir(parents=True, exist_ok=True)
         if source is not None:
@@ -123,6 +128,7 @@ class ReviewJobProcessingTests(unittest.TestCase):
                 project_id=project.id,
                 main_asset_id=asset.id,
                 idempotency_key="job-key-000000001",
+                review_mode=review_mode,
             )
             session.add(job)
             session.commit()
@@ -212,6 +218,43 @@ class ReviewJobProcessingTests(unittest.TestCase):
                 select(func.count(Finding.id)).where(Finding.job_id == job_id)
             )
             self.assertEqual(repeated_count, finding_count)
+
+    def test_quick_scan_skips_visual_checks_and_records_remaining_checks_incomplete(self) -> None:
+        job_id, _ = self._create_job(
+            source=self.videos["clean"],
+            review_mode="quick_scan",
+        )
+        with patch.object(
+            tasks,
+            "run_visual_review",
+            side_effect=AssertionError("Quick scan must not run visual review."),
+        ):
+            self._run_task(job_id)
+
+        with self.session_factory() as session:
+            job = session.get(ReviewJob, job_id)
+            self.assertIsNotNone(job)
+            self.assertEqual(job.status, JobStatus.INCOMPLETE.value)
+            self.assertEqual(job.stage, "incomplete")
+            self.assertEqual(job.error_code, "QUICK_SCAN_ONLY")
+            results = {result["check_id"]: result for result in job.check_results_json}
+            self.assertEqual(len(results), len(job.check_results_json))
+            self.assertEqual(results["visual_review"]["status"], "incomplete")
+            self.assertEqual(results["visual_review"]["error_code"], "QUICK_SCAN_ONLY")
+            self.assertEqual(results["attention_risk"]["status"], "incomplete")
+            self.assertEqual(
+                results["attention_risk"]["error_code"],
+                "GEMINI_NOT_CONFIGURED",
+            )
+            for check_id in (
+                "creative_effectiveness",
+                "visual_country_details",
+                "order_of_events",
+                "speech_lip_sync",
+                "speech_transcription",
+            ):
+                with self.subTest(check_id=check_id):
+                    self.assertEqual(results[check_id]["status"], "incomplete")
 
     def test_visual_findings_are_saved_with_model_observation_evidence(self) -> None:
         job_id, _ = self._create_job(source=self.videos["clean"])

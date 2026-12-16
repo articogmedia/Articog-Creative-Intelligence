@@ -43,6 +43,12 @@ class Settings(BaseSettings):
     )
     asset_signing_secret: str = ""
     private_storage_dir: str = "./private_assets"
+    storage_backend: str = Field(default="local", min_length=1)
+    malware_scan_enabled: bool = False
+    malware_scanner: str = Field(default="clamav", min_length=1)
+    clamav_host: str = Field(default="127.0.0.1", min_length=1)
+    clamav_port: int = Field(default=3310, ge=1, le=65535)
+    clamav_timeout_seconds: float = Field(default=30.0, gt=0)
     max_video_bytes: int = 2 * 1024 * 1024 * 1024
     max_reference_bytes: int = 25 * 1024 * 1024
     max_visual_reference_file_bytes: int = 5 * 1024 * 1024

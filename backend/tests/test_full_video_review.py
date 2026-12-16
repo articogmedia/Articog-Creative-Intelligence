@@ -61,6 +61,92 @@ class FullVideoReviewTests(unittest.IsolatedAsyncioTestCase):
             ],
         )
 
+    async def test_attention_risk_only_leaves_other_assessments_incomplete(self) -> None:
+        uploaded = UploadedGeminiVideo(
+            "files/uploaded-video",
+            "https://generativelanguage.googleapis.com/v1beta/files/uploaded-video",
+            "video/mp4",
+        )
+        dimensions = (
+            "hook_timing",
+            "information_density",
+            "repetitive_beats",
+            "payoff",
+            "share_rewatch",
+        )
+        attention_batch = AttentionRiskBatch(
+            notes=[
+                AttentionRiskNote(
+                    dimension=dimension,
+                    assessment="unclear",
+                    start_seconds=1.0,
+                    end_seconds=2.0,
+                    observation=f"Qualitative note for {dimension}.",
+                )
+                for dimension in dimensions
+            ]
+        )
+
+        class FakeGeminiProvider:
+            upload_video = AsyncMock(return_value=uploaded)
+            delete_uploaded_video = AsyncMock()
+            generate_attention_risk_with_video = AsyncMock(return_value=attention_batch)
+            generate_creative_assessment_with_video = AsyncMock(
+                side_effect=AssertionError("Creative assessment must not run.")
+            )
+            generate_full_video_findings_with_video = AsyncMock(
+                side_effect=AssertionError("Full-video findings must not run.")
+            )
+
+        with (
+            patch(
+                "app.services.ai.full_video_review.get_settings",
+                return_value=SimpleNamespace(
+                    gemini_api_key="test-key",
+                    gemini_model="test-model",
+                ),
+            ),
+            patch(
+                "app.services.ai.full_video_review.GeminiProvider",
+                FakeGeminiProvider,
+            ),
+            patch(
+                "app.services.ai.full_video_review.run_creative_effectiveness",
+                AsyncMock(side_effect=AssertionError("Creative effectiveness must not run.")),
+            ) as creative_check,
+            patch(
+                "app.services.ai.full_video_review.run_order_of_events",
+                AsyncMock(side_effect=AssertionError("Order of events must not run.")),
+            ) as order_check,
+            patch(
+                "app.services.ai.full_video_review.run_speech_lip_sync",
+                AsyncMock(side_effect=AssertionError("Lip-sync review must not run.")),
+            ) as lip_sync_check,
+            patch(
+                "app.services.ai.full_video_review.run_speech_transcription",
+                AsyncMock(side_effect=AssertionError("Transcription must not run.")),
+            ) as transcription_check,
+        ):
+            result = await run_full_video_assessments(
+                Path("video.mp4"),
+                10.0,
+                self.project,
+                "Approved spoken line.",
+                attention_risk_only=True,
+            )
+
+        creative_check.assert_not_awaited()
+        order_check.assert_not_awaited()
+        lip_sync_check.assert_not_awaited()
+        transcription_check.assert_not_awaited()
+        FakeGeminiProvider.generate_attention_risk_with_video.assert_awaited_once()
+        FakeGeminiProvider.delete_uploaded_video.assert_awaited_once_with(uploaded)
+        self.assertEqual(result.attention_risk.status, TechnicalCheckStatus.COMPLETE)
+        self.assertEqual(result.creative_effectiveness.error_code, "QUICK_SCAN_ONLY")
+        self.assertEqual(result.reviewers.order_of_events.error_code, "QUICK_SCAN_ONLY")
+        self.assertEqual(result.reviewers.speech_lip_sync.error_code, "QUICK_SCAN_ONLY")
+        self.assertEqual(result.reviewers.speech_transcription.error_code, "QUICK_SCAN_ONLY")
+
     async def test_cost_limit_stops_following_full_video_checks(self) -> None:
         job = SimpleNamespace(
             id="job-id",

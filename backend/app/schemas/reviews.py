@@ -300,6 +300,7 @@ class TechnicalCheckRead(ApiSchema):
 
 class ReviewJobCreate(ApiSchema):
     main_asset_id: UUID
+    review_mode: Literal["standard", "quick_scan"] = "standard"
 
 
 class ReviewEstimateRead(ApiSchema):
@@ -360,6 +361,7 @@ class ReviewJobRead(ApiSchema):
     project_id: UUID
     main_asset_id: UUID
     status: JobStatus
+    review_mode: Literal["standard", "quick_scan"] = "standard"
     stage: str
     progress: int = Field(ge=0, le=100)
     retry_count: int
@@ -480,6 +482,8 @@ class FindingRead(ApiSchema):
     title: str
     description: str
     suggested_fix: str = Field(min_length=1)
+    ai_generated_shot: bool = False
+    regeneration_prompt: str | None = Field(default=None, max_length=4000)
     confidence: float = Field(ge=0, le=1)
     rubric_version: int = Field(ge=1)
     human_verification_required: bool = False
@@ -494,6 +498,25 @@ class FindingRead(ApiSchema):
     evidence: list[Evidence]
 
 
+class FindingRegenerationUpdate(ApiSchema):
+    ai_generated_shot: bool = Field(strict=True)
+    regeneration_prompt: str | None = Field(default=None, max_length=4000)
+
+    @model_validator(mode="after")
+    def validate_prompt_visibility(self) -> "FindingRegenerationUpdate":
+        if self.regeneration_prompt is not None:
+            self.regeneration_prompt = self.regeneration_prompt.strip() or None
+        if not self.ai_generated_shot and self.regeneration_prompt is not None:
+            raise ValueError("A regeneration prompt is only allowed for an AI-generated shot.")
+        return self
+
+
+class FindingRegenerationRead(ApiSchema):
+    finding_id: UUID
+    ai_generated_shot: bool
+    regeneration_prompt: str | None = Field(default=None, max_length=4000)
+
+
 class FindingsCoverage(ApiSchema):
     available: bool
     percent: float | None = Field(default=None, ge=0, le=100)
@@ -505,6 +528,58 @@ class FindingsResponse(ApiSchema):
     job_id: UUID
     findings: list[FindingRead]
     coverage: FindingsCoverage
+
+
+class ClientReportLinkCreate(ApiSchema):
+    expires_in_hours: int = Field(default=168, ge=1, le=720)
+
+
+class ClientReportLinkCreated(ApiSchema):
+    id: UUID
+    token: str
+    expires_at: datetime
+
+
+class ClientReportLinkRead(ApiSchema):
+    id: UUID
+    expires_at: datetime
+    revoked_at: datetime | None
+    created_at: datetime
+
+
+class ClientReportLinksResponse(ApiSchema):
+    links: list[ClientReportLinkRead]
+
+
+class ClientReportEvidence(ApiSchema):
+    start_seconds: float
+    end_seconds: float
+    evidence_class: Literal["A", "B"]
+    quote_or_observation: str
+
+
+class ClientReportFinding(ApiSchema):
+    finding_id: UUID
+    category: Literal["technical", "visual", "review"]
+    severity: FindingSeverity
+    confidence: float = Field(ge=0, le=1)
+    description: str
+    suggested_fix: str
+    ai_generated_shot: bool = False
+    regeneration_prompt: str | None = None
+    evidence: list[ClientReportEvidence]
+
+
+class ClientReportExportLinks(ApiSchema):
+    json_url: str = Field(alias="json")
+    csv_url: str = Field(alias="csv")
+
+
+class ClientReportResponse(ApiSchema):
+    job_status: JobStatus
+    review_mode: Literal["standard", "quick_scan"] = "standard"
+    findings: list[ClientReportFinding]
+    exports: ClientReportExportLinks
 
 
 class ReviewerDecisionUpdate(ApiSchema):

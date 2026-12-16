@@ -1,7 +1,10 @@
 import csv
+from datetime import datetime, timedelta, timezone
 from io import StringIO
+import json
 import os
 from pathlib import Path
+import shutil
 import tempfile
 import unittest
 from urllib.parse import parse_qs, urlsplit
@@ -24,7 +27,7 @@ from app.db import models  # noqa: F401
 from app.db.models import Asset, ConsentRecord, EvidenceRecord, Finding, ReviewerDecision, ReviewJob, User
 from app.db.session import SessionLocal, engine
 from app.api.routes.findings import _safe_csv_cell
-from app.main import app
+from app.main import _safe_log_path, app
 from app.services.ai.providers import (
     AIProviderInvalidResponse,
     AIProviderRateLimited,
@@ -38,6 +41,7 @@ from app.services.ai.providers import (
 from app.services.ai.gemini import GeminiProvider
 from app.services.auth import hash_password
 from app.services.rubrics import get_rubric_profile
+import app.services.rubrics as rubric_service
 
 TEST_PASSWORD = "Correct-Horse-Battery"
 TEST_PASSWORD_HASH = hash_password(TEST_PASSWORD)
@@ -150,6 +154,72 @@ class ReviewApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 201, response.text)
         return response.json()
 
+    def create_client_report_job(self, suffix: str, description: str) -> tuple[str, str]:
+        project = self.create_project(f"client-report-project-{suffix}")
+        with SessionLocal() as session:
+            asset = Asset(
+                workspace_id="workspace-a",
+                project_id=project["id"],
+                idempotency_key=f"client-report-asset-{suffix}",
+                category="main_video",
+                original_filename="review.mp4",
+                storage_key=str(Path(test_root.name) / f"client-report-{suffix}.mp4"),
+                media_type="video/mp4",
+                size_bytes=1,
+                version=1,
+                validated=True,
+            )
+            session.add(asset)
+            session.flush()
+            job = ReviewJob(
+                workspace_id="workspace-a",
+                project_id=project["id"],
+                main_asset_id=asset.id,
+                idempotency_key=f"client-report-job-{suffix}",
+                status="completed",
+            )
+            session.add(job)
+            session.flush()
+            finding = Finding(
+                workspace_id="workspace-a",
+                job_id=job.id,
+                dedupe_key=f"client-report-dedupe-{suffix}",
+                code="CLIENT_REPORT_TEST",
+                category="visual",
+                severity="must_fix",
+                title="Client report fixture",
+                description=description,
+                suggested_fix="Review the timestamped evidence.",
+                confidence=0.9,
+                ai_generated_shot=True,
+                regeneration_prompt="Optional regeneration guidance.",
+            )
+            session.add(finding)
+            session.flush()
+            session.add(
+                EvidenceRecord(
+                    workspace_id="workspace-a",
+                    finding_id=finding.id,
+                    start_seconds=1.5,
+                    end_seconds=2.5,
+                    evidence_type="model_observation",
+                    evidence_class="B",
+                    quote_or_observation="The product is obscured.",
+                )
+            )
+            session.add(
+                ReviewerDecision(
+                    workspace_id="workspace-a",
+                    finding_id=finding.id,
+                    reviewer_id=self.reviewer_user_id,
+                    reviewer_user_id=self.reviewer_user_id,
+                    decision="rejected",
+                    comment="Private internal decision note.",
+                )
+            )
+            session.commit()
+            return job.id, finding.id
+
     def test_api_health_and_docs_require_a_user_session(self) -> None:
         unauthenticated = TestClient(app)
         try:
@@ -180,6 +250,88 @@ class ReviewApiTests(unittest.TestCase):
         self.assertEqual(set(profiles), {"meta_ad", "brand_film"})
         self.assertEqual(profiles["meta_ad"]["version"], 1)
         self.assertEqual(sum(item["weight"] for item in profiles["meta_ad"]["criteria"]), 100)
+
+    def test_rubric_versions_are_immutable_validated_and_audited(self) -> None:
+        unauthenticated = TestClient(app)
+        try:
+            self.assertEqual(
+                unauthenticated.post(
+                    "/api/v1/rubrics/meta_ad/versions",
+                    json=get_rubric_profile("meta_ad").model_dump(mode="json"),
+                ).status_code,
+                401,
+            )
+        finally:
+            unauthenticated.close()
+
+        with tempfile.TemporaryDirectory(prefix="articog-rubric-api-") as directory:
+            rubric_directory = Path(directory)
+            source_directory = Path(rubric_service.__file__).resolve().parents[1] / "rubrics"
+            for rubric_id in ("meta_ad", "brand_film"):
+                shutil.copyfile(
+                    source_directory / f"{rubric_id}.v1.json",
+                    rubric_directory / f"{rubric_id}.v1.json",
+                )
+            rubric_service._load_rubric_profiles.cache_clear()
+            try:
+                with patch.object(rubric_service, "_RUBRIC_DIRECTORY", rubric_directory):
+                    submitted = get_rubric_profile("meta_ad").model_dump(mode="json")
+                    submitted["criteria"][0]["weight"] -= 1
+                    submitted["criteria"][1]["weight"] += 1
+                    response = self.reviewer_client.post(
+                        "/api/v1/rubrics/meta_ad/versions",
+                        headers=self.auth,
+                        json=submitted,
+                    )
+                    self.assertEqual(response.status_code, 201, response.text)
+                    self.assertEqual(response.json()["version"], 2)
+                    self.assertEqual(
+                        sum(item["weight"] for item in response.json()["criteria"]),
+                        100,
+                    )
+                    self.assertTrue((rubric_directory / "meta_ad.v1.json").is_file())
+                    self.assertTrue((rubric_directory / "meta_ad.v2.json").is_file())
+                    with SessionLocal() as session:
+                        event = session.scalar(
+                            select(models.AuditLog).where(
+                                models.AuditLog.action == "rubric.version_created",
+                                models.AuditLog.entity_id == "meta_ad.v2",
+                            )
+                        )
+                        self.assertIsNotNone(event)
+                        self.assertEqual(event.workspace_id, "workspace-a")
+                        self.assertEqual(event.actor_user_id, self.reviewer_user_id)
+
+                    self.assertEqual(
+                        self.editor_client.post(
+                            "/api/v1/rubrics/meta_ad/versions",
+                            headers=self.auth,
+                            json=submitted,
+                        ).status_code,
+                        403,
+                    )
+                    invalid = dict(submitted)
+                    invalid["criteria"] = [dict(item) for item in submitted["criteria"]]
+                    invalid["criteria"][0]["weight"] += 1
+                    invalid_response = self.client.post(
+                        "/api/v1/rubrics/meta_ad/versions",
+                        headers=self.auth,
+                        json=invalid,
+                    )
+                    self.assertEqual(invalid_response.status_code, 422)
+                    duplicate_ids = dict(submitted)
+                    duplicate_ids["criteria"] = [
+                        dict(item) for item in submitted["criteria"]
+                    ]
+                    duplicate_ids["criteria"][1]["id"] = duplicate_ids["criteria"][0]["id"]
+                    duplicate_response = self.client.post(
+                        "/api/v1/rubrics/meta_ad/versions",
+                        headers=self.auth,
+                        json=duplicate_ids,
+                    )
+                    self.assertEqual(duplicate_response.status_code, 422)
+            finally:
+                rubric_service._load_rubric_profiles.cache_clear()
 
     def test_login_cookie_logout_and_login_rate_limit(self) -> None:
         client = TestClient(app)
@@ -576,6 +728,24 @@ class ReviewApiTests(unittest.TestCase):
         self.assertFalse(project_rows[missing_creative_project["id"]]["latest_job_ready_for_review"])
         self.assertFalse(project_rows[blocker_project["id"]]["latest_job_ready_for_review"])
         self.assertNotIn(other_workspace_project["id"], project_rows)
+        with SessionLocal() as session:
+            ready_job = session.scalar(
+                select(ReviewJob).where(ReviewJob.project_id == ready_project["id"])
+            )
+            self.assertIsNotNone(ready_job)
+            ready_job.review_mode = "quick_scan"
+            session.commit()
+            ready_job_id = ready_job.id
+        quick_scan_rows = {
+            row["id"]: row
+            for row in self.client.get("/api/v1/projects", headers=self.auth).json()
+        }
+        self.assertFalse(quick_scan_rows[ready_project["id"]]["latest_job_ready_for_review"])
+        approval_response = self.client.post(
+            f"/api/v1/jobs/{ready_job_id}/approval",
+            headers=self.auth,
+        )
+        self.assertEqual(approval_response.status_code, 409)
 
     def test_ready_status_requires_verified_references_rights_and_no_unresolved_gates(self) -> None:
         project = self.create_project("readiness-gates-project-0001")
@@ -1390,6 +1560,21 @@ class ReviewApiTests(unittest.TestCase):
                 1,
             )
 
+        with patch("app.api.routes.jobs.enqueue_review", return_value="quick-scan-task"):
+            quick_scan_job = self.client.post(
+                f"/api/v1/projects/{project['id']}/jobs",
+                headers={**self.auth, "Idempotency-Key": "quick-scan-job-key-0001"},
+                json={"main_asset_id": asset["id"], "review_mode": "quick_scan"},
+            )
+        self.assertEqual(quick_scan_job.status_code, 202, quick_scan_job.text)
+        self.assertEqual(quick_scan_job.json()["review_mode"], "quick_scan")
+        conflicting_mode = self.client.post(
+            f"/api/v1/projects/{project['id']}/jobs",
+            headers={**self.auth, "Idempotency-Key": "quick-scan-job-key-0001"},
+            json={"main_asset_id": asset["id"], "review_mode": "standard"},
+        )
+        self.assertEqual(conflicting_mode.status_code, 409)
+
         retained = self.client.delete(f"/api/v1/assets/{asset['id']}", headers=self.auth)
         self.assertEqual(retained.status_code, 409)
 
@@ -1680,6 +1865,8 @@ class ReviewApiTests(unittest.TestCase):
         self.assertEqual(finding_read["category"], "technical")
         self.assertEqual(finding_read["rubric_version"], 1)
         self.assertEqual(finding_read["suggested_fix"], "Review the interval.")
+        self.assertFalse(finding_read["ai_generated_shot"])
+        self.assertIsNone(finding_read["regeneration_prompt"])
         self.assertEqual(finding_read["confidence"], 1.0)
         self.assertEqual(finding_read["verification_status"], "not_required")
         self.assertEqual(finding_read["verification_source"], "original")
@@ -1697,6 +1884,68 @@ class ReviewApiTests(unittest.TestCase):
         self.assertEqual(speech_read["category"], "review")
         self.assertTrue(speech_read["human_verification_required"])
         self.assertEqual(visual_read["evidence"][0]["start_seconds"], 2.5)
+
+        regeneration_path = f"/api/v1/findings/{finding_read['id']}/regeneration"
+        invalid_prompt = self.reviewer_client.patch(
+            regeneration_path,
+            headers=self.auth,
+            json={
+                "ai_generated_shot": False,
+                "regeneration_prompt": "Do not show this unless the shot is AI-generated.",
+            },
+        )
+        self.assertEqual(invalid_prompt.status_code, 422)
+        self.assertEqual(
+            self.editor_client.patch(
+                regeneration_path,
+                headers=self.auth,
+                json={"ai_generated_shot": True, "regeneration_prompt": "Model: Seedance"},
+            ).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.other_client.patch(
+                regeneration_path,
+                headers=self.auth,
+                json={"ai_generated_shot": True, "regeneration_prompt": "Model: Seedance"},
+            ).status_code,
+            404,
+        )
+        with TestClient(app) as anonymous_client:
+            self.assertEqual(
+                anonymous_client.patch(
+                    regeneration_path,
+                    json={"ai_generated_shot": True, "regeneration_prompt": "Model: Seedance"},
+                ).status_code,
+                401,
+            )
+        prompt = (
+            "Model: Seedance\nReference assets: bottle-front.png\n"
+            "Constraints: Preserve logo placement; do not alter product claims."
+        )
+        saved_regeneration = self.reviewer_client.patch(
+            regeneration_path,
+            headers=self.auth,
+            json={"ai_generated_shot": True, "regeneration_prompt": prompt},
+        )
+        self.assertEqual(saved_regeneration.status_code, 200, saved_regeneration.text)
+        self.assertTrue(saved_regeneration.json()["ai_generated_shot"])
+        self.assertEqual(saved_regeneration.json()["regeneration_prompt"], prompt)
+        cleared_regeneration = self.reviewer_client.patch(
+            regeneration_path,
+            headers=self.auth,
+            json={"ai_generated_shot": False},
+        )
+        self.assertEqual(cleared_regeneration.status_code, 200, cleared_regeneration.text)
+        self.assertFalse(cleared_regeneration.json()["ai_generated_shot"])
+        self.assertIsNone(cleared_regeneration.json()["regeneration_prompt"])
+        saved_regeneration = self.reviewer_client.patch(
+            regeneration_path,
+            headers=self.auth,
+            json={"ai_generated_shot": True, "regeneration_prompt": prompt},
+        )
+        self.assertEqual(saved_regeneration.status_code, 200, saved_regeneration.text)
+
         project_summary = self.client.get("/api/v1/projects", headers=self.auth).json()[0]
         self.assertEqual(project_summary["latest_job_id"], str(job_id))
         self.assertTrue(project_summary["latest_job_has_must_fix"])
@@ -1771,6 +2020,8 @@ class ReviewApiTests(unittest.TestCase):
         self.assertEqual(json_finding["human_decision"], "dismissed")
         self.assertEqual(json_finding["human_decision_reason"], formula_reason)
         self.assertEqual(json_finding["status"], "rejected")
+        self.assertTrue(json_finding["ai_generated_shot"])
+        self.assertEqual(json_finding["regeneration_prompt"], prompt)
 
         csv_path = f"/api/v1/jobs/{job_id}/findings/export.csv"
         csv_export = self.client.get(csv_path, headers=self.auth)
@@ -1786,12 +2037,217 @@ class ReviewApiTests(unittest.TestCase):
         self.assertEqual(csv_finding["human_decision"], "dismissed")
         self.assertEqual(csv_finding["human_decision_reason"], "'=1+1")
         self.assertEqual(csv_finding["status"], "rejected")
+        self.assertEqual(csv_finding["ai_generated_shot"], "True")
+        self.assertEqual(csv_finding["regeneration_prompt"], prompt)
 
         for path in (json_path, csv_path):
             with self.subTest(path=path):
                 self.assertEqual(self.other_client.get(path).status_code, 404)
                 with TestClient(app) as anonymous_client:
                     self.assertEqual(anonymous_client.get(path).status_code, 401)
+
+    def test_client_report_links_are_scoped_read_only_expiring_and_audited(self) -> None:
+        job_id, finding_id = self.create_client_report_job(
+            "shared",
+            '=SUM(1,1)<script>alert("x")</script>',
+        )
+        other_job_id, _ = self.create_client_report_job(
+            "unshared",
+            "Other job confidential finding.",
+        )
+        management_path = f"/api/v1/jobs/{job_id}/client-links"
+
+        with TestClient(app) as anonymous_client:
+            self.assertEqual(anonymous_client.get(management_path).status_code, 401)
+            self.assertEqual(
+                anonymous_client.post(management_path, json={}).status_code,
+                401,
+            )
+
+        self.assertEqual(
+            self.editor_client.post(management_path, json={}).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.other_client.get(management_path).status_code,
+            404,
+        )
+        self.assertEqual(
+            self.other_client.post(management_path, json={}).status_code,
+            404,
+        )
+        self.assertEqual(
+            self.reviewer_client.post(
+                management_path,
+                json={"expires_in_hours": 721},
+            ).status_code,
+            422,
+        )
+
+        created = self.reviewer_client.post(management_path, json={})
+        self.assertEqual(created.status_code, 201, created.text)
+        link = created.json()
+        token = link["token"]
+        report_path = f"/api/v1/client-reports/{token}"
+        default_expiry = datetime.fromisoformat(link["expires_at"].replace("Z", "+00:00"))
+        if default_expiry.tzinfo is None:
+            default_expiry = default_expiry.replace(tzinfo=timezone.utc)
+        self.assertGreaterEqual(
+            default_expiry,
+            datetime.now(timezone.utc) + timedelta(days=7) - timedelta(seconds=5),
+        )
+        self.assertLessEqual(
+            default_expiry,
+            datetime.now(timezone.utc) + timedelta(days=7, seconds=5),
+        )
+        self.assertEqual(
+            _safe_log_path(report_path),
+            "/api/v1/client-reports/[redacted]",
+        )
+        self.assertEqual(
+            _safe_log_path(f"{report_path}/findings/export.csv"),
+            "/api/v1/client-reports/[redacted]/findings/export.csv",
+        )
+        with SessionLocal() as session:
+            stored_link = session.get(models.ClientReportLink, link["id"])
+            self.assertIsNotNone(stored_link)
+            self.assertNotEqual(stored_link.token_hash, token)
+            self.assertEqual(len(stored_link.token_hash), 64)
+            create_event = session.scalar(
+                select(models.AuditLog).where(
+                    models.AuditLog.action == "client_report_link.created",
+                    models.AuditLog.entity_id == link["id"],
+                )
+            )
+            self.assertIsNotNone(create_event)
+            self.assertEqual(create_event.actor_user_id, self.reviewer_user_id)
+            self.assertNotIn(token, json.dumps(create_event.details_json))
+
+        share_page = self.client.get(
+            report_path,
+            headers={"X-Forwarded-Prefix": "/api/backend"},
+        )
+        self.assertEqual(share_page.status_code, 200, share_page.text)
+        self.assertIn("text/html", share_page.headers["content-type"])
+        self.assertIn("not approval or legal advice", share_page.text)
+        self.assertIn("/api/backend/api/v1/client-reports/", share_page.text)
+        self.assertIn("/findings/export.csv", share_page.text)
+        self.assertNotIn("<script>", share_page.text)
+        self.assertIn("&lt;script&gt;", share_page.text)
+        self.assertNotIn("Private internal decision note", share_page.text)
+        self.assertNotIn("Other job confidential finding", share_page.text)
+        self.assertEqual(share_page.headers["cache-control"], "no-store")
+        self.assertEqual(share_page.headers["referrer-policy"], "no-referrer")
+
+        report_data = self.client.get(
+            f"{report_path}/data.json",
+            headers={"X-Forwarded-Prefix": "/api/backend"},
+        )
+        self.assertEqual(report_data.status_code, 200, report_data.text)
+        self.assertEqual(report_data.headers["cache-control"], "no-store")
+        self.assertEqual(report_data.headers["referrer-policy"], "no-referrer")
+        data = report_data.json()
+        self.assertEqual(len(data["findings"]), 1)
+        finding = data["findings"][0]
+        self.assertEqual(finding["finding_id"], finding_id)
+        self.assertEqual(finding["evidence"][0]["evidence_class"], "B")
+        self.assertEqual(finding["evidence"][0]["start_seconds"], 1.5)
+        self.assertNotIn("human_decision", finding)
+        self.assertNotIn("reviewer_id", finding)
+        self.assertNotIn("workspace_id", data)
+        self.assertNotIn("project_id", data)
+        self.assertNotIn("asset_id", json.dumps(data))
+        self.assertIn("/api/backend/api/v1/client-reports/", data["exports"]["json"])
+
+        json_export = self.client.get(f"{report_path}/findings/export.json")
+        self.assertEqual(json_export.status_code, 200, json_export.text)
+        self.assertEqual(len(json_export.json()["findings"]), 1)
+        self.assertNotIn("human_decision", json_export.text)
+        self.assertNotIn("Other job confidential finding", json_export.text)
+
+        csv_export = self.client.get(f"{report_path}/findings/export.csv")
+        self.assertEqual(csv_export.status_code, 200, csv_export.text)
+        csv_rows = list(csv.DictReader(StringIO(csv_export.text)))
+        self.assertEqual(len(csv_rows), 1)
+        self.assertEqual(csv_rows[0]["finding_id"], finding_id)
+        self.assertEqual(csv_rows[0]["description"], '\'=SUM(1,1)<script>alert("x")</script>')
+        self.assertNotIn("human_decision", csv_export.text)
+
+        with TestClient(app) as anonymous_client:
+            self.assertEqual(
+                anonymous_client.get(f"{report_path}/data.json").status_code,
+                200,
+            )
+            self.assertEqual(
+                anonymous_client.post(report_path).status_code,
+                405,
+            )
+            self.assertEqual(
+                anonymous_client.get(f"{report_path}/decisions").status_code,
+                404,
+            )
+            self.assertEqual(
+                anonymous_client.get(f"{report_path}/uploads").status_code,
+                404,
+            )
+
+        links = self.reviewer_client.get(management_path)
+        self.assertEqual(links.status_code, 200, links.text)
+        self.assertEqual(links.json()["links"][0]["id"], link["id"])
+        self.assertNotIn("token", json.dumps(links.json()))
+        self.assertEqual(
+            self.client.get(f"/api/v1/jobs/{other_job_id}/client-links").status_code,
+            200,
+        )
+        self.assertEqual(
+            self.other_client.get(
+                f"/api/v1/jobs/{job_id}/client-links"
+            ).status_code,
+            404,
+        )
+        self.assertEqual(
+            self.other_client.delete(
+                f"{management_path}/{link['id']}"
+            ).status_code,
+            404,
+        )
+
+        revoke_path = f"{management_path}/{link['id']}"
+        self.assertEqual(self.reviewer_client.delete(revoke_path).status_code, 204)
+        self.assertEqual(self.reviewer_client.delete(revoke_path).status_code, 204)
+        self.assertEqual(self.client.get(report_path).status_code, 404)
+        with SessionLocal() as session:
+            revoke_events = session.scalars(
+                select(models.AuditLog).where(
+                    models.AuditLog.action == "client_report_link.revoked",
+                    models.AuditLog.entity_id == link["id"],
+                )
+            ).all()
+            self.assertEqual(len(revoke_events), 1)
+            self.assertEqual(revoke_events[0].actor_user_id, self.reviewer_user_id)
+
+    def test_client_report_links_expire_and_have_a_bounded_lifetime(self) -> None:
+        job_id, _ = self.create_client_report_job("expiry", "Expiry fixture.")
+        path = f"/api/v1/jobs/{job_id}/client-links"
+        created = self.reviewer_client.post(
+            path,
+            json={"expires_in_hours": 1},
+        )
+        self.assertEqual(created.status_code, 201, created.text)
+        expires_at = datetime.fromisoformat(created.json()["expires_at"].replace("Z", "+00:00"))
+        if expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=timezone.utc)
+        self.assertGreater(expires_at, datetime.now(timezone.utc))
+        self.assertLessEqual(expires_at, datetime.now(timezone.utc) + timedelta(hours=1, seconds=5))
+
+        with SessionLocal() as session:
+            stored_link = session.get(models.ClientReportLink, created.json()["id"])
+            stored_link.expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+            session.commit()
+        self.assertEqual(
+            self.client.get(f"/api/v1/client-reports/{created.json()['token']}").status_code,
+            404,
+        )
 
     def test_label_rights_checklist_is_saved_and_workspace_scoped(self) -> None:
         project = self.create_project("rights-checklist-project-0001")

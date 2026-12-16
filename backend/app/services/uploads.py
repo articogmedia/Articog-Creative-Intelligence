@@ -1,12 +1,17 @@
-import hashlib
-import os
+import asyncio
 from pathlib import Path
 import uuid
 
 from fastapi import HTTPException, UploadFile, status
 
 from app.core.config import get_settings
+from app.services.malware import (
+    MalwareDetectedError,
+    MalwareScannerUnavailable,
+    get_malware_scanner,
+)
 from app.schemas.reviews import AssetCategory
+from app.services.storage import StorageError, StorageFileTooLarge, get_storage_backend
 
 
 ALLOWED_EXTENSIONS: dict[AssetCategory, set[str]] = {
@@ -90,38 +95,72 @@ async def store_upload(
         max_bytes = settings.max_visual_reference_file_bytes
     else:
         max_bytes = settings.max_reference_bytes
-    workspace_key = hashlib.sha256(workspace_id.encode("utf-8")).hexdigest()
-    storage_root = Path(settings.private_storage_dir).resolve()
-    storage_directory = (storage_root / workspace_key / project_id).resolve()
-    if storage_root not in storage_directory.parents:
-        raise HTTPException(status_code=400, detail={"code": "INVALID_STORAGE_PATH"})
-    storage_directory.mkdir(parents=True, exist_ok=True)
-    asset_id = str(uuid.uuid4())
-    storage_path = storage_directory / f"{asset_id}{extension}"
-    total_bytes = 0
-    header = b""
+    try:
+        storage = get_storage_backend(settings)
+        storage_key = storage.create_upload_key(
+            workspace_id,
+            project_id,
+            str(uuid.uuid4()),
+            extension,
+        )
+    except StorageError as error:
+        await upload.close()
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "code": "STORAGE_BACKEND_UNAVAILABLE",
+                "message": "The upload could not be stored because storage is unavailable.",
+            },
+        ) from error
 
     try:
-        with storage_path.open("xb") as destination:
-            while chunk := await upload.read(1024 * 1024):
-                total_bytes += len(chunk)
-                if total_bytes > max_bytes:
-                    raise HTTPException(
-                        status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-                        detail={"code": "FILE_TOO_LARGE", "message": "The uploaded file exceeds the configured size limit."},
-                    )
-                if len(header) < 32:
-                    header += chunk[: 32 - len(header)]
-                destination.write(chunk)
+        try:
+            total_bytes, header = await storage.store_upload(storage_key, upload, max_bytes)
+        except StorageFileTooLarge as error:
+            raise HTTPException(
+                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                detail={
+                    "code": "FILE_TOO_LARGE",
+                    "message": "The uploaded file exceeds the configured size limit.",
+                },
+            ) from error
         if total_bytes == 0 or not _validate_signature(extension, header):
             raise HTTPException(
                 status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
                 detail={"code": "INVALID_FILE_CONTENT", "message": "The file content does not match its declared type."},
             )
-        return str(storage_path), total_bytes, filename[:255], CANONICAL_MEDIA_TYPES[extension]
+        try:
+            scanner = get_malware_scanner(settings)
+            if scanner is not None:
+                await asyncio.to_thread(scanner.scan, storage.local_path(storage_key))
+        except MalwareDetectedError as error:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail={
+                    "code": "MALWARE_DETECTED",
+                    "message": "The upload was blocked because malware was detected.",
+                },
+            ) from error
+        except MalwareScannerUnavailable as error:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail={
+                    "code": "MALWARE_SCANNER_UNAVAILABLE",
+                    "message": "The upload was blocked because malware scanning is unavailable.",
+                },
+            ) from error
+        return storage_key, total_bytes, filename[:255], CANONICAL_MEDIA_TYPES[extension]
+    except StorageError as error:
+        storage.delete(storage_key)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "code": "STORAGE_BACKEND_UNAVAILABLE",
+                "message": "The upload could not be stored because storage is unavailable.",
+            },
+        ) from error
     except Exception:
-        if storage_path.exists():
-            storage_path.unlink()
+        storage.delete(storage_key)
         raise
     finally:
         await upload.close()
@@ -129,14 +168,4 @@ async def store_upload(
 
 def delete_storage_file(storage_key: str) -> None:
     settings = get_settings()
-    root = Path(settings.private_storage_dir).resolve()
-    path = Path(storage_key).resolve()
-    if root not in path.parents:
-        raise ValueError("Asset storage key is outside the configured private storage directory")
-    if path.exists():
-        os.remove(path)
-        try:
-            path.parent.rmdir()
-            path.parent.parent.rmdir()
-        except OSError:
-            pass
+    get_storage_backend(settings).delete(storage_key)

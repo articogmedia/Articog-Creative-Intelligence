@@ -52,7 +52,11 @@ def _job_is_ready_for_approval(
     workspace_id: str,
     session: SessionDep,
 ) -> bool:
-    if job.status != "completed" or not all_required_checks_complete(job.check_results_json):
+    if (
+        job.review_mode != "standard"
+        or job.status != "completed"
+        or not all_required_checks_complete(job.check_results_json)
+    ):
         return False
 
     latest_job = session.scalar(

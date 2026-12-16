@@ -376,6 +376,7 @@ async def run_full_video_assessments(
     rubric_version: int | None = None,
     cache_session: Session | None = None,
     workspace_id: str | None = None,
+    attention_risk_only: bool = False,
 ) -> FullVideoAssessmentOutcome:
     blocked_reason = cost_block_reason()
     if blocked_reason is not None:
@@ -413,6 +414,69 @@ async def run_full_video_assessments(
             )
 
     try:
+        if attention_risk_only:
+            skipped_code = "QUICK_SCAN_ONLY"
+            skipped_message = "Not run in quick scan; this check remains incomplete."
+            creative = incomplete_creative_effectiveness(
+                project,
+                skipped_code,
+                skipped_message,
+                rubric_version,
+            )
+            order_of_events = _incomplete(
+                "order_of_events",
+                skipped_code,
+                skipped_message,
+                "incomplete",
+            )
+            speech_lip_sync = _incomplete(
+                "speech_lip_sync",
+                skipped_code,
+                skipped_message,
+                "incomplete",
+            )
+            speech_transcription = _incomplete(
+                "speech_transcription",
+                skipped_code,
+                skipped_message,
+                "incomplete",
+            )
+            try:
+                attention_risk = await _with_ai_check(
+                    "attention_risk",
+                    run_attention_risk(
+                        video_path,
+                        duration_seconds,
+                        project,
+                        provider,
+                    ),
+                )
+            except Exception:
+                logger.exception("Quick-scan attention-risk review failed.")
+                attention_risk = AttentionRiskOutcome(
+                    TechnicalCheckStatus.INCOMPLETE,
+                    "Attention-risk review failed; see server logs for details.",
+                    "ATTENTION_RISK_REVIEW_FAILED",
+                    [],
+                )
+            reason = cost_block_reason()
+            if reason is not None:
+                attention_risk = AttentionRiskOutcome(
+                    TechnicalCheckStatus.INCOMPLETE,
+                    reason[1],
+                    reason[0],
+                    [],
+                )
+            return FullVideoAssessmentOutcome(
+                creative_effectiveness=creative,
+                reviewers=FullVideoReviewOutcome(
+                    order_of_events,
+                    speech_lip_sync,
+                    speech_transcription,
+                ),
+                attention_risk=attention_risk,
+            )
+
         try:
             creative = await _with_ai_check(
                 "creative_effectiveness",

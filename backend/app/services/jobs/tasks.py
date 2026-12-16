@@ -30,6 +30,7 @@ from app.services.ai.visual_review import (
     VISUAL_ASSET_CATEGORIES,
     VisualReviewOutcome,
     VisualReviewReference,
+    incomplete_visual_review,
     load_approved_script,
     run_visual_review,
 )
@@ -41,6 +42,7 @@ from app.services.media.checks import (
     serialize_check_results,
 )
 from app.services.retention import cleanup_expired_assets
+from app.services.storage import StorageError, get_storage_backend
 
 
 logger = logging.getLogger("articog.jobs")
@@ -153,15 +155,33 @@ def process_review_job(job_id: str) -> None:
                 session.refresh(job)
                 if job.status == JobStatus.CANCELLED.value:
                     return
-                job.check_results_json = serialize_check_results(report.checks) + [
-                    {
-                        "check_id": "visual_review",
-                        "status": "incomplete",
-                        "message": "Visual review requires complete video metadata.",
-                        "measured_values": {},
-                        "error_code": "VIDEO_METADATA_INCOMPLETE",
-                    }
-                ]
+                job.check_results_json = serialize_check_results(report.checks)
+                if job.review_mode == "quick_scan":
+                    job.check_results_json.extend(
+                        incomplete_visual_review(
+                            "QUICK_SCAN_ONLY",
+                            "Not run because required video metadata is incomplete.",
+                            project,
+                        ).as_check_results()
+                    )
+                    job.check_results_json.extend(
+                        incomplete_full_video_assessment(
+                            project,
+                            job.rubric_version,
+                            "VIDEO_METADATA_INCOMPLETE",
+                            "AI checks were not run because required video metadata is incomplete.",
+                        ).as_check_results()
+                    )
+                else:
+                    job.check_results_json.append(
+                        {
+                            "check_id": "visual_review",
+                            "status": "incomplete",
+                            "message": "Visual review requires complete video metadata.",
+                            "measured_values": {},
+                            "error_code": "VIDEO_METADATA_INCOMPLETE",
+                        }
+                    )
                 job.status = JobStatus.FAILED.value
                 job.stage = "metadata_incomplete"
                 job.error_code = (
@@ -171,57 +191,66 @@ def process_review_job(job_id: str) -> None:
                 )
                 session.commit()
                 return
-            update_stage("visual_review", 82)
-            reference_assets = session.scalars(
-                select(Asset)
-                .where(
-                    Asset.workspace_id == job.workspace_id,
-                    Asset.project_id == job.project_id,
-                    Asset.category.in_(VISUAL_ASSET_CATEGORIES),
-                )
-                .order_by(Asset.created_at, Asset.id)
-            ).all()
-            visual_references: list[VisualReviewReference] = []
-            for reference_asset in reference_assets:
-                try:
-                    reference_path = _private_asset_path(reference_asset.storage_key)
-                except ReviewJobProcessingError as error:
-                    logger.warning(
-                        "Visual reference asset %s is unavailable (%s).",
-                        reference_asset.id,
-                        error.error_code,
-                    )
-                    visual_references.append(
-                        VisualReviewReference(
-                            asset_id=reference_asset.id,
-                            category=reference_asset.category,
-                            filename=reference_asset.original_filename,
-                            path=None,
-                            unavailable_code="VISUAL_REFERENCE_UNAVAILABLE",
-                        )
-                    )
-                else:
-                    visual_references.append(
-                        VisualReviewReference(
-                            asset_id=reference_asset.id,
-                            category=reference_asset.category,
-                            filename=reference_asset.original_filename,
-                            path=reference_path,
-                        )
-                    )
-            visual_review = asyncio.run(
-                run_visual_review(
-                    video_path,
-                    float(report.metadata["duration_seconds"]),
+            if job.review_mode == "quick_scan":
+                visual_review = incomplete_visual_review(
+                    "QUICK_SCAN_ONLY",
+                    "Visual review was not run in quick scan; it remains incomplete.",
                     project,
-                    references=visual_references,
                 )
-            )
-            approved_script, script_error_code = load_approved_script(
-                visual_references,
-                get_settings(),
-            )
-            update_stage("full_video_review", 88)
+                approved_script = None
+                script_error_code = None
+            else:
+                update_stage("visual_review", 82)
+                reference_assets = session.scalars(
+                    select(Asset)
+                    .where(
+                        Asset.workspace_id == job.workspace_id,
+                        Asset.project_id == job.project_id,
+                        Asset.category.in_(VISUAL_ASSET_CATEGORIES),
+                    )
+                    .order_by(Asset.created_at, Asset.id)
+                ).all()
+                visual_references: list[VisualReviewReference] = []
+                for reference_asset in reference_assets:
+                    try:
+                        reference_path = _private_asset_path(reference_asset.storage_key)
+                    except ReviewJobProcessingError as error:
+                        logger.warning(
+                            "Visual reference asset %s is unavailable (%s).",
+                            reference_asset.id,
+                            error.error_code,
+                        )
+                        visual_references.append(
+                            VisualReviewReference(
+                                asset_id=reference_asset.id,
+                                category=reference_asset.category,
+                                filename=reference_asset.original_filename,
+                                path=None,
+                                unavailable_code="VISUAL_REFERENCE_UNAVAILABLE",
+                            )
+                        )
+                    else:
+                        visual_references.append(
+                            VisualReviewReference(
+                                asset_id=reference_asset.id,
+                                category=reference_asset.category,
+                                filename=reference_asset.original_filename,
+                                path=reference_path,
+                            )
+                        )
+                visual_review = asyncio.run(
+                    run_visual_review(
+                        video_path,
+                        float(report.metadata["duration_seconds"]),
+                        project,
+                        references=visual_references,
+                    )
+                )
+                approved_script, script_error_code = load_approved_script(
+                    visual_references,
+                    get_settings(),
+                )
+            update_stage("attention_risk" if job.review_mode == "quick_scan" else "full_video_review", 88)
             blocked_reason = cost_block_reason()
             if blocked_reason is not None:
                 full_video_assessment = incomplete_full_video_assessment(
@@ -241,6 +270,7 @@ def process_review_job(job_id: str) -> None:
                         rubric_version=job.rubric_version,
                         cache_session=session,
                         workspace_id=job.workspace_id,
+                        attention_risk_only=job.review_mode == "quick_scan",
                     )
                 )
             _save_report(
@@ -273,10 +303,13 @@ def process_review_job(job_id: str) -> None:
 
 
 def _private_asset_path(storage_key: str) -> Path:
-    root = Path(get_settings().private_storage_dir).resolve()
-    video_path = Path(storage_key).resolve()
-    if root not in video_path.parents:
-        raise ReviewJobProcessingError("VIDEO_ASSET_PATH_INVALID", "The main video path is invalid.")
+    try:
+        video_path = get_storage_backend(get_settings()).local_path(storage_key)
+    except StorageError as error:
+        raise ReviewJobProcessingError(
+            "VIDEO_ASSET_PATH_INVALID",
+            "The main video path is invalid.",
+        ) from error
     if not video_path.is_file():
         raise ReviewJobProcessingError("VIDEO_ASSET_CONTENT_MISSING", "The main video file is missing.")
     return video_path
@@ -364,6 +397,10 @@ def _save_report(
         job.status = JobStatus.INCOMPLETE.value
         job.stage = "incomplete"
         job.error_code = cost_tracker.failure_code or "COST_LIMIT_EXCEEDED"
+    elif job.review_mode == "quick_scan":
+        job.status = JobStatus.INCOMPLETE.value
+        job.stage = "incomplete"
+        job.error_code = "QUICK_SCAN_ONLY"
     else:
         job.status = JobStatus.COMPLETED.value
         job.stage = "completed"

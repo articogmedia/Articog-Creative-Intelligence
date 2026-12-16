@@ -136,6 +136,7 @@ def list_projects(
                 latest_job_must_fix_count=must_fix_count,
                 latest_job_ready_for_review=(
                     latest_job is not None
+                    and latest_job.review_mode == "standard"
                     and latest_job.status == "completed"
                     and must_fix_count == 0
                     and _all_required_checks_complete(check_results)

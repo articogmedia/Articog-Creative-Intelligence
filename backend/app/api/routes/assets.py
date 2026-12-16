@@ -1,7 +1,6 @@
 from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
-from pathlib import Path
 from urllib.parse import urlencode
 from uuid import UUID
 
@@ -17,6 +16,7 @@ from app.services.approvals import invalidate_project_approval
 from app.services.media.ffmpeg import probe_video
 from app.services.projects import get_project
 from app.services.retention import manually_delete_asset
+from app.services.storage import StorageError, get_storage_backend
 from app.services.uploads import delete_storage_file, store_upload
 
 router = APIRouter(tags=["assets"])
@@ -119,7 +119,7 @@ def validate_video(asset_id: UUID, workspace: WorkspaceDep, session: SessionDep)
     asset = _read_asset(asset_id, workspace.workspace_id, session)
     if asset.category != AssetCategory.MAIN_VIDEO.value:
         raise HTTPException(status_code=422, detail={"code": "NOT_A_VIDEO_ASSET"})
-    metadata = probe_video(Path(asset.storage_key))
+    metadata = probe_video(get_storage_backend(get_settings()).local_path(asset.storage_key))
     asset.validated = True
     asset.metadata_json = metadata
     session.commit()
@@ -169,10 +169,10 @@ def download_asset(
         raise HTTPException(status_code=403, detail={"code": "SIGNED_URL_INVALID"})
 
     asset = _read_asset(asset_id, user.workspace_id, session)
-    root = Path(get_settings().private_storage_dir).resolve()
-    path = Path(asset.storage_key).resolve()
-    if root not in path.parents:
-        raise HTTPException(status_code=404, detail={"code": "ASSET_CONTENT_NOT_FOUND"})
+    try:
+        path = get_storage_backend(settings).local_path(asset.storage_key)
+    except StorageError:
+        raise HTTPException(status_code=404, detail={"code": "ASSET_CONTENT_NOT_FOUND"}) from None
     if not path.is_file():
         raise HTTPException(status_code=404, detail={"code": "ASSET_CONTENT_NOT_FOUND"})
     return FileResponse(

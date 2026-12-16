@@ -1191,6 +1191,10 @@ def _incomplete(
     )
 
 
+def incomplete_visual_review(error_code: str, message: str, project: Project) -> VisualReviewOutcome:
+    return _incomplete(error_code, message, project=project)
+
+
 def _bind_findings_to_frames(
     findings: list[FindingOutput],
     frames: Sequence[TimestampedFrame],

@@ -1,6 +1,6 @@
 # Articog API
 
-FastAPI service for authenticated review workspaces, private assets, findings/evidence, reviewer decisions, approvals, and retention. Application pages, API routes, health, and uploaded media require a valid user session. Public endpoints are limited to login and the Next.js login page; OpenAPI documentation is disabled.
+FastAPI service for authenticated review workspaces, private assets, findings/evidence, reviewer decisions, approvals, and retention. Application pages, API routes, health, and uploaded media require a valid user session. Public API endpoints are limited to login and scoped, read-only client report links; OpenAPI documentation is disabled.
 
 ## Local setup
 
@@ -26,6 +26,25 @@ uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 The account command prompts for a password and confirmation; passwords must be at least 12 characters. There is no public signup endpoint. Provision additional users with `python -m app.cli create-user` and one of the `admin`, `reviewer`, or `editor` roles. Users in the same workspace share its projects. To keep existing local data, create a user with the workspace ID previously associated with that data.
 
 Passwords are hashed with scrypt. Successful login creates an opaque server-side session with a 12-hour lifetime and an HttpOnly, SameSite=Lax cookie; the cookie is Secure in production. Five failed login attempts per email in a rolling 15-minute window are rate limited. Only reviewers and admins may approve a report; only admins may manage retention or manually delete project files. Human review decisions and approvals record the authenticated user's ID and, for new actions, their display name/email are returned with the record. Audit events for successful logins, approvals, finding-decision changes, newly activated rubric versions, and asset deletions are retained per workspace and visible to admins through the dashboard and `GET /api/v1/audit-logs`.
+
+## Read-only client report links
+
+Admins and reviewers can create a scoped share link from a report. Links expire after 7 days by default and the API accepts lifetimes from 1 hour up to 30 days. The plaintext bearer token is returned only when created; only its SHA-256 hash is stored. The creator can list and revoke links for that job. Creation and revocation are recorded in the workspace audit log without the token. A public link shows that job's findings and JSON/CSV exports (and can be printed or saved as PDF); it does not expose uploads, reviewer decisions, approval actions, or other projects. Expired, revoked, invalid, and out-of-scope links return 404. The report is not approval or legal advice, and a person makes the final decision.
+
+## Upload scanning, storage, and PostgreSQL
+
+Uploads use the `StorageBackend` interface, with local disk selected by `STORAGE_BACKEND=local` and `PRIVATE_STORAGE_DIR`. Add another backend by registering an implementation of the storage protocol; existing local files and keys remain supported. No S3-compatible service is required or contacted by the local backend.
+
+Malware scanning is disabled by default. To enable the ClamAV daemon scanner, set `MALWARE_SCAN_ENABLED=true`, keep `MALWARE_SCANNER=clamav`, and configure `CLAMAV_HOST`, `CLAMAV_PORT` (default `3310`), and `CLAMAV_TIMEOUT_SECONDS`. The `MalwareScanner` protocol and scanner registry allow another implementation to be registered without changing upload handling. The service sends streamed file bytes using ClamAV's INSTREAM protocol. Configure the daemon's stream-size limit to cover `MAX_VIDEO_BYTES` and the configured reference limits. A positive detection returns `MALWARE_DETECTED`; an unavailable or unresponsive scanner blocks the upload with `MALWARE_SCANNER_UNAVAILABLE`, rather than treating it as clean. The scanner client uses Python's standard library; ClamAV itself must be installed and operated separately.
+
+SQLite continues to use the additive `app.db.migrate_*` scripts when running `python -m app.db.init_db`. For PostgreSQL, set `DATABASE_URL` to a `postgresql+psycopg://...` URL and run the same command; it applies the versioned Alembic migrations. A fresh PostgreSQL database receives the initial schema and subsequent revisions. For a database that already contains the application schema, first verify that it matches the initial Alembic baseline, then stamp that baseline and upgrade:
+
+```powershell
+alembic stamp 64e4a1daee25
+alembic upgrade head
+```
+
+Do not stamp an existing database without first backing it up and verifying its schema. Alembic version, license, and source are recorded in [DEPENDENCIES.md](../docs/DEPENDENCIES.md).
 
 The worker installs PySceneDetect, Faster Whisper, PaddleOCR, and the CPU PaddlePaddle runtime from `requirements.txt`. Scene-selected frames are processed locally with PaddleOCR, and extracted audio is transcribed locally with Faster Whisper before comparison with the approved script. On first use, the worker downloads the audited model families into package-managed caches; allow outbound access during warm-up or pre-populate those caches for offline workers. Model download or inference failures produce `incomplete` checks. See [DEPENDENCIES.md](../docs/DEPENDENCIES.md) for audited versions, licenses, and model references. These local checks do not replace Gemini-based full-video continuity, speech/lip-sync, creative-effectiveness, or attention-risk checks.
 
@@ -58,13 +77,15 @@ The worker performs deterministic FFmpeg/ffprobe checks and stores measured tech
 
 The full-video Gemini reviewers share one temporary Files API upload, including audio, across Creative Effectiveness, order-of-events continuity, speech/lip-sync, and attention-risk checks; the upload is deleted after those checks finish. Order-of-events compares effects-before-causes and action continuity across cuts with the approved script. Gemini speech/lip-sync checks dialogue, visible lip-sync, and clear language/accent mismatches against the script and project language. Separately, Faster Whisper transcribes audio locally with timestamps and compares the text to the approved script. The transcription and script-based checks are "not verified" without an approved script; speech/lip-sync is also not verified when project language is missing. Telugu, Hindi, and Hinglish transcript findings are marked for human verification. Attention risk returns qualitative, timestamped notes covering hook timing, information density, repetitive beats, payoff, and share/rewatch chances. It does not produce a virality score, probability, or view prediction. A failure in one full-video check does not discard the other results.
 
+Jobs use `review_mode: "standard"` by default. `review_mode: "quick_scan"` runs the technical checks and only the existing attention-risk AI pass. Visual, creative-effectiveness, continuity, speech/lip-sync, and transcription checks are explicitly recorded as incomplete because quick scan does not run them. Quick-scan reports are labelled fast triage, remain incomplete, and are excluded from ready-for-human-review and approval paths. The review-mode migration adds a `standard` default to existing jobs.
+
 The label/rights checklist response includes rule-based AI-label guidance derived from the project territory, AI-generated components, and checklist statuses. It covers the supplied product-spec conditions for India ASCI (including its 29 Dec 2026 start date), India IT Rules, New York AI people in ads, the reported but unconfirmed California item (1 Jan 2027), and US FTC AI-person testimonials. Each rule is marked "likely needed," "check needed," or "not indicated" with a reason; this is not legal advice, and counsel must confirm applicability.
 
 Creative Effectiveness uses the criteria and descriptions from sections 4.1 and 4.6, rating each applicable AI-assessed criterion from 0 to 4 with timestamp evidence and a suggested fix. Meta Ad weights vary by objective for awareness, sales/conversions, retargeting and app installs; Lead generation and Traffic retain the default weights. The exact weights used are saved with the assessment and shown in the report. Brand Film emotion and craft are not AI-rated; Gemini supplies questions and moments for creative-director marks, which are saved on the job. The score uses only scored weights; coverage reports scored weight over applicable weight. Meta Ad stop/hold conditions are reported separately and block ready status, as do missing required checks and must-fix findings. Score bands are 85+ ready candidate, 70-84 targeted revision, and below 70 deeper review; these are not approvals. Human review is always required. The model does not make legal determinations or verify external claim truth.
 
 ## Editing review rubrics
 
-Rubrics are editable JSON files in `app/rubrics/`, for example `meta_ad.v1.json` and `brand_film.v1.json`. To change criteria or weights without changing code, edit the corresponding JSON and restart the API/worker. Each file must have unique criterion and stop/hold IDs, required labels/questions, and default weights totaling 100; each objective-specific weight map must include every criterion and also total 100. Invalid configuration is rejected and reviews that cannot load their selected rubric remain incomplete.
+Rubrics are versioned JSON files in `app/rubrics/`, for example `meta_ad.v1.json` and `brand_film.v1.json`. Admins and reviewers can edit default criterion weights and each Meta objective's weights from the Rubric editor in the workspace; saving creates and audits a new immutable version. Each file must have unique criterion and stop/hold IDs, required labels/questions, and default weights totaling 100; each objective-specific weight map must include every criterion and also total 100. Invalid configuration is rejected and reviews that cannot load their selected rubric remain incomplete.
 
 To publish a rubric change while keeping old reviews reproducible, copy the file to the next version name (for example `meta_ad.v2.json`), update its `version`, then edit the new file. Do not overwrite or remove versions used by existing jobs. New jobs select the highest available version for their video type; each job, finding, and creative-effectiveness result records its rubric version. Authenticated clients can read the versioned profiles from `GET /api/v1/rubrics`.
 
@@ -125,6 +146,7 @@ All paths below are prefixed with `/api/v1`. Interactive OpenAPI documentation i
 | `GET` | `/jobs/{job_id}/findings` | Retrieve actual findings and evidence; initially empty |
 | `GET` | `/jobs/{job_id}/findings/export.json` | Download workspace-scoped findings, evidence ranges, and human decisions as JSON |
 | `GET` | `/jobs/{job_id}/findings/export.csv` | Download workspace-scoped findings as spreadsheet-safe CSV |
+| `PATCH` | `/findings/{finding_id}/regeneration` | Save an optional regeneration prompt for a finding marked as an AI-generated shot |
 | `PATCH` | `/findings/{finding_id}/decision` | Save a human reviewer decision |
 | `GET` | `/projects/{project_id}/approval` | Read a current version-bound human approval, if any |
 | `POST` | `/jobs/{job_id}/approval` | Approve a report currently requiring human review |
@@ -133,7 +155,7 @@ All paths below are prefixed with `/api/v1`. Interactive OpenAPI documentation i
 
 Login is at `POST /auth/login`; `POST /auth/logout` revokes the current session, and `GET /auth/me` returns the authenticated user. All other API requests require the HttpOnly session cookie. Mutating create/upload/job requests require an `Idempotency-Key`. Projects and assets are scoped to the authenticated user's workspace. Local files are stored outside the static web root under `PRIVATE_STORAGE_DIR`, with opaque filenames; original names and storage keys are not returned as public paths.
 
-Finding JSON and CSV exports are authenticated and scoped to the current workspace; inaccessible job IDs return 404. CSV cells beginning with `=`, `+`, `-`, or `@` are prefixed with an apostrophe to prevent spreadsheet formula execution. The PDF report is generated from the currently loaded report data in the browser; demo-mode PDF and finding exports use sample fixtures only.
+Finding JSON and CSV exports are authenticated and scoped to the current workspace; inaccessible job IDs return 404. CSV cells beginning with `=`, `+`, `-`, or `@` are prefixed with an apostrophe to prevent spreadsheet formula execution. Reviewers and admins may mark a finding as an AI-generated shot and optionally save a regeneration prompt; the report displays and exports it only for marked findings. Include the generation model when known, reference asset names, and constraints. The prompt is optional guidance and does not imply that an editor must regenerate the shot. The PDF report is generated from the currently loaded report data in the browser; demo-mode PDF and finding exports use sample fixtures only.
 
 ## Architecture and integration status
 

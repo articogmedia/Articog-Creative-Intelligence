@@ -107,6 +107,7 @@ class ReviewJob(Base):
     idempotency_key: Mapped[str] = mapped_column(String(128), nullable=False)
     queue_task_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     status: Mapped[str] = mapped_column(String(24), default="queued", nullable=False)
+    review_mode: Mapped[str] = mapped_column(String(24), default="standard", server_default="standard", nullable=False)
     stage: Mapped[str] = mapped_column(String(120), default="queued", nullable=False)
     progress: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     retry_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
@@ -206,6 +207,13 @@ class Finding(Base):
     title: Mapped[str] = mapped_column(String(240), nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False)
     suggested_fix: Mapped[str] = mapped_column("recommendation", Text, nullable=False)
+    ai_generated_shot: Mapped[bool] = mapped_column(
+        Boolean,
+        default=False,
+        server_default="0",
+        nullable=False,
+    )
+    regeneration_prompt: Mapped[str | None] = mapped_column(Text, nullable=True)
     confidence: Mapped[float] = mapped_column(nullable=False)
     rubric_version: Mapped[int] = mapped_column(Integer, default=1, server_default="1", nullable=False)
     human_verification_required: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
@@ -216,6 +224,26 @@ class Finding(Base):
     evidence: Mapped[list["EvidenceRecord"]] = relationship(
         back_populates="finding", cascade="all, delete-orphan"
     )
+
+
+class ClientReportLink(Base):
+    __tablename__ = "client_report_links"
+    __table_args__ = (
+        UniqueConstraint("token_hash", name="uq_client_report_links_token_hash"),
+        Index("ix_client_report_links_workspace_job", "workspace_id", "job_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    workspace_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    job_id: Mapped[str] = mapped_column(ForeignKey("review_jobs.id", ondelete="CASCADE"), nullable=False)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_by_user_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
 
 class EvidenceRecord(Base):

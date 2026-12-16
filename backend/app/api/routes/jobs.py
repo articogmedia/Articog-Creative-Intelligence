@@ -73,7 +73,11 @@ def start_review_job(
         )
     )
     if existing is not None:
-        if existing.project_id != project.id or existing.main_asset_id != str(payload.main_asset_id):
+        if (
+            existing.project_id != project.id
+            or existing.main_asset_id != str(payload.main_asset_id)
+            or existing.review_mode != payload.review_mode
+        ):
             raise HTTPException(status_code=409, detail={"code": "IDEMPOTENCY_KEY_CONFLICT"})
         if existing.status == JobStatus.FAILED.value:
             raise HTTPException(
@@ -178,6 +182,7 @@ def start_review_job(
         workspace_id=workspace.workspace_id,
         project_id=project.id,
         main_asset_id=asset.id,
+        review_mode=payload.review_mode,
         idempotency_key=idempotency_key,
         rubric_version=rubric_version,
         cost_micros=0,

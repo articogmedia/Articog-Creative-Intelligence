@@ -7,12 +7,14 @@ from fastapi import APIRouter, HTTPException, Response
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
-from app.api.deps import SessionDep, WorkspaceDep
+from app.api.deps import ReviewerDep, SessionDep, WorkspaceDep
 from app.db.models import Finding, ReviewerDecision, ReviewJob
 from app.schemas.reviews import (
     FindingsCoverage,
     FindingReviewStatus,
     FindingRead,
+    FindingRegenerationRead,
+    FindingRegenerationUpdate,
     FindingsResponse,
     ReviewerDecisionRead,
     ReviewerDecisionUpdate,
@@ -58,6 +60,8 @@ def _read_finding(
         title=finding.title,
         description=finding.description,
         suggested_fix=finding.suggested_fix,
+        ai_generated_shot=finding.ai_generated_shot,
+        regeneration_prompt=finding.regeneration_prompt,
         confidence=finding.confidence,
         rubric_version=finding.rubric_version,
         human_verification_required=finding.human_verification_required,
@@ -167,6 +171,8 @@ def export_findings_csv(
             "confidence",
             "description",
             "suggested_fix",
+            "ai_generated_shot",
+            "regeneration_prompt",
             "human_decision",
             "human_decision_reason",
             "status",
@@ -187,6 +193,8 @@ def export_findings_csv(
                     finding["confidence"],
                     finding["description"],
                     finding["suggested_fix"],
+                    finding["ai_generated_shot"],
+                    finding["regeneration_prompt"],
                     finding["human_decision"],
                     finding["human_decision_reason"],
                     finding["status"],
@@ -249,6 +257,8 @@ def _findings_export_records(
                 "confidence": finding.confidence,
                 "description": finding.description,
                 "suggested_fix": finding.suggested_fix,
+                "ai_generated_shot": finding.ai_generated_shot,
+                "regeneration_prompt": finding.regeneration_prompt,
                 "human_decision": decision.decision if decision is not None else None,
                 "human_decision_reason": decision.comment if decision is not None else None,
                 "status": read.review_status.value,
@@ -271,6 +281,36 @@ def _safe_csv_cell(value: object) -> str:
     if text.startswith(("=", "+", "-", "@")):
         return f"'{text}"
     return text
+
+
+@router.patch(
+    "/findings/{finding_id}/regeneration",
+    response_model=FindingRegenerationRead,
+)
+def update_finding_regeneration(
+    finding_id: UUID,
+    payload: FindingRegenerationUpdate,
+    reviewer: ReviewerDep,
+    session: SessionDep,
+) -> FindingRegenerationRead:
+    finding = session.scalar(
+        select(Finding).where(
+            Finding.id == str(finding_id),
+            Finding.workspace_id == reviewer.workspace_id,
+        )
+    )
+    if finding is None:
+        raise HTTPException(status_code=404, detail={"code": "FINDING_NOT_FOUND"})
+    finding.ai_generated_shot = payload.ai_generated_shot
+    finding.regeneration_prompt = (
+        payload.regeneration_prompt if payload.ai_generated_shot else None
+    )
+    session.commit()
+    return FindingRegenerationRead(
+        finding_id=finding.id,
+        ai_generated_shot=finding.ai_generated_shot,
+        regeneration_prompt=finding.regeneration_prompt,
+    )
 
 
 def _coverage_from_job(job: ReviewJob) -> FindingsCoverage:
