@@ -18,6 +18,12 @@ class StorageFileTooLarge(StorageError):
 
 
 class StorageBackend(Protocol):
+    """Private storage adapter contract used by uploads, review jobs, and signed downloads.
+
+    Object-store adapters must stage private objects through ``local_path`` for malware
+    scanning and media tools; the application does not currently ship an object-store client.
+    """
+
     def create_upload_key(
         self,
         workspace_id: str,

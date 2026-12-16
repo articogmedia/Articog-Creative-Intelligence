@@ -11,7 +11,7 @@ from sqlalchemy import create_engine, func, select, update
 from sqlalchemy.orm import sessionmaker
 
 from app.db.base import Base
-from app.db.models import Asset, EvidenceRecord, Finding, Project, ReviewJob
+from app.db.models import Asset, EvidenceRecord, FilmScene, Finding, Project, ReviewJob
 from app.schemas.reviews import (
     AssetCategory,
     Evidence,
@@ -218,6 +218,131 @@ class ReviewJobProcessingTests(unittest.TestCase):
                 select(func.count(Finding.id)).where(Finding.job_id == job_id)
             )
             self.assertEqual(repeated_count, finding_count)
+
+    def test_film_worker_preserves_cost_and_reports_unconfigured_passes_incomplete(self) -> None:
+        job_id, _ = self._create_job(
+            source=self.videos["clean"],
+            video_type="feature_film",
+            review_mode="film",
+        )
+        with self.session_factory() as session:
+            job = session.get(ReviewJob, job_id)
+            self.assertIsNotNone(job)
+            job.cost_micros = 123
+            session.add(
+                FilmScene(
+                    workspace_id=job.workspace_id,
+                    project_id=job.project_id,
+                    scene_id="scene-01",
+                    story_order=0,
+                    content_hash="fixture-scene",
+                    data_json={
+                        "summary": "A character enters.",
+                        "screen_time_start_seconds": 0.0,
+                        "screen_time_end_seconds": 5.0,
+                        "source_pts_start_seconds": 0.0,
+                        "source_pts_end_seconds": 5.0,
+                    },
+                )
+            )
+            session.commit()
+
+        with (
+            patch.object(tasks, "get_settings", return_value=self.settings),
+            patch("app.services.film_review.get_settings", return_value=self.settings),
+            patch.object(
+                tasks,
+                "run_film_edit_checks",
+                return_value=[
+                    {
+                        "check_id": "film_audio_gaps",
+                        "status": "incomplete",
+                        "message": "Fixture audio gap check unavailable.",
+                        "measured_values": {},
+                        "error_code": "FFMPEG_UNAVAILABLE",
+                    },
+                    {
+                        "check_id": "film_audio_timestamps",
+                        "status": "incomplete",
+                        "message": "Fixture packet timestamps unavailable.",
+                        "measured_values": {},
+                        "error_code": "FFPROBE_UNAVAILABLE",
+                    },
+                    {
+                        "check_id": "film_cut_continuity",
+                        "status": "incomplete",
+                        "message": "Fixture cut continuity unavailable.",
+                        "measured_values": {},
+                        "error_code": "CUT_DETECTION_FAILED",
+                    },
+                ],
+            ),
+            patch.object(
+                tasks,
+                "run_film_master_checks",
+                return_value=[
+                    {
+                        "check_id": "film_credits_presence",
+                        "status": "incomplete",
+                        "message": "Credits require human review.",
+                        "measured_values": {},
+                        "error_code": "CREDITS_REVIEW_REQUIRED",
+                    },
+                    {
+                        "check_id": "film_subtitle_format",
+                        "status": "incomplete",
+                        "message": "Subtitle format unavailable.",
+                        "measured_values": {},
+                        "error_code": "SUBTITLE_FORMAT_UNAVAILABLE",
+                    },
+                    {
+                        "check_id": "film_caption_format",
+                        "status": "incomplete",
+                        "message": "Caption format unavailable.",
+                        "measured_values": {},
+                        "error_code": "CAPTION_FORMAT_UNAVAILABLE",
+                    },
+                    {
+                        "check_id": "film_subtitle_audio_sync",
+                        "status": "incomplete",
+                        "message": "Subtitle sync requires review.",
+                        "measured_values": {},
+                        "error_code": "SUBTITLE_CONTENT_SYNC_REQUIRES_REVIEW",
+                    },
+                    {
+                        "check_id": "film_caption_audio_sync",
+                        "status": "incomplete",
+                        "message": "Caption sync requires review.",
+                        "measured_values": {},
+                        "error_code": "CAPTION_CONTENT_SYNC_REQUIRES_REVIEW",
+                    },
+                    {
+                        "check_id": "film_flash_detection",
+                        "status": "incomplete",
+                        "message": "Flash check is not certification.",
+                        "measured_values": {"certification": False},
+                        "error_code": "FFMPEG_UNAVAILABLE",
+                    },
+                ],
+            ),
+        ):
+            tasks.process_review_job.run(job_id)
+
+        with self.session_factory() as session:
+            job = session.get(ReviewJob, job_id)
+            self.assertIsNotNone(job)
+            self.assertEqual(job.status, JobStatus.INCOMPLETE.value)
+            self.assertEqual(job.technical_status, "incomplete")
+            self.assertEqual(job.cost_micros, 123)
+            self.assertEqual(job.error_code, "FILM_REVIEW_PASSES_INCOMPLETE")
+            self.assertEqual(
+                [check["status"] for check in job.check_results_json],
+                ["incomplete"] * 11,
+            )
+            self.assertEqual(
+                job.check_results_json[9]["error_code"],
+                "GEMINI_NOT_CONFIGURED",
+            )
 
     def test_quick_scan_skips_visual_checks_and_records_remaining_checks_incomplete(self) -> None:
         job_id, _ = self._create_job(

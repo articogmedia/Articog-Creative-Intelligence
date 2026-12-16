@@ -7,7 +7,6 @@ from sqlalchemy import select
 
 from app.api.deps import (
     CreativeDirectorDep,
-    DeliveryReadDep,
     FindingResolveDep,
     ReviewControlDep,
     ReviewReadDep,
@@ -31,12 +30,8 @@ from app.services.ai.costs import (
     PricingNotConfigured,
     estimate_review_cost,
 )
-from app.services.delivery_qc import (
-    DeliveryQCConfigurationError,
-    DeliveryQCProfile,
-    get_delivery_profile,
-    list_delivery_profiles,
-)
+from app.services.delivery_qc import DeliveryQCConfigurationError, DeliveryQCProfile
+from app.services.workspace_delivery_profiles import get_delivery_profile_for_workspace
 from app.services.audit import record_audit_event
 from app.services.approvals import invalidate_project_approval
 from app.services.jobs.queue import QueueUnavailable, cancel_review, enqueue_review
@@ -159,22 +154,6 @@ def verify_transcript_or_ocr(
     return job
 
 
-@router.get("/delivery-profiles", response_model=list[DeliveryQCProfile])
-def read_delivery_profiles(workspace: DeliveryReadDep) -> list[DeliveryQCProfile]:
-    del workspace
-    try:
-        return list_delivery_profiles()
-    except DeliveryQCConfigurationError as error:
-        logger.exception("Could not load delivery QC profiles.")
-        raise HTTPException(
-            status_code=503,
-            detail={
-                "code": "DELIVERY_PROFILE_CONFIGURATION_INVALID",
-                "message": "Delivery QC profiles are not available.",
-            },
-        ) from error
-
-
 @router.get("/jobs/estimate", response_model=ReviewEstimateRead)
 def estimate_review_job(
     workspace: ReviewStartDep,
@@ -267,7 +246,11 @@ def start_review_job(
                 detail={"code": "DELIVERY_PROFILE_REQUIRED"},
             )
         try:
-            delivery_profile = get_delivery_profile(payload.delivery_profile_id)
+            delivery_profile = get_delivery_profile_for_workspace(
+                session,
+                workspace.workspace_id,
+                payload.delivery_profile_id,
+            )
         except FileNotFoundError as error:
             raise HTTPException(
                 status_code=404,

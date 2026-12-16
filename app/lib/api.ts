@@ -242,6 +242,51 @@ export type FilmSceneResponse = {
   updated_at: string;
 };
 
+export type FilmScreenplayParseResponse = {
+  extraction_method: "deterministic_text_mentions";
+  scenes: {
+    scene_id: string;
+    heading: string;
+    location: string;
+    props: string[];
+    costume: string[];
+  }[];
+};
+
+export type FilmDailyFootageResponse = {
+  scene_id: string;
+  takes: {
+    asset_id: string;
+    scene_id: string;
+    take_number: number;
+    original_filename: string;
+    observations: {
+      props: string[] | null;
+      hair: string | null;
+      costume: string[] | null;
+      eye_line: string | null;
+      screen_direction: string | null;
+      dialogue: string | null;
+    };
+    created_at: string;
+  }[];
+  differences: {
+    field: "props" | "hair" | "costume" | "eye_line" | "screen_direction" | "dialogue";
+    previous_take_number: number | null;
+    take_number: number;
+    previous_value: string;
+    current_value: string;
+    status: "complete" | "incomplete";
+    needs_visual_review: boolean;
+    decision: "discuss" | "fix";
+  }[];
+  checks: {
+    field: "props" | "hair" | "costume" | "eye_line" | "screen_direction" | "dialogue";
+    status: "complete" | "incomplete";
+    message: string;
+  }[];
+};
+
 export type FilmContinuityConflictResponse = {
   continuity_key: string;
   previous_scene_id: string;
@@ -299,14 +344,51 @@ export type DeliveryQCProfileResponse = {
   buyer: string;
   name: string;
   version: string | null;
+  profile_version: number | null;
+  workspace_managed: boolean;
   example_only: boolean;
   notice: string | null;
-  video: Record<string, unknown>;
-  audio: Record<string, unknown>;
-  subtitles: Record<string, unknown>;
-  captions: Record<string, unknown>;
-  tests: Record<string, unknown>;
-  delivery: Record<string, unknown>;
+  video: {
+    container: string | null;
+    codec: string | null;
+    frame_rate_fps: number | null;
+    width_px: number | null;
+    height_px: number | null;
+    aspect_ratio: string | null;
+    color_space: string | null;
+    color_primaries: string | null;
+    color_transfer: string | null;
+    hdr_metadata: string | null;
+  };
+  audio: {
+    codec: string | null;
+    channels: number | null;
+    integrated_loudness_lkfs: number | null;
+    loudness_tolerance_lu: number | null;
+    true_peak_max_db_tp: number | null;
+  };
+  subtitles: { format: string | null; sync_tolerance_ms: number | null };
+  captions: { format: string | null; sync_tolerance_ms: number | null };
+  tests: {
+    black_frames: {
+      maximum_interval_seconds: number | null;
+      pixel_threshold: number | null;
+      picture_threshold: number | null;
+    };
+    freeze_frames: {
+      maximum_interval_seconds: number | null;
+      minimum_detection_seconds: number | null;
+      noise_db: number | null;
+    };
+    flashing_image_test_required: boolean | null;
+    photosensitivity_certification_required: boolean | null;
+  };
+  delivery: {
+    credits_required: boolean | null;
+    localized_versions: string[] | null;
+    required_reports: string[] | null;
+    specialist_inspection_required: boolean | null;
+  };
 };
 
 export type ReviewEstimateResponse = {
@@ -346,6 +428,34 @@ export function saveRubricVersion(
 export function getDeliveryQCProfiles(): Promise<DeliveryQCProfileResponse[]> {
   if (isDemoMode()) return demoUnavailable();
   return requestJson("/delivery-profiles", "GET");
+}
+
+export function createDeliveryQCProfile(
+  profile: DeliveryQCProfileResponse,
+): Promise<DeliveryQCProfileResponse> {
+  if (isDemoMode()) return demoUnavailable();
+  return requestJson("/delivery-profiles", "POST", profile);
+}
+
+export function updateDeliveryQCProfile(
+  profileId: string,
+  profile: DeliveryQCProfileResponse,
+): Promise<DeliveryQCProfileResponse> {
+  if (isDemoMode()) return demoUnavailable();
+  return requestJson(
+    `/delivery-profiles/${encodeURIComponent(profileId)}`,
+    "PUT",
+    profile,
+  );
+}
+
+export async function archiveDeliveryQCProfile(profileId: string): Promise<void> {
+  if (isDemoMode()) throw new ReviewApiError(DEMO_UNAVAILABLE_MESSAGE, 501, "DEMO_UNAVAILABLE");
+  const response = await fetch(
+    `${API_PREFIX}/delivery-profiles/${encodeURIComponent(profileId)}`,
+    { method: "DELETE", cache: "no-store" },
+  );
+  await parseResponse<unknown>(response);
 }
 
 export type ReviewApprovalResponse = {
@@ -618,6 +728,55 @@ export async function validateVideoAsset(assetId: string): Promise<void> {
 
 export function getFilmScenes(projectId: string): Promise<FilmSceneResponse[]> {
   return requestJson(`/projects/${projectId}/film-scenes`, "GET");
+}
+
+export async function parseFilmScreenplay(
+  projectId: string,
+  screenplay: File,
+): Promise<FilmScreenplayParseResponse> {
+  if (isDemoMode()) return demoUnavailable();
+  const form = new FormData();
+  form.set("screenplay", screenplay);
+  const response = await fetch(
+    `${API_PREFIX}/projects/${projectId}/film-screenplay/parse`,
+    { method: "POST", body: form, cache: "no-store" },
+  );
+  return parseResponse<FilmScreenplayParseResponse>(response);
+}
+
+export function getFilmTakes(
+  projectId: string,
+  sceneId: string,
+): Promise<FilmDailyFootageResponse> {
+  return requestJson(
+    `/projects/${projectId}/film-scenes/${encodeURIComponent(sceneId)}/takes`,
+    "GET",
+  );
+}
+
+export async function uploadFilmTake(
+  projectId: string,
+  sceneId: string,
+  takeNumber: number,
+  video: File,
+  observationsJson: string,
+): Promise<FilmDailyFootageResponse> {
+  if (isDemoMode()) return demoUnavailable();
+  const form = new FormData();
+  form.set("scene_id", sceneId);
+  form.set("take_number", String(takeNumber));
+  form.set("observations_json", observationsJson);
+  form.set("upload", video);
+  const response = await fetch(
+    `${API_PREFIX}/projects/${projectId}/film-takes`,
+    {
+      method: "POST",
+      headers: { "Idempotency-Key": crypto.randomUUID() },
+      body: form,
+      cache: "no-store",
+    },
+  );
+  return parseResponse<FilmDailyFootageResponse>(response);
 }
 
 export function getFilmReviewGuidance(): Promise<FilmReviewGuidanceResponse> {

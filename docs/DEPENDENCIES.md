@@ -6,6 +6,18 @@
 |---|---:|---|---|---|
 | Alembic (`alembic`) | 1.14.1 | MIT | Versioned PostgreSQL schema migrations alongside the existing SQLite migration scripts. | [PyPI metadata](https://pypi.org/project/alembic/1.14.1/), [license](https://github.com/sqlalchemy/alembic/blob/rel_1_14_1/LICENSE) |
 
+## Optional Compose PostgreSQL service
+
+| Component | Version | License | Purpose | Source |
+|---|---:|---|---|---|
+| Official PostgreSQL container (`postgres`) | `17.5-alpine3.21` | PostgreSQL License; Alpine base packages retain their respective licenses. | Optional local/test database service under the `postgres` Compose profile. No password is included in tracked files and no host port is published. | [Official image tags](https://hub.docker.com/_/postgres), [PostgreSQL license](https://www.postgresql.org/about/licence/) |
+
+The default Compose profile continues to use SQLite. The optional PostgreSQL container is not configured for TLS and is not a production deployment template. Production deployments must configure PostgreSQL TLS with certificate verification and manage credentials outside the repository.
+
+## Storage adapter boundary
+
+The `StorageBackend` protocol in `backend/app/services/storage.py` is the adapter interface for private storage. The repository ships only the local-disk implementation; it adds no S3 SDK or object-storage client. Any future object-storage client must be separately recorded here with its exact version, licence, and purpose, and its adapter must preserve workspace isolation, private access, bounded uploads, staging for malware/media processing, and cleanup of rejected objects.
+
 ## Optional VMAF runtime
 
 VMAF is invoked through the configured FFmpeg binary and is attempted only when a Delivery QC job includes a reference master. It is not a Python package dependency. The score is informational unless a buyer's current sheet supplies an acceptance rule; this spec supplies none.

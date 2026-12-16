@@ -102,6 +102,8 @@ class DeliveryQCProfile(BaseModel):
     buyer: str = Field(min_length=1, max_length=160)
     name: str = Field(min_length=1, max_length=160)
     version: str | None = None
+    profile_version: int | None = Field(default=None, ge=1)
+    workspace_managed: bool = False
     example_only: bool = False
     notice: str | None = None
     video: VideoDeliveryRequirements = Field(default_factory=VideoDeliveryRequirements)

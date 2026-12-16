@@ -6,14 +6,19 @@ import {
   getFilmReviewGuidance,
   getFilmSceneExportPath,
   getFilmScenes,
+  getFilmTakes,
+  parseFilmScreenplay,
   saveFilmScene,
   splitFilmScenes,
+  uploadFilmTake,
   updateFilmSceneDecision,
   type FilmContinuityConflictResponse,
+  type FilmDailyFootageResponse,
   type FilmSceneInput,
   type FilmSceneResponse,
   type FilmSceneSplitRequest,
   type FilmSceneSplitSegment,
+  type FilmScreenplayParseResponse,
   type FilmReviewGuidanceResponse,
   type UserRole,
 } from "../lib/api";
@@ -150,6 +155,12 @@ export default function FilmReviewPanel({
   const [splitFrameRate, setSplitFrameRate] = useState("24");
   const [splitTimecodeMode, setSplitTimecodeMode] = useState<"drop_frame" | "non_drop_frame">("non_drop_frame");
   const [splitPreview, setSplitPreview] = useState<FilmSceneSplitSegment[]>([]);
+  const [screenplayFile, setScreenplayFile] = useState<File | null>(null);
+  const [screenplayPreview, setScreenplayPreview] = useState<FilmScreenplayParseResponse | null>(null);
+  const [takeFile, setTakeFile] = useState<File | null>(null);
+  const [takeNumber, setTakeNumber] = useState("1");
+  const [takeObservations, setTakeObservations] = useState("{}");
+  const [takeReview, setTakeReview] = useState<FilmDailyFootageResponse | null>(null);
   const [decisionReason, setDecisionReason] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -157,7 +168,18 @@ export default function FilmReviewPanel({
   const [error, setError] = useState("");
 
   const canManage = ["admin", "producer", "editor", "creative_director"].includes(currentUserRole ?? "");
+  const canUploadTake = ["admin", "producer", "editor"].includes(currentUserRole ?? "");
   const canAdjudicate = ["admin", "creative_director"].includes(currentUserRole ?? "");
+
+  const loadTakes = useCallback(async (targetSceneId: string) => {
+    setTakeReview(null);
+    if (!targetSceneId) return;
+    try {
+      setTakeReview(await getFilmTakes(projectId, targetSceneId));
+    } catch {
+      setError("Daily-footage takes could not be loaded. Check access and written consent.");
+    }
+  }, [projectId]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -207,6 +229,8 @@ export default function FilmReviewPanel({
     setContinuityEnd(JSON.stringify(scene.continuity_end, null, 2));
     setTimecodeMode(scene.timecode_mode);
     setDecisionReason(scene.intentional_reason ?? "");
+    setTakeFile(null);
+    void loadTakes(scene.scene_id);
   }
 
   async function saveScene() {
@@ -290,6 +314,47 @@ export default function FilmReviewPanel({
       setSplitPreview(preview.segments);
     } catch {
       setError("The edit list could not be split. Check its format and timecode settings.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function previewScreenplay() {
+    if (!screenplayFile) return;
+    setError("");
+    setSaving(true);
+    try {
+      const preview = await parseFilmScreenplay(projectId, screenplayFile);
+      setScreenplayPreview(preview);
+    } catch {
+      setError("The screenplay could not be parsed. Check written consent, file type, and scene headings.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function uploadTake() {
+    if (!takeFile || !selectedId) return;
+    const parsedTakeNumber = Number(takeNumber);
+    if (!Number.isInteger(parsedTakeNumber) || parsedTakeNumber < 1) {
+      setError("Take number must be a positive whole number.");
+      return;
+    }
+    setError("");
+    setSaving(true);
+    try {
+      setTakeReview(
+        await uploadFilmTake(
+          projectId,
+          selectedId,
+          parsedTakeNumber,
+          takeFile,
+          takeObservations,
+        ),
+      );
+      setTakeFile(null);
+    } catch {
+      setError("The take could not be uploaded. Check written consent, scene, and observation fields.");
     } finally {
       setSaving(false);
     }
@@ -420,6 +485,59 @@ export default function FilmReviewPanel({
         </div>
       </div>
       {error && <p className="error-message" role="alert">{error}</p>}
+      {canManage && (
+        <section className="film-scene-form" aria-labelledby="film-screenplay-title">
+          <h3 className="section-title" id="film-screenplay-title">Screenplay scene extraction</h3>
+          <p className="small muted">
+            Upload a TXT, DOCX, or PDF screenplay. Scene headings are parsed from text;
+            props and costume are vocabulary matches only, not verified visual facts.
+            No scenes are saved automatically.
+          </p>
+          <label className="field" htmlFor="film-screenplay-file">
+            <span>Screenplay file</span>
+            <input
+              id="film-screenplay-file"
+              className="input"
+              type="file"
+              accept=".txt,.docx,.pdf"
+              onChange={(event) => {
+                setScreenplayFile(event.target.files?.[0] ?? null);
+                setScreenplayPreview(null);
+              }}
+            />
+          </label>
+          <button
+            type="button"
+            className="btn ghost"
+            disabled={saving || !screenplayFile}
+            onClick={() => void previewScreenplay()}
+          >
+            {saving ? "Parsing…" : "Parse screenplay"}
+          </button>
+          {screenplayPreview && (
+            <div aria-live="polite">
+              <p className="small muted">
+                Deterministic text extraction only. Costume, props, and locations are not visually verified.
+              </p>
+              <ol aria-label="Screenplay scene extraction preview">
+                {screenplayPreview.scenes.map((scene) => (
+                  <li key={scene.scene_id}>
+                    <strong>{scene.scene_id}: {scene.heading}</strong>
+                    <dl>
+                      <dt>Location in heading</dt>
+                      <dd>{scene.location || "Not identified"}</dd>
+                      <dt>Prop text mentions</dt>
+                      <dd>{scene.props.join(", ") || "No supported mentions found; not verified"}</dd>
+                      <dt>Costume text mentions</dt>
+                      <dd>{scene.costume.join(", ") || "No supported mentions found; not verified"}</dd>
+                    </dl>
+                  </li>
+                ))}
+              </ol>
+            </div>
+          )}
+        </section>
+      )}
       {canManage && (
         <section className="film-scene-form" aria-labelledby="film-split-title">
           <h3 className="section-title" id="film-split-title">Split from EDL, OTIO, or timecode mapping</h3>
@@ -625,6 +743,106 @@ export default function FilmReviewPanel({
                   </div>
                 )}
               </div>
+            )}
+            {selected && canManage && (
+              <section className="film-scene-form" aria-labelledby="film-takes-title">
+                <h4 className="section-title" id="film-takes-title">Daily footage takes</h4>
+                <p className="small muted">
+                  Upload takes tagged to this scene. Notes are user-supplied; props, hair, costume,
+                  eye line, and screen direction remain incomplete until visual review.
+                </p>
+                {canUploadTake ? (
+                  <>
+                    <label className="field" htmlFor="film-take-file">
+                      <span>Take video</span>
+                      <input
+                        id="film-take-file"
+                        className="input"
+                        type="file"
+                        accept=".mp4,.mov,.webm,video/mp4,video/quicktime,video/webm"
+                        onChange={(event) => setTakeFile(event.target.files?.[0] ?? null)}
+                      />
+                    </label>
+                    <label className="field" htmlFor="film-take-number">
+                      <span>Take number</span>
+                      <input
+                        id="film-take-number"
+                        className="input"
+                        type="number"
+                        min="1"
+                        step="1"
+                        value={takeNumber}
+                        onChange={(event) => setTakeNumber(event.target.value)}
+                      />
+                    </label>
+                    <label className="field" htmlFor="film-take-observations">
+                      <span>Take notes (JSON)</span>
+                      <textarea
+                        id="film-take-observations"
+                        className="textarea"
+                        value={takeObservations}
+                        onChange={(event) => setTakeObservations(event.target.value)}
+                      />
+                    </label>
+                    <p className="small muted">
+                      Optional keys: props and costume (arrays), hair, eye_line, screen_direction, dialogue (text).
+                    </p>
+                    <button
+                      type="button"
+                      className="btn ghost"
+                      disabled={saving || !takeFile}
+                      onClick={() => void uploadTake()}
+                    >
+                      {saving ? "Uploading…" : "Upload take"}
+                    </button>
+                  </>
+                ) : (
+                  <p className="small muted">Your role can view takes but cannot upload them.</p>
+                )}
+                {takeReview?.takes.length ? (
+                  <>
+                    <h5 className="section-title">Uploaded takes</h5>
+                    <ul>
+                      {takeReview.takes.map((take) => (
+                        <li key={take.asset_id}>
+                          Take {take.take_number}: {take.original_filename}
+                        </li>
+                      ))}
+                    </ul>
+                    <h5 className="section-title">Take differences</h5>
+                    {takeReview.differences.length ? (
+                      <ul>
+                        {takeReview.differences.map((difference, index) => (
+                          <li key={`${difference.field}-${difference.take_number}-${index}`}>
+                            <strong>Discuss / Fix:</strong>{" "}
+                            {difference.field.replaceAll("_", " ")} differs from{" "}
+                            {difference.previous_take_number === null
+                              ? "the scene ledger"
+                              : `take ${difference.previous_take_number}`}{" "}
+                            ({difference.previous_value} → {difference.current_value}).
+                            {difference.needs_visual_review && (
+                              <span> Visual judgment is incomplete; do not treat this as verified.</span>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p className="small muted">
+                        No text-note differences were found; visual continuity remains incomplete.
+                      </p>
+                    )}
+                    <ul aria-label="Daily-footage comparison status">
+                      {takeReview.checks.map((check, index) => (
+                        <li key={`${check.field}-${index}`}>
+                          {check.field.replaceAll("_", " ")}: {check.status} — {check.message}
+                        </li>
+                      ))}
+                    </ul>
+                  </>
+                ) : (
+                  <p className="small muted">No takes have been uploaded for this scene.</p>
+                )}
+              </section>
             )}
           </div>
         </div>

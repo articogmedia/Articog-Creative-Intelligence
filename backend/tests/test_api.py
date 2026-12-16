@@ -381,6 +381,204 @@ class ReviewApiTests(unittest.TestCase):
         audit = self.client.get("/api/v1/audit-logs")
         self.assertIn("film.consent.recorded", {event["action"] for event in audit.json()["events"]})
 
+    def test_film_screenplay_parse_is_consent_gated_scoped_and_audited(self) -> None:
+        project = self.client.post(
+            "/api/v1/projects",
+            headers={"Idempotency-Key": "film-screenplay-project-0001"},
+            json={
+                "name": "Screenplay parse fixture",
+                "video_type": "feature_film",
+                "objective": "Scene extraction",
+                "audience": "Internal",
+                "platform_placement": "Internal",
+                "territory": "Global",
+                "language": "English",
+                "production_stage": "rough_cut",
+            },
+        )
+        self.assertEqual(project.status_code, 201, project.text)
+        project_id = project.json()["id"]
+        endpoint = f"/api/v1/projects/{project_id}/film-screenplay/parse"
+        script = (
+            "INT. APARTMENT - KITCHEN - NIGHT\n"
+            "MAYA wears a jacket and picks up the phone and keys.\n"
+            "EXT. CITY STREET - DAY\n"
+            "Maya exits.\n"
+        ).encode()
+        upload = {"screenplay": ("fixture.txt", script, "text/plain")}
+        with TestClient(app) as anonymous:
+            self.assertEqual(anonymous.post(endpoint, files=upload).status_code, 401)
+        self.assertEqual(
+            self.other_client.post(endpoint, files=upload).status_code,
+            404,
+        )
+        self.assertEqual(
+            self.client.post(endpoint, files=upload).status_code,
+            409,
+        )
+        consent = self.client.put(
+            f"/api/v1/projects/{project_id}/film-consent",
+            json={
+                "footage_destination": "Project storage",
+                "retention_period": "30 days",
+                "authorized_viewers": ["producer", "director"],
+                "written_consent": "The project team consents to this processing.",
+            },
+        )
+        self.assertEqual(consent.status_code, 200, consent.text)
+
+        response = self.client.post(endpoint, files=upload)
+
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()
+        self.assertEqual(body["extraction_method"], "deterministic_text_mentions")
+        self.assertEqual(len(body["scenes"]), 2)
+        self.assertEqual(body["scenes"][0]["location"], "APARTMENT - KITCHEN")
+        self.assertEqual(body["scenes"][0]["props"], ["keys", "phone"])
+        self.assertEqual(body["scenes"][0]["costume"], ["jacket"])
+        audit = self.client.get("/api/v1/audit-logs")
+        self.assertIn(
+            "film.screenplay.parsed",
+            {event["action"] for event in audit.json()["events"]},
+        )
+
+    def test_daily_footage_take_uploads_are_consent_gated_scoped_and_incomplete(self) -> None:
+        project = self.client.post(
+            "/api/v1/projects",
+            headers={"Idempotency-Key": "film-takes-project-key-0001"},
+            json={
+                "name": "Daily footage fixture",
+                "video_type": "feature_film",
+                "objective": "Take comparison",
+                "audience": "Internal",
+                "platform_placement": "Internal",
+                "territory": "Global",
+                "language": "English",
+                "production_stage": "rough_cut",
+            },
+        )
+        self.assertEqual(project.status_code, 201, project.text)
+        project_id = project.json()["id"]
+        endpoint = f"/api/v1/projects/{project_id}/film-takes"
+        take_bytes = b"\x00\x00\x00\x18ftypisom-fixture"
+        form = {
+            "scene_id": "scene-01",
+            "take_number": "1",
+            "observations_json": json.dumps(
+                {
+                    "props": ["phone"],
+                    "hair": "long",
+                    "costume": ["jacket"],
+                    "eye_line": "center",
+                    "screen_direction": "left",
+                    "dialogue": "Hello there.",
+                }
+            ),
+        }
+        video = ("take-1.mp4", take_bytes, "video/mp4")
+        with TestClient(app) as anonymous:
+            self.assertEqual(
+                anonymous.post(
+                    endpoint,
+                    headers={"Idempotency-Key": "film-take-anonymous-key-001"},
+                    data=form,
+                    files={"upload": video},
+                ).status_code,
+                401,
+            )
+        self.assertEqual(
+            self.other_client.post(
+                endpoint,
+                headers={"Idempotency-Key": "film-take-other-ws-key-001"},
+                data=form,
+                files={"upload": video},
+            ).status_code,
+            404,
+        )
+        self.assertEqual(
+            self.client.post(
+                endpoint,
+                headers={"Idempotency-Key": "film-take-no-consent-0001"},
+                data=form,
+                files={"upload": video},
+            ).status_code,
+            409,
+        )
+        consent = self.client.put(
+            f"/api/v1/projects/{project_id}/film-consent",
+            json={
+                "footage_destination": "Project storage",
+                "retention_period": "30 days",
+                "authorized_viewers": ["producer", "director"],
+                "written_consent": "The project team consents to this processing.",
+            },
+        )
+        self.assertEqual(consent.status_code, 200, consent.text)
+        scene = self.client.put(
+            f"/api/v1/projects/{project_id}/film-scenes/scene-01",
+            json={
+                "story_order": 0,
+                "props": ["phone"],
+                "costume": ["jacket"],
+                "screen_direction": "left",
+                "action_state": {
+                    "hair": "long",
+                    "eye_line": "center",
+                    "dialogue": "Hello there.",
+                },
+            },
+        )
+        self.assertEqual(scene.status_code, 200, scene.text)
+        first = self.client.post(
+            endpoint,
+            headers={"Idempotency-Key": "film-take-upload-key-0001"},
+            data=form,
+            files={"upload": video},
+        )
+        self.assertEqual(first.status_code, 201, first.text)
+        second_form = {
+            **form,
+            "take_number": "2",
+            "observations_json": json.dumps(
+                {
+                    "props": ["phone"],
+                    "hair": "short",
+                    "costume": ["jacket"],
+                    "eye_line": "center",
+                    "screen_direction": "left",
+                    "dialogue": "Hello, there.",
+                }
+            ),
+        }
+        second = self.client.post(
+            endpoint,
+            headers={"Idempotency-Key": "film-take-upload-key-0002"},
+            data=second_form,
+            files={"upload": ("take-2.mp4", take_bytes, "video/mp4")},
+        )
+        self.assertEqual(second.status_code, 201, second.text)
+        response = self.client.get(
+            f"/api/v1/projects/{project_id}/film-scenes/scene-01/takes"
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()
+        self.assertEqual([take["take_number"] for take in body["takes"]], [1, 2])
+        differences = [
+            item
+            for item in body["differences"]
+            if item["previous_take_number"] == 1
+        ]
+        self.assertEqual({item["field"] for item in differences}, {"hair", "dialogue"})
+        hair_difference = next(item for item in differences if item["field"] == "hair")
+        dialogue_difference = next(item for item in differences if item["field"] == "dialogue")
+        self.assertEqual(hair_difference["status"], "incomplete")
+        self.assertTrue(hair_difference["needs_visual_review"])
+        self.assertEqual(dialogue_difference["status"], "complete")
+        audit = self.client.get("/api/v1/audit-logs")
+        actions = {event["action"] for event in audit.json()["events"]}
+        self.assertIn("film.take.uploaded", actions)
+        self.assertIn("film.takes.read", actions)
+
     def test_film_scene_split_preview_requires_consent_and_preserves_pts(self) -> None:
         project = self.client.post(
             "/api/v1/projects",
@@ -2127,6 +2325,128 @@ class ReviewApiTests(unittest.TestCase):
         self.assertTrue(body["delivery_profile_json"]["example_only"])
         self.assertEqual(body["reference_master_asset_id"], reference_asset_id)
         self.assertEqual(body["estimated_cost_micros"], 0)
+
+    def test_delivery_profiles_are_workspace_scoped_versioned_and_audited(self) -> None:
+        unauthenticated = TestClient(app)
+        try:
+            self.assertEqual(
+                unauthenticated.get("/api/v1/delivery-profiles").status_code,
+                401,
+            )
+        finally:
+            unauthenticated.close()
+
+        payload = {
+            "profile_id": "workspace_buyer",
+            "buyer": "Workspace Buyer",
+            "name": "Workspace delivery",
+            "video": {"container": "mp4", "codec": "h264"},
+            "audio": {"channels": 2},
+            "captions": {"format": "srt"},
+            "delivery": {"required_reports": ["qc_summary"]},
+        }
+        created = self.client.post(
+            "/api/v1/delivery-profiles",
+            headers=self.auth,
+            json=payload,
+        )
+        self.assertEqual(created.status_code, 201, created.text)
+        self.assertTrue(created.json()["workspace_managed"])
+        self.assertEqual(created.json()["profile_version"], 1)
+        self.assertIsNone(created.json()["video"]["frame_rate_fps"])
+        profile_id = created.json()["profile_id"]
+
+        forbidden = self.editor_client.post(
+            "/api/v1/delivery-profiles",
+            headers=self.auth,
+            json={**payload, "profile_id": "editor_profile"},
+        )
+        self.assertEqual(forbidden.status_code, 403)
+
+        hidden = self.other_client.get(
+            f"/api/v1/delivery-profiles/{profile_id}",
+            headers=self.auth,
+        )
+        self.assertEqual(hidden.status_code, 404)
+
+        before_archive = self.client.get(
+            f"/api/v1/delivery-profiles/{profile_id}",
+            headers=self.auth,
+        )
+        self.assertEqual(before_archive.status_code, 200, before_archive.text)
+        update_payload = before_archive.json()
+        update_payload["video"]["codec"] = "prores"
+        updated = self.client.put(
+            f"/api/v1/delivery-profiles/{profile_id}",
+            headers=self.auth,
+            json=update_payload,
+        )
+        self.assertEqual(updated.status_code, 200, updated.text)
+        self.assertEqual(updated.json()["profile_version"], 2)
+        self.assertEqual(updated.json()["video"]["codec"], "prores")
+
+        project = self.create_project("workspace-profile-job-project-01")
+        with SessionLocal() as session:
+            asset = Asset(
+                workspace_id="workspace-a",
+                project_id=project["id"],
+                idempotency_key="workspace-profile-job-asset-01",
+                category="main_video",
+                original_filename="master.mp4",
+                storage_key=str(Path(test_root.name) / "workspace-profile-master.mp4"),
+                media_type="video/mp4",
+                size_bytes=1,
+                version=1,
+                validated=True,
+                metadata_json={"duration_seconds": 30.0},
+            )
+            session.add(asset)
+            session.commit()
+            main_asset_id = asset.id
+        with patch("app.api.routes.jobs.enqueue_review", return_value="custom-profile-task"):
+            started = self.client.post(
+                f"/api/v1/projects/{project['id']}/jobs",
+                headers={**self.auth, "Idempotency-Key": "workspace-profile-job-start-01"},
+                json={
+                    "main_asset_id": main_asset_id,
+                    "review_mode": "delivery_qc",
+                    "delivery_profile_id": profile_id,
+                },
+            )
+        self.assertEqual(started.status_code, 202, started.text)
+        job_id = started.json()["id"]
+        pinned_profile = started.json()["delivery_profile_json"]
+        self.assertEqual(pinned_profile["profile_version"], 2)
+        self.assertEqual(pinned_profile["video"]["codec"], "prores")
+
+        with SessionLocal() as session:
+            events = session.scalars(
+                select(models.AuditLog).where(
+                    models.AuditLog.entity_type == "delivery_profile",
+                    models.AuditLog.entity_id == profile_id,
+                )
+            ).all()
+            self.assertIn("delivery_profile.created", {event.action for event in events})
+            self.assertIn("delivery_profile.version_created", {event.action for event in events})
+
+        archived = self.client.delete(
+            f"/api/v1/delivery-profiles/{profile_id}",
+            headers=self.auth,
+        )
+        self.assertEqual(archived.status_code, 204, archived.text)
+        job_after_archive = self.client.get(f"/api/v1/jobs/{job_id}", headers=self.auth)
+        self.assertEqual(job_after_archive.status_code, 200, job_after_archive.text)
+        self.assertEqual(
+            job_after_archive.json()["delivery_profile_json"],
+            pinned_profile,
+        )
+        self.assertEqual(
+            self.client.get(
+                f"/api/v1/delivery-profiles/{profile_id}",
+                headers=self.auth,
+            ).status_code,
+            404,
+        )
 
     def test_review_can_queue_without_prices_and_has_no_ai_budget(self) -> None:
         project = self.create_project("unpriced-review-project-0001")

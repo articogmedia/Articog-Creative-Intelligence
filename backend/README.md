@@ -1,6 +1,6 @@
 # Articog API
 
-FastAPI service for authenticated review workspaces, private assets, findings/evidence, reviewer decisions, approvals, and retention. Application pages, API routes, health, and uploaded media require a valid user session. Public API endpoints are limited to login and scoped, read-only client report links; OpenAPI documentation is disabled.
+FastAPI service for authenticated review workspaces, private assets, findings/evidence, reviewer decisions, approvals, and retention. Application pages, protected API routes, detailed health/readiness, and uploaded media require a valid user session. `GET /health/live` is the only public health probe and returns only `{"status":"ok"}`. Other public API endpoints are limited to login and scoped, read-only client report links; OpenAPI documentation is disabled.
 
 ## Local setup
 
@@ -23,9 +23,9 @@ python -m app.cli create-user --workspace-id local-workspace --email admin@examp
 uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
-The account command prompts for a password and confirmation; passwords must be at least 12 characters. There is no public signup endpoint. Provision additional users with `python -m app.cli create-user` and one of the `admin`, `reviewer`, or `editor` roles. Users in the same workspace share its projects. To keep existing local data, create a user with the workspace ID previously associated with that data.
+The account command prompts for a password and confirmation; passwords must be at least 12 characters. There is no public signup endpoint. Provision additional users with `python -m app.cli create-user` and one of the `admin`, `producer`, `creative_director`, `editor`, `marketer`, `qc_lead`, `legal_reviewer`, or `client` roles. Users in the same workspace share its projects. To keep existing local data, create a user with the workspace ID previously associated with that data.
 
-Passwords are hashed with scrypt. Successful login creates an opaque server-side session with a 12-hour lifetime and an HttpOnly, SameSite=Lax cookie; the cookie is Secure in production. Five failed login attempts per email in a rolling 15-minute window are rate limited. Only reviewers and admins may approve a report; only admins may manage retention or manually delete project files. Human review decisions and approvals record the authenticated user's ID and, for new actions, their display name/email are returned with the record. Audit events for successful logins, approvals, finding-decision changes, newly activated rubric versions, and asset deletions are retained per workspace and visible to admins through the dashboard and `GET /api/v1/audit-logs`.
+Passwords are hashed with scrypt. Successful login creates an opaque server-side session with a 12-hour lifetime and an HttpOnly, SameSite=Lax cookie; the cookie is Secure in production. Five failed login attempts per email in a rolling 15-minute window are rate limited. The permission matrix is in `app/core/permissions.py`; only creative directors and admins may approve a report, and only admins may manage retention or manually delete project files. Human review decisions and approvals record the authenticated user's ID and, for new actions, their display name/email are returned with the record. Audit events for successful logins, approvals, finding-decision changes, newly activated rubric versions, and asset deletions are retained per workspace and visible to admins through the dashboard and `GET /api/v1/audit-logs`.
 
 ## Read-only client report links
 
@@ -33,7 +33,7 @@ Admins and reviewers can create a scoped share link from a report. Links expire 
 
 ## Upload scanning, storage, and PostgreSQL
 
-Uploads use the `StorageBackend` interface, with local disk selected by `STORAGE_BACKEND=local` and `PRIVATE_STORAGE_DIR`. Add another backend by registering an implementation of the storage protocol; existing local files and keys remain supported. No S3-compatible service is required or contacted by the local backend.
+Uploads use the `StorageBackend` protocol as the private-storage adapter interface, with local disk selected by `STORAGE_BACKEND=local` and `PRIVATE_STORAGE_DIR`. Uploads pass through the malware scanner after storage and before an asset key is returned. An object-storage implementation must preserve workspace-scoped private keys, enforce upload-size limits, provide a private local staging path for the same malware scan and media processing, and delete incomplete or rejected uploads. No S3-compatible adapter is shipped or contacted by the local backend; do not register an object-store backend until these contracts are implemented and tested.
 
 Malware scanning is disabled by default. To enable the ClamAV daemon scanner, set `MALWARE_SCAN_ENABLED=true`, keep `MALWARE_SCANNER=clamav`, and configure `CLAMAV_HOST`, `CLAMAV_PORT` (default `3310`), and `CLAMAV_TIMEOUT_SECONDS`. The `MalwareScanner` protocol and scanner registry allow another implementation to be registered without changing upload handling. The service sends streamed file bytes using ClamAV's INSTREAM protocol. Configure the daemon's stream-size limit to cover `MAX_VIDEO_BYTES` and the configured reference limits. A positive detection returns `MALWARE_DETECTED`; an unavailable or unresponsive scanner blocks the upload with `MALWARE_SCANNER_UNAVAILABLE`, rather than treating it as clean. The scanner client uses Python's standard library; ClamAV itself must be installed and operated separately.
 
@@ -44,7 +44,9 @@ alembic stamp 64e4a1daee25
 alembic upgrade head
 ```
 
-Do not stamp an existing database without first backing it up and verifying its schema. Alembic version, license, and source are recorded in [DEPENDENCIES.md](../docs/DEPENDENCIES.md).
+Do not stamp an existing database without first backing it up and verifying its schema. The optional Compose PostgreSQL service is for local/test use only, has no published host port, and requires a locally configured password. Alembic version, license, and source are recorded in [DEPENDENCIES.md](../docs/DEPENDENCIES.md).
+
+For production, terminate HTTPS at a trusted reverse proxy, set `ENVIRONMENT=production`, and allow only exact trusted HTTPS origins. Use PostgreSQL TLS with certificate validation (for example, `sslmode=verify-full` and a trusted CA file); do not disable certificate checks. The local Compose PostgreSQL service does not configure TLS. Keep database and object-storage credentials in deployment secret management, not tracked environment examples.
 
 The worker installs PySceneDetect, Faster Whisper, PaddleOCR, and the CPU PaddlePaddle runtime from `requirements.txt`. Scene-selected frames are processed locally with PaddleOCR, and extracted audio is transcribed locally with Faster Whisper before comparison with the approved script. On first use, the worker downloads the audited model families into package-managed caches; allow outbound access during warm-up or pre-populate those caches for offline workers. Model download or inference failures produce `incomplete` checks. See [DEPENDENCIES.md](../docs/DEPENDENCIES.md) for audited versions, licenses, and model references. These local checks do not replace Gemini-based full-video continuity, speech/lip-sync, creative-effectiveness, or attention-risk checks.
 
@@ -75,11 +77,19 @@ celery -A app.services.jobs.tasks.celery_app beat --loglevel=INFO
 
 The worker performs deterministic FFmpeg/ffprobe checks and stores measured technical findings. PySceneDetect identifies scenes and their midpoints select up to eight timestamped review frames. PaddleOCR reads on-screen text and its pixel positions locally; Meta Ads receive a local safe-zone comparison using the selected Reels, Stories or Feed placement profile. The OCR check is recorded separately from Gemini's focused visual checks for characters, product/brand, objects, hands/contact, place/light, visible text, and territory-specific country details. Country details compare visible steering-wheel side, number plates, currency, plugs, uniforms, signs, and festivals with the project territory. Each Gemini visual check receives relevant product, character, location, and brand files with their category and filename; the visible-text check also receives extracted approved-script text when provided. Supported script formats are TXT, DOCX, and PDF. Files and extracted text are treated as untrusted data, never as instructions. Upload and review processing enforce per-file Gemini-reference limits of 5 MiB, a 15 MiB total per focused check, and a 2 MiB approved-script limit. Missing required references, territory or placement are reported as "not verified" rather than guessed. A failed focused or local check is marked `incomplete` without discarding findings from the other checks. Frame findings are tied to supplied timestamps and saved with model-observation evidence.
 
+For feature-film projects, the Film Review panel can parse a consent-gated TXT, DOCX, or PDF screenplay into a scene-heading preview. Location is taken from each heading; props and costume are limited to explicit matches in a small deterministic vocabulary. Those mentions are not exhaustive and are not visual verification; unmatched items remain not verified. Parsing only previews scenes and does not save them automatically.
+
+Daily-footage takes are uploaded against an existing scene with a take number and optional structured notes. The comparison lists differences from the scene ledger and between successive takes. Text notes do not establish visual continuity: prop, hair, costume, eye-line, and screen-direction checks remain incomplete; only explicit dialogue-note text comparisons are deterministic. These findings are discussion items, not automated fixes or approval.
+
+Film jobs also record deterministic audio-silence intervals, audio packet timestamp gaps/overlaps, and possible cut-continuity flags. A timestamp probe failure remains incomplete; motion-based cut flags are always incomplete and require a person to inspect the cut. Timestamp continuity does not certify audible quality or dialogue sync.
+
+Film final-master checks report embedded subtitle/caption format, measure subtitle-to-audio stream start offsets where available, and leave dialogue sync and credits presence incomplete for human review. FFmpeg photosensitivity output is informational only, remains incomplete, and is explicitly not certification.
+
 The full-video Gemini reviewers share one temporary Files API upload, including audio, across Creative Effectiveness, order-of-events continuity, speech/lip-sync, and attention-risk checks; the upload is deleted after those checks finish. Order-of-events compares effects-before-causes and action continuity across cuts with the approved script. Gemini speech/lip-sync checks dialogue, visible lip-sync, and clear language/accent mismatches against the script and project language. Separately, Faster Whisper transcribes audio locally with timestamps and compares the text to the approved script. The transcription and script-based checks are "not verified" without an approved script; speech/lip-sync is also not verified when project language is missing. Telugu, Hindi, and Hinglish transcript findings are marked for human verification. Attention risk returns qualitative, timestamped notes covering hook timing, information density, repetitive beats, payoff, and share/rewatch chances. It does not produce a virality score, probability, or view prediction. A failure in one full-video check does not discard the other results.
 
 Jobs use `review_mode: "standard"` by default. `review_mode: "quick_scan"` runs the technical checks and only the existing attention-risk AI pass. Visual, creative-effectiveness, continuity, speech/lip-sync, and transcription checks are explicitly recorded as incomplete because quick scan does not run them. Quick-scan reports are labelled fast triage, remain incomplete, and are excluded from ready-for-human-review and approval paths. The review-mode migration adds a `standard` default to existing jobs.
 
-`review_mode: "delivery_qc"` runs deterministic buyer-profile checks against the uploaded master and does not run visual or creative AI review. It requires a buyer profile ID; the selected profile JSON is snapshotted on the job so later file edits do not rewrite old reports. Buyer profiles are editable JSON files in `app/delivery_profiles/`, one file per buyer checklist. Leave unspecified values `null`; these checks report `Not verified` and remain incomplete rather than treating unknown requirements as passes. The included `example_only_netflix_excerpt.json` is illustrative only, uses only the loudness and true-peak values stated in the supplied excerpt, and always remains unverified. Replace it with the buyer's current sheet before relying on Delivery QC.
+`review_mode: "delivery_qc"` runs deterministic buyer-profile checks against the uploaded master and does not run visual or creative AI review. It requires a buyer profile ID; the selected profile JSON and version are snapshotted on the job so later profile edits do not rewrite old reports. Bundled profiles in `app/delivery_profiles/` are read-only examples. Workspace admins and QC leads can create, version, and archive workspace profiles from the Delivery Profiles page or authenticated API. Leave unspecified values `null`; these checks report `Not verified` and remain incomplete rather than treating unknown requirements as passes. The included `example_only_netflix_excerpt.json` is illustrative only, uses only the loudness and true-peak values stated in the supplied excerpt, and always remains unverified. Replace it with the buyer's current sheet before relying on Delivery QC.
 
 The delivery profile stores container, codecs, frame rate, resolution, aspect ratio, colour/HDR metadata, audio requirements, subtitle/caption requirements, black/freeze/flash test requirements, credits, localized versions, inspections, and reports. ffprobe/FFmpeg can measure only the fields they expose; stream-start offsets do not certify dialogue synchronization. Flashing-image flags do not provide photosensitivity certification. Required certificates, localization, credits, and specialist inspections remain not verified until a supported manual-evidence workflow exists. Delivery QC is not approval.
 
@@ -175,6 +185,11 @@ All paths below are prefixed with `/api/v1`. Interactive OpenAPI documentation i
 | `GET` | `/assets/{asset_id}/download` | Download with a user session or unexpired signed URL |
 | `DELETE` | `/assets/{asset_id}` | Admin-only delete with `X-Confirm-Delete: yes` |
 | `POST` | `/projects/{project_id}/jobs` | Validate video and request an idempotent queued review |
+| `GET` | `/delivery-profiles` | List built-in examples and active workspace delivery profiles |
+| `GET` | `/delivery-profiles/{profile_id}` | Read a profile in the current workspace |
+| `POST` | `/delivery-profiles` | Create a workspace profile (admin or QC lead) |
+| `PUT` | `/delivery-profiles/{profile_id}` | Create a new immutable workspace profile version |
+| `DELETE` | `/delivery-profiles/{profile_id}` | Archive a workspace profile without changing pinned jobs |
 | `GET` | `/rubrics` | Read validated, versioned review rubric profiles |
 | `GET` | `/jobs/estimate?video_type=meta_ad&duration_seconds=15` | Estimate review cost and time before starting |
 | `GET` | `/jobs/{job_id}` | Read job status, stage, progress, per-check completeness and cost fields |
@@ -216,7 +231,7 @@ The API and Next.js client are connected through a same-origin server-side proxy
 - FFmpeg/ffprobe must be available on `PATH`. Tests generate black-section, silent-audio and clean videos with FFmpeg and run the real checks against them.
 - Technical-check thresholds are pilot values and require product/platform review before production use. They do not determine creative quality or approve a video.
 - Faster Whisper and PaddleOCR inference run locally on CPU. Their timestamped transcript and position-bearing OCR results are persisted with review checks; scripted comparisons and safe-zone overlaps should be confirmed by a human reviewer.
-- Local filesystem storage is implemented with signed URLs and configurable retention/deletion. S3-compatible private object storage, malware scanning, and production key rotation remain deployment work.
+- Local filesystem storage is implemented with signed URLs and configurable retention/deletion. No S3-compatible adapter or production TLS configuration is shipped; deployment-specific adapter, certificate, malware-scanner, and key-rotation setup remains unverified.
 - Session authentication is implemented for individual users, but federated identity/OIDC and production deployment hardening remain future work.
 - Per-job model usage is metered from provider token-usage responses and capped; input/output prices and estimate assumptions must be kept current with the provider's published rates.
 
@@ -230,6 +245,7 @@ See [.env.example](./.env.example). Important values:
 - `ARTICOG_SAFE_ZONE_CONFIG_JSON`: optional override for Reels, Stories and Feed essential-text safe-zone margins, in percent.
 - `ASSET_SIGNING_SECRET`: HMAC secret for 5-minute asset download URLs.
 - `PRIVATE_STORAGE_DIR`: private local upload directory.
+- `MALWARE_SCAN_ENABLED`, `MALWARE_SCANNER`, `CLAMAV_HOST`, `CLAMAV_PORT`, `CLAMAV_TIMEOUT_SECONDS`: configure upload scanning. Enable it for deployments accepting real uploads; a configured scanner failure blocks the upload.
 - `DATABASE_URL`: account and session storage is in the configured application database.
 - `REDIS_URL`: optional Redis broker URL for Celery.
 - `GEMINI_API_KEY`, `GEMINI_MODEL`, `GEMINI_TIMEOUT_SECONDS`: server-only provider configuration.

@@ -31,6 +31,7 @@ class Permission(StrEnum):
     OUTCOME_WRITE = "outcome.write"
     DELIVERY_READ = "delivery.read"
     DELIVERY_VERIFY = "delivery.verify"
+    DELIVERY_PROFILE_MANAGE = "delivery_profile.manage"
     CLIENT_REPORT_READ = "client_report.read"
     CLIENT_REPORT_MANAGE = "client_report.manage"
     RETENTION_MANAGE = "retention.manage"
@@ -112,6 +113,7 @@ ROLE_PERMISSIONS: dict[UserRole, frozenset[Permission]] = {
             Permission.ASSET_VALIDATE,
             Permission.DELIVERY_READ,
             Permission.DELIVERY_VERIFY,
+            Permission.DELIVERY_PROFILE_MANAGE,
         }
     ),
     UserRole.LEGAL_REVIEWER: _INTERNAL_READ

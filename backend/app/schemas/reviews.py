@@ -203,6 +203,61 @@ class FilmSceneRead(FilmSceneUpsert):
     updated_at: datetime
 
 
+class FilmScreenplayScene(ApiSchema):
+    scene_id: str
+    heading: str
+    location: str
+    props: list[str]
+    costume: list[str]
+
+
+class FilmScreenplayParseResponse(ApiSchema):
+    extraction_method: Literal["deterministic_text_mentions"]
+    scenes: list[FilmScreenplayScene]
+
+
+class FilmTakeObservations(ApiSchema):
+    props: list[str] | None = Field(default=None, max_length=100)
+    hair: str | None = Field(default=None, max_length=500)
+    costume: list[str] | None = Field(default=None, max_length=100)
+    eye_line: str | None = Field(default=None, max_length=500)
+    screen_direction: str | None = Field(default=None, max_length=500)
+    dialogue: str | None = Field(default=None, max_length=4000)
+
+
+class FilmTakeRead(ApiSchema):
+    asset_id: UUID
+    scene_id: str
+    take_number: int = Field(ge=1)
+    original_filename: str
+    observations: FilmTakeObservations
+    created_at: datetime
+
+
+class FilmTakeDifference(ApiSchema):
+    field: Literal["props", "hair", "costume", "eye_line", "screen_direction", "dialogue"]
+    previous_take_number: int | None
+    take_number: int = Field(ge=1)
+    previous_value: str
+    current_value: str
+    status: TechnicalCheckStatus
+    needs_visual_review: bool
+    decision: Literal["discuss", "fix"] = "discuss"
+
+
+class FilmTakeCheck(ApiSchema):
+    field: Literal["props", "hair", "costume", "eye_line", "screen_direction", "dialogue"]
+    status: TechnicalCheckStatus
+    message: str
+
+
+class FilmDailyFootageRead(ApiSchema):
+    scene_id: str
+    takes: list[FilmTakeRead]
+    differences: list[FilmTakeDifference]
+    checks: list[FilmTakeCheck]
+
+
 class FilmSceneDecisionUpdate(ApiSchema):
     decision: FilmSceneDecision
     reason: str | None = Field(default=None, max_length=1000)
@@ -544,6 +599,7 @@ class ReviewJobRead(ApiSchema):
     audience_risk: AudienceRisk = AudienceRisk.NOT_ASSESSED
     delivery_profile_id: str | None = None
     delivery_profile_json: dict[str, Any] | None = None
+    delivery_qc_state: Literal["pass", "fail", "incomplete"] | None = None
     reference_master_asset_id: UUID | None = None
     stage: str
     progress: int = Field(ge=0, le=100)
@@ -559,6 +615,18 @@ class ReviewJobRead(ApiSchema):
     cost_limit_micros: int | None
     created_at: datetime
     updated_at: datetime
+
+    @model_validator(mode="after")
+    def derive_delivery_qc_state(self) -> "ReviewJobRead":
+        if self.review_mode != "delivery_qc":
+            self.delivery_qc_state = None
+        elif self.technical_status == TechnicalStatus.PASS:
+            self.delivery_qc_state = "pass"
+        elif self.technical_status == TechnicalStatus.FAIL:
+            self.delivery_qc_state = "fail"
+        else:
+            self.delivery_qc_state = "incomplete"
+        return self
 
 
 class AuditLogRead(ApiSchema):

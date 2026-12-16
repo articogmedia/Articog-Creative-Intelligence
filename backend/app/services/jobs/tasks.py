@@ -39,7 +39,9 @@ from app.services.delivery_qc import (
     run_delivery_qc,
     run_optional_vmaf_check,
 )
-from app.services.film_review import process_film_story_pass
+from app.services.film_review import run_film_review_passes
+from app.services.film_edit_checks import run_film_edit_checks
+from app.services.film_master_checks import run_film_master_checks
 from app.services.approvals import invalidate_project_approval
 from app.services.jobs.queue import create_celery_app
 from app.services.media.checks import (
@@ -154,13 +156,69 @@ def process_review_job(job_id: str) -> None:
                 session.commit()
 
             if job.review_mode == "film":
-                update_stage("film_story_pass", 20)
+                update_stage("film_deterministic_checks", 20)
+                deterministic_film_checks = [
+                    *run_film_edit_checks(video_path),
+                    *run_film_master_checks(video_path),
+                ]
+                update_stage("film_review_passes", 30)
                 session.refresh(job)
-                job.check_results_json = process_film_story_pass(session, job)
+                duration_value = (
+                    asset.metadata_json.get("duration_seconds")
+                    if isinstance(asset.metadata_json, dict)
+                    else None
+                )
+                duration_seconds = (
+                    float(duration_value)
+                    if isinstance(duration_value, (int, float))
+                    and not isinstance(duration_value, bool)
+                    else None
+                )
+                outcome = asyncio.run(
+                    run_film_review_passes(
+                        session,
+                        job,
+                        video_path,
+                        duration_seconds,
+                    )
+                )
+                job.check_results_json = [*deterministic_film_checks, *outcome.checks]
+                existing_keys = set(
+                    session.scalars(
+                        select(Finding.dedupe_key).where(
+                            Finding.workspace_id == job.workspace_id,
+                            Finding.job_id == job.id,
+                        )
+                    ).all()
+                )
+                initial_finding_count = len(existing_keys)
+                _save_visual_findings(
+                    session,
+                    job,
+                    asset,
+                    outcome.findings,
+                    existing_keys,
+                    category="review",
+                )
+                audience_findings = session.execute(
+                    select(Finding.code, Finding.severity).where(
+                        Finding.workspace_id == job.workspace_id,
+                        Finding.job_id == job.id,
+                    )
+                ).all()
+                job.audience_risk = derive_audience_risk(
+                    [{"code": code, "severity": severity} for code, severity in audience_findings]
+                )
+                if len(existing_keys) > initial_finding_count:
+                    invalidate_project_approval(session, job.workspace_id, job.project_id)
                 job.status = JobStatus.INCOMPLETE.value
                 job.stage = "incomplete"
-                job.error_code = "FILM_REVIEW_PASSES_INCOMPLETE"
-                job.cost_micros = 0
+                job.technical_status = "incomplete"
+                job.error_code = (
+                    cost_tracker.failure_code
+                    if cost_tracker is not None and cost_tracker.blocked
+                    else "FILM_REVIEW_PASSES_INCOMPLETE"
+                )
                 job.progress = 100
                 session.commit()
                 return
@@ -747,6 +805,8 @@ def _normalized_issue(value: str) -> str:
 
 def _finding_reviewer(code: str, category: str) -> str:
     prefixes = {
+        "FILM_STORY_": "Film story pass",
+        "FILM_SHOT_": "Film scene and shot pass",
         "VISUAL_CHARACTERS_": "Visual: characters",
         "VISUAL_PRODUCT_BRAND_": "Visual: product and brand",
         "VISUAL_OBJECTS_": "Visual: objects",

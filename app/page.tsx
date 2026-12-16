@@ -14,6 +14,7 @@ import {
   Menu,
   Plus,
   ScanEye,
+  SlidersHorizontal,
   ShieldCheck,
   Workflow,
   X,
@@ -23,6 +24,7 @@ import ReviewWizard from "./components/ReviewWizard";
 import ReviewReport from "./components/ReviewReport";
 import AdminAuditLog from "./components/AdminAuditLog";
 import RubricEditor from "./components/RubricEditor";
+import DeliveryProfileEditor from "./components/DeliveryProfileEditor";
 import FindingThumbnail from "./components/FindingThumbnail";
 import {
   getCurrentUser,
@@ -58,7 +60,7 @@ import {
   type ReviewStatus,
 } from "./reviews/status";
 
-type Page = "Dashboard" | "New Review" | "Projects" | "Review Details" | "Rubrics";
+type Page = "Dashboard" | "New Review" | "Projects" | "Review Details" | "Rubrics" | "Delivery Profiles";
 
 type Review = {
   id: string;
@@ -783,6 +785,7 @@ export default function Home() {
     Projects: "Projects",
     "Review Details": "Review details",
     Rubrics: "Rubric editor",
+    "Delivery Profiles": "Buyer delivery profiles",
   };
 
   async function signOut() {
@@ -1016,6 +1019,17 @@ export default function Home() {
               Rubrics
             </button>
           )}
+          {!demoMode && ["admin", "qc_lead"].includes(currentUser?.role ?? "") && (
+            <button
+              type="button"
+              className={`nav-item ${page === "Delivery Profiles" ? "active" : ""}`}
+              aria-current={page === "Delivery Profiles" ? "page" : undefined}
+              onClick={() => navigateTo("Delivery Profiles")}
+            >
+              <SlidersHorizontal size={16} aria-hidden="true" />
+              Delivery Profiles
+            </button>
+          )}
         </nav>
         <div className="sidebar-bottom">
           <div className="eyebrow">Workspace status</div>
@@ -1118,6 +1132,11 @@ export default function Home() {
               {page === "Rubrics" && (
                 <p className="page-purpose">
                   Adjust rubric weights and publish a new version without changing existing reviews.
+                </p>
+              )}
+              {page === "Delivery Profiles" && (
+                <p className="page-purpose">
+                  Versioned buyer requirements for delivery QC. Existing reviews keep their selected profile snapshot.
                 </p>
               )}
             </div>
@@ -1661,6 +1680,9 @@ export default function Home() {
         )}
         {page === "Rubrics" && (
           <RubricEditor currentUser={currentUser} demoMode={demoMode} />
+        )}
+        {page === "Delivery Profiles" && (
+          <DeliveryProfileEditor currentUser={currentUser} demoMode={demoMode} />
         )}
       </main>
     </div>

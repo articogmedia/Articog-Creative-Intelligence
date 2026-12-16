@@ -10,6 +10,7 @@ from app.api.routes.audit import router as audit_router
 from app.api.routes.auth import router as auth_router
 from app.api.routes.assets import router as assets_router
 from app.api.routes.client_reports import router as client_reports_router
+from app.api.routes.delivery_profiles import router as delivery_profiles_router
 from app.api.routes.findings import router as findings_router
 from app.api.routes.film import router as film_router
 from app.api.routes.health import router as health_router
@@ -76,6 +77,7 @@ for router in (
     approvals_router,
     assets_router,
     client_reports_router,
+    delivery_profiles_router,
     jobs_router,
     findings_router,
     film_router,

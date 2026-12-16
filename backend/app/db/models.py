@@ -134,6 +134,32 @@ class ReviewJob(Base):
     project: Mapped[Project] = relationship(back_populates="jobs")
 
 
+class DeliveryProfileVersion(Base):
+    __tablename__ = "delivery_profile_versions"
+    __table_args__ = (
+        UniqueConstraint(
+            "workspace_id",
+            "profile_id",
+            "version_number",
+            name="uq_delivery_profile_version",
+        ),
+        Index(
+            "ix_delivery_profile_active",
+            "workspace_id",
+            "profile_id",
+            "active",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    workspace_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    profile_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    version_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    profile_json: Mapped[dict] = mapped_column(JSON, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
 class ReviewApproval(Base):
     __tablename__ = "review_approvals"
     __table_args__ = (

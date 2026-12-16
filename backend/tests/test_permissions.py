@@ -77,6 +77,7 @@ class RolePermissionMatrixTests(unittest.TestCase):
             Permission.RIGHTS_READ,
             Permission.DELIVERY_READ,
             Permission.DELIVERY_VERIFY,
+            Permission.DELIVERY_PROFILE_MANAGE,
         },
         UserRole.LEGAL_REVIEWER: {
             Permission.WORKSPACE_READ,

@@ -113,6 +113,11 @@ def _probe_video(path: Path, include_delivery_metadata: bool) -> dict:
         for stream in subtitle_streams
         if _is_number(stream.get("start_time"))
     ]
+    audio_start_time = (
+        float(audio_stream["start_time"])
+        if audio_stream is not None and _is_number(audio_stream.get("start_time"))
+        else None
+    )
     closed_captions = video_stream.get("closed_captions")
     if closed_captions == 0 or closed_captions == "0" or closed_captions is False:
         caption_format = "absent"
@@ -169,6 +174,11 @@ def _probe_video(path: Path, include_delivery_metadata: bool) -> dict:
                 if isinstance(stream.get("codec_name"), str)
             ],
             "subtitle_start_offsets_ms": subtitle_start_offsets_ms,
+            "subtitle_audio_start_offsets_ms": (
+                [round((value - audio_start_time) * 1000, 3) for value in subtitle_start_times]
+                if audio_start_time is not None
+                else None
+            ),
             "caption_format": caption_format,
             "caption_start_offsets_ms": [],
         }

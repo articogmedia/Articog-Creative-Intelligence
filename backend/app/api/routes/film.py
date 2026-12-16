@@ -2,38 +2,55 @@ import csv
 import io
 import json
 import re
+import zipfile
+from xml.etree import ElementTree
 from typing import Literal
 from pathlib import Path
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Query, Response
+from fastapi import APIRouter, File, Form, Header, HTTPException, Query, Response, UploadFile
 from fastapi.responses import JSONResponse
+from pypdf.errors import PdfReadError
+from pydantic import ValidationError
 from sqlalchemy import select
 
 from app.api.deps import (
+    AssetUploadDep,
     FilmConsentRecordDep,
     FilmSceneManageDep,
     SessionDep,
     WorkspaceDep,
 )
+from app.core.config import get_settings
 from app.core.permissions import Permission, has_permission
-from app.db.models import ConsentRecord, FilmScene
+from app.db.models import Asset, ConsentRecord, FilmScene, ProjectReference
 from app.schemas.reviews import (
+    AssetCategory,
     FilmConsentRead,
     FilmContinuityConflict,
+    FilmDailyFootageRead,
     FilmProcessingConsentRequest,
     FilmSceneDecisionUpdate,
     FilmSceneRead,
     FilmSceneSplitRequest,
     FilmSceneSplitResponse,
     FilmSceneUpsert,
+    FilmScreenplayParseResponse,
+    FilmTakeObservations,
+    FilmTakeRead,
     VideoType,
 )
 from app.services.approvals import invalidate_project_approval
 from app.services.audit import record_audit_event
 from app.services.film_review import film_continuity_conflicts, film_scene_content_hash
+from app.services.film_daily_footage import compare_film_takes
+from app.services.film_screenplay import parse_screenplay_scenes
 from app.services.film_timecodes import split_film_source
 from app.services.projects import get_project
+from app.services.ai.visual_review import _extract_document_text
+from app.services.approvals import invalidate_project_approval
+from app.services.storage import StorageError
+from app.services.uploads import delete_storage_file, store_upload
 
 router = APIRouter(tags=["film review"])
 FILM_CONSENT_TYPE = "film_processing_consent"
@@ -78,6 +95,69 @@ def _read_scene(scene: FilmScene) -> FilmSceneRead:
         content_hash=scene.content_hash,
         intentional_reason=scene.intentional_reason,
         updated_at=scene.updated_at,
+    )
+
+
+def _film_take_metadata(asset: Asset) -> dict | None:
+    metadata = asset.metadata_json
+    take = metadata.get("film_take") if isinstance(metadata, dict) else None
+    if not isinstance(take, dict):
+        return None
+    return take
+
+
+def _read_film_take(asset: Asset) -> FilmTakeRead | None:
+    take = _film_take_metadata(asset)
+    if take is None:
+        return None
+    try:
+        return FilmTakeRead(
+            asset_id=UUID(asset.id),
+            scene_id=take["scene_id"],
+            take_number=take["take_number"],
+            original_filename=asset.original_filename,
+            observations=FilmTakeObservations.model_validate(take.get("observations", {})),
+            created_at=asset.created_at,
+        )
+    except (KeyError, TypeError, ValueError, ValidationError):
+        return None
+
+
+def _load_film_takes(
+    session: SessionDep,
+    workspace_id: str,
+    project_id: str,
+    scene_id: str,
+) -> list[FilmTakeRead]:
+    assets = session.scalars(
+        select(Asset).where(
+            Asset.workspace_id == workspace_id,
+            Asset.project_id == project_id,
+            Asset.deleted_at.is_(None),
+            Asset.category == AssetCategory.OTHER_SUPPORTING_MATERIALS.value,
+        )
+    ).all()
+    takes = [
+        take
+        for asset in assets
+        if (take := _read_film_take(asset)) is not None and take.scene_id == scene_id
+    ]
+    return sorted(takes, key=lambda take: (take.take_number, str(take.asset_id)))
+
+
+def _film_daily_footage_response(
+    session: SessionDep,
+    workspace_id: str,
+    project_id: str,
+    scene: FilmScene,
+) -> FilmDailyFootageRead:
+    takes = _load_film_takes(session, workspace_id, project_id, scene.scene_id)
+    differences, checks = compare_film_takes(scene.scene_id, scene.data_json, takes)
+    return FilmDailyFootageRead(
+        scene_id=scene.scene_id,
+        takes=takes,
+        differences=differences,
+        checks=checks,
     )
 
 
@@ -203,6 +283,284 @@ def list_film_scenes(
     _audit(session, user, "film.scenes.read", "film_scenes", project.id)
     session.commit()
     return [_read_scene(scene) for scene in scenes]
+
+
+@router.post(
+    "/projects/{project_id}/film-screenplay/parse",
+    response_model=FilmScreenplayParseResponse,
+)
+def parse_film_screenplay(
+    project_id: UUID,
+    user: FilmSceneManageDep,
+    session: SessionDep,
+    screenplay: UploadFile = File(...),
+) -> FilmScreenplayParseResponse:
+    project = _film_project(session, user.workspace_id, project_id)
+    consent = _consent_record(session, user.workspace_id, project.id)
+    if consent is None or not consent.granted or not isinstance(consent.details_json, dict):
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "FILM_CONSENT_REQUIRED",
+                "message": "Written processing consent is required before parsing screenplay text.",
+            },
+        )
+
+    filename = screenplay.filename or ""
+    extension = Path(filename).suffix.lower()
+    if extension not in {".txt", ".docx", ".pdf"}:
+        raise HTTPException(
+            status_code=415,
+            detail={
+                "code": "FILM_SCREENPLAY_FORMAT_UNSUPPORTED",
+                "message": "Upload a TXT, DOCX, or PDF screenplay.",
+            },
+        )
+    settings = get_settings()
+    data = screenplay.file.read(settings.max_approved_script_bytes + 1)
+    if len(data) > settings.max_approved_script_bytes:
+        raise HTTPException(
+            status_code=413,
+            detail={
+                "code": "FILM_SCREENPLAY_TOO_LARGE",
+                "message": "The screenplay exceeds the configured file-size limit.",
+            },
+        )
+    try:
+        text = _extract_document_text(data, extension)
+    except (
+        PdfReadError,
+        OSError,
+        UnicodeError,
+        ValueError,
+        EOFError,
+        KeyError,
+        zipfile.BadZipFile,
+        ElementTree.ParseError,
+    ) as error:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "FILM_SCREENPLAY_EXTRACTION_FAILED",
+                "message": "Text could not be extracted from this screenplay.",
+            },
+        ) from error
+
+    scenes = parse_screenplay_scenes(text)
+    if not scenes:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "FILM_SCREENPLAY_SCENES_NOT_FOUND",
+                "message": "No recognizable INT./EXT. scene headings were found.",
+            },
+        )
+    _audit(
+        session,
+        user,
+        "film.screenplay.parsed",
+        "film_screenplay",
+        project.id,
+        {
+            "extension": extension,
+            "byte_count": len(data),
+            "scene_count": len(scenes),
+        },
+    )
+    session.commit()
+    return FilmScreenplayParseResponse(
+        extraction_method="deterministic_text_mentions",
+        scenes=[
+            {
+                "scene_id": scene.scene_id,
+                "heading": scene.heading,
+                "location": scene.location,
+                "props": scene.props,
+                "costume": scene.costume,
+            }
+            for scene in scenes
+        ],
+    )
+
+
+@router.post(
+    "/projects/{project_id}/film-takes",
+    response_model=FilmDailyFootageRead,
+    status_code=201,
+)
+async def upload_film_take(
+    project_id: UUID,
+    user: AssetUploadDep,
+    session: SessionDep,
+    upload: UploadFile = File(...),
+    scene_id: str = Form(..., min_length=1, max_length=120),
+    take_number: int = Form(..., ge=1),
+    observations_json: str = Form(default="{}"),
+    idempotency_key: str = Header(alias="Idempotency-Key", min_length=16, max_length=128),
+) -> FilmDailyFootageRead:
+    project = _film_project(session, user.workspace_id, project_id)
+    if not has_permission(user.role, Permission.FILM_SCENE_MANAGE):
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "code": "ROLE_PERMISSION_REQUIRED",
+                "permission": Permission.FILM_SCENE_MANAGE.value,
+            },
+        )
+    consent = _consent_record(session, user.workspace_id, project.id)
+    if consent is None or not consent.granted or not isinstance(consent.details_json, dict):
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "FILM_CONSENT_REQUIRED",
+                "message": "Written processing consent is required before uploading film takes.",
+            },
+        )
+    scene = session.scalar(
+        select(FilmScene).where(
+            FilmScene.workspace_id == user.workspace_id,
+            FilmScene.project_id == project.id,
+            FilmScene.scene_id == scene_id,
+        )
+    )
+    if scene is None:
+        raise HTTPException(status_code=404, detail={"code": "FILM_SCENE_NOT_FOUND"})
+
+    filename = (upload.filename or "").replace("\\", "/")
+    extension = Path(filename).suffix.lower()
+    if extension not in {".mp4", ".mov", ".webm"}:
+        await upload.close()
+        raise HTTPException(
+            status_code=415,
+            detail={"code": "FILM_TAKE_FORMAT_UNSUPPORTED", "message": "Upload an MP4, MOV, or WebM take."},
+        )
+    try:
+        observations = FilmTakeObservations.model_validate_json(observations_json)
+    except (ValueError, ValidationError) as error:
+        await upload.close()
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "FILM_TAKE_OBSERVATIONS_INVALID",
+                "message": "Take observations must match the supported JSON fields.",
+            },
+        ) from error
+
+    existing = session.scalar(
+        select(Asset).where(
+            Asset.workspace_id == user.workspace_id,
+            Asset.idempotency_key == idempotency_key,
+        )
+    )
+    if existing is not None:
+        await upload.close()
+        existing_take = _film_take_metadata(existing)
+        if (
+            existing.category != AssetCategory.OTHER_SUPPORTING_MATERIALS.value
+            or existing.project_id != project.id
+            or existing_take is None
+            or existing_take.get("scene_id") != scene_id
+            or existing_take.get("take_number") != take_number
+        ):
+            raise HTTPException(status_code=409, detail={"code": "IDEMPOTENCY_KEY_CONFLICT"})
+        return _film_daily_footage_response(session, user.workspace_id, project.id, scene)
+    if any(take.take_number == take_number for take in _load_film_takes(
+        session, user.workspace_id, project.id, scene_id
+    )):
+        await upload.close()
+        raise HTTPException(status_code=409, detail={"code": "FILM_TAKE_NUMBER_EXISTS"})
+
+    try:
+        storage_key, size_bytes, safe_filename, media_type = await store_upload(
+            upload,
+            AssetCategory.OTHER_SUPPORTING_MATERIALS,
+            user.workspace_id,
+            project.id,
+        )
+    except StorageError as error:
+        raise HTTPException(
+            status_code=503,
+            detail={"code": "STORAGE_BACKEND_UNAVAILABLE"},
+        ) from error
+    asset = Asset(
+        workspace_id=user.workspace_id,
+        project_id=project.id,
+        idempotency_key=idempotency_key,
+        category=AssetCategory.OTHER_SUPPORTING_MATERIALS.value,
+        original_filename=safe_filename,
+        storage_key=storage_key,
+        media_type=media_type,
+        size_bytes=size_bytes,
+        metadata_json={
+            "film_take": {
+                "scene_id": scene_id,
+                "take_number": take_number,
+                "observations": observations.model_dump(mode="json"),
+            }
+        },
+    )
+    session.add(asset)
+    session.add(
+        ProjectReference(
+            workspace_id=user.workspace_id,
+            project_id=project.id,
+            asset=asset,
+            reference_type="film_take",
+        )
+    )
+    invalidate_project_approval(session, user.workspace_id, project.id)
+    _audit(
+        session,
+        user,
+        "film.take.uploaded",
+        "film_take",
+        f"{project.id}:{scene_id}:{take_number}",
+        {"extension": extension, "size_bytes": size_bytes},
+    )
+    try:
+        session.commit()
+    except Exception:
+        session.rollback()
+        delete_storage_file(storage_key)
+        raise
+    response = _film_daily_footage_response(session, user.workspace_id, project.id, scene)
+    session.commit()
+    return response
+
+
+@router.get(
+    "/projects/{project_id}/film-scenes/{scene_id}/takes",
+    response_model=FilmDailyFootageRead,
+)
+def list_film_takes(
+    project_id: UUID,
+    scene_id: str,
+    user: WorkspaceDep,
+    session: SessionDep,
+) -> FilmDailyFootageRead:
+    project = _film_project(session, user.workspace_id, project_id)
+    consent = _consent_record(session, user.workspace_id, project.id)
+    if consent is None or not consent.granted or not isinstance(consent.details_json, dict):
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "FILM_CONSENT_REQUIRED",
+                "message": "Written processing consent is required before reading take comparisons.",
+            },
+        )
+    scene = session.scalar(
+        select(FilmScene).where(
+            FilmScene.workspace_id == user.workspace_id,
+            FilmScene.project_id == project.id,
+            FilmScene.scene_id == scene_id,
+        )
+    )
+    if scene is None:
+        raise HTTPException(status_code=404, detail={"code": "FILM_SCENE_NOT_FOUND"})
+    response = _film_daily_footage_response(session, user.workspace_id, project.id, scene)
+    _audit(session, user, "film.takes.read", "film_scene", f"{project.id}:{scene_id}")
+    session.commit()
+    return response
 
 
 @router.post(

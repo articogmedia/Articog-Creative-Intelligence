@@ -79,6 +79,10 @@ DeliveryReadDep = Annotated[
     AuthenticatedUser,
     Depends(require_permission(Permission.DELIVERY_READ)),
 ]
+DeliveryProfileManageDep = Annotated[
+    AuthenticatedUser,
+    Depends(require_permission(Permission.DELIVERY_PROFILE_MANAGE)),
+]
 ClientReportManageDep = Annotated[
     AuthenticatedUser,
     Depends(require_permission(Permission.CLIENT_REPORT_MANAGE)),
