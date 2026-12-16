@@ -24,12 +24,15 @@ from app.schemas.reviews import (
     FilmProcessingConsentRequest,
     FilmSceneDecisionUpdate,
     FilmSceneRead,
+    FilmSceneSplitRequest,
+    FilmSceneSplitResponse,
     FilmSceneUpsert,
     VideoType,
 )
 from app.services.approvals import invalidate_project_approval
 from app.services.audit import record_audit_event
 from app.services.film_review import film_continuity_conflicts, film_scene_content_hash
+from app.services.film_timecodes import split_film_source
 from app.services.projects import get_project
 
 router = APIRouter(tags=["film review"])
@@ -200,6 +203,66 @@ def list_film_scenes(
     _audit(session, user, "film.scenes.read", "film_scenes", project.id)
     session.commit()
     return [_read_scene(scene) for scene in scenes]
+
+
+@router.post(
+    "/projects/{project_id}/film-scenes/split",
+    response_model=FilmSceneSplitResponse,
+)
+def preview_film_scene_split(
+    project_id: UUID,
+    payload: FilmSceneSplitRequest,
+    user: FilmSceneManageDep,
+    session: SessionDep,
+) -> FilmSceneSplitResponse:
+    project = _film_project(session, user.workspace_id, project_id)
+    consent = _consent_record(session, user.workspace_id, project.id)
+    if consent is None or not consent.granted or not isinstance(consent.details_json, dict):
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "FILM_CONSENT_REQUIRED",
+                "message": "Written processing consent is required before splitting film edit data.",
+            },
+        )
+    try:
+        segments = split_film_source(
+            payload.source_format,
+            payload.source_text,
+            frame_rate=payload.frame_rate,
+            timecode_mode=payload.timecode_mode,
+        )
+    except ValueError as error:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "FILM_EDIT_LIST_INVALID",
+                "message": str(error),
+            },
+        ) from error
+    _audit(
+        session,
+        user,
+        "film.scenes.split_previewed",
+        "film_scenes",
+        project.id,
+        {
+            "source_format": payload.source_format,
+            "segment_count": len(segments),
+            "timecode_mode": payload.timecode_mode,
+        },
+    )
+    session.commit()
+    return FilmSceneSplitResponse(
+        project_id=project_id,
+        source_format=payload.source_format,
+        story_order_assigned=False,
+        message=(
+            "Segments preserve edit-list timeline order and source PTS. "
+            "Narrative story-event order is not inferred; assign it before saving scenes."
+        ),
+        segments=segments,
+    )
 
 
 @router.put(
@@ -377,6 +440,9 @@ def export_film_scenes(
             "decision",
             "source_pts_start_seconds",
             "source_pts_end_seconds",
+            "source_timecode_start",
+            "source_timecode_end",
+            "frame_rate",
             "timecode_mode",
             "summary",
         ],
@@ -392,6 +458,9 @@ def export_film_scenes(
                     "decision",
                     "source_pts_start_seconds",
                     "source_pts_end_seconds",
+                    "source_timecode_start",
+                    "source_timecode_end",
+                    "frame_rate",
                     "timecode_mode",
                     "summary",
                 ]

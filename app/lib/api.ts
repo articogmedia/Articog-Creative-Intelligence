@@ -214,6 +214,9 @@ export type FilmSceneResponse = {
   screen_time_end_seconds: number | null;
   source_pts_start_seconds: number | null;
   source_pts_end_seconds: number | null;
+  source_timecode_start: string | null;
+  source_timecode_end: string | null;
+  frame_rate: number | null;
   source_take: string | null;
   shot_ids: string[];
   characters: string[];
@@ -262,6 +265,34 @@ export type FilmSceneInput = Omit<
   FilmSceneResponse,
   "scene_id" | "content_hash" | "intentional_reason" | "updated_at"
 >;
+
+export type FilmSceneSplitRequest = {
+  source_format: "edl" | "otio" | "timecode_mapping";
+  source_text: string;
+  frame_rate: number | null;
+  timecode_mode: "drop_frame" | "non_drop_frame";
+};
+
+export type FilmSceneSplitSegment = {
+  scene_id: string;
+  timeline_order: number;
+  screen_time_start_seconds: number;
+  screen_time_end_seconds: number;
+  source_pts_start_seconds: number;
+  source_pts_end_seconds: number;
+  source_timecode_start: string | null;
+  source_timecode_end: string | null;
+  frame_rate: number;
+  timecode_mode: "drop_frame" | "non_drop_frame";
+};
+
+export type FilmSceneSplitResponse = {
+  project_id: string;
+  source_format: FilmSceneSplitRequest["source_format"];
+  story_order_assigned: false;
+  message: string;
+  segments: FilmSceneSplitSegment[];
+};
 
 export type DeliveryQCProfileResponse = {
   profile_id: string;
@@ -595,6 +626,13 @@ export function getFilmReviewGuidance(): Promise<FilmReviewGuidanceResponse> {
 
 export function getFilmContinuityLedger(projectId: string): Promise<FilmContinuityConflictResponse[]> {
   return requestJson(`/projects/${projectId}/film-ledger`, "GET");
+}
+
+export function splitFilmScenes(
+  projectId: string,
+  request: FilmSceneSplitRequest,
+): Promise<FilmSceneSplitResponse> {
+  return requestJson(`/projects/${projectId}/film-scenes/split`, "POST", request);
 }
 
 export function saveFilmScene(

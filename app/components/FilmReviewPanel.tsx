@@ -7,10 +7,13 @@ import {
   getFilmSceneExportPath,
   getFilmScenes,
   saveFilmScene,
+  splitFilmScenes,
   updateFilmSceneDecision,
   type FilmContinuityConflictResponse,
   type FilmSceneInput,
   type FilmSceneResponse,
+  type FilmSceneSplitRequest,
+  type FilmSceneSplitSegment,
   type FilmReviewGuidanceResponse,
   type UserRole,
 } from "../lib/api";
@@ -22,6 +25,9 @@ const EMPTY_SCENE: FilmSceneInput = {
   screen_time_end_seconds: null,
   source_pts_start_seconds: null,
   source_pts_end_seconds: null,
+  source_timecode_start: null,
+  source_timecode_end: null,
+  frame_rate: null,
   source_take: null,
   shot_ids: [],
   characters: [],
@@ -48,6 +54,15 @@ function splitList(value: string): string[] {
   return value.split(",").map((item) => item.trim()).filter(Boolean);
 }
 
+function optionalNumber(value: string, label: string, positive = false): number | null {
+  if (!value.trim()) return null;
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed) || parsed < 0 || (positive && parsed === 0)) {
+    throw new Error(`${label} must be ${positive ? "greater than zero" : "zero or greater"}.`);
+  }
+  return parsed;
+}
+
 function sceneInput(scene: FilmSceneResponse): FilmSceneInput {
   return {
     story_order: scene.story_order,
@@ -56,6 +71,9 @@ function sceneInput(scene: FilmSceneResponse): FilmSceneInput {
     screen_time_end_seconds: scene.screen_time_end_seconds,
     source_pts_start_seconds: scene.source_pts_start_seconds,
     source_pts_end_seconds: scene.source_pts_end_seconds,
+    source_timecode_start: scene.source_timecode_start,
+    source_timecode_end: scene.source_timecode_end,
+    frame_rate: scene.frame_rate,
     source_take: scene.source_take,
     shot_ids: scene.shot_ids,
     characters: scene.characters,
@@ -114,12 +132,24 @@ export default function FilmReviewPanel({
   const [selectedId, setSelectedId] = useState("");
   const [sceneId, setSceneId] = useState("");
   const [storyOrder, setStoryOrder] = useState("0");
+  const [screenStart, setScreenStart] = useState("");
+  const [screenEnd, setScreenEnd] = useState("");
+  const [sourcePtsStart, setSourcePtsStart] = useState("");
+  const [sourcePtsEnd, setSourcePtsEnd] = useState("");
+  const [sourceTimecodeStart, setSourceTimecodeStart] = useState("");
+  const [sourceTimecodeEnd, setSourceTimecodeEnd] = useState("");
+  const [frameRate, setFrameRate] = useState("");
   const [summary, setSummary] = useState("");
   const [location, setLocation] = useState("");
   const [characters, setCharacters] = useState("");
   const [continuityStart, setContinuityStart] = useState("{}");
   const [continuityEnd, setContinuityEnd] = useState("{}");
   const [timecodeMode, setTimecodeMode] = useState<"drop_frame" | "non_drop_frame">("non_drop_frame");
+  const [splitFormat, setSplitFormat] = useState<FilmSceneSplitRequest["source_format"]>("edl");
+  const [splitText, setSplitText] = useState("");
+  const [splitFrameRate, setSplitFrameRate] = useState("24");
+  const [splitTimecodeMode, setSplitTimecodeMode] = useState<"drop_frame" | "non_drop_frame">("non_drop_frame");
+  const [splitPreview, setSplitPreview] = useState<FilmSceneSplitSegment[]>([]);
   const [decisionReason, setDecisionReason] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -163,6 +193,13 @@ export default function FilmReviewPanel({
     setSelectedId(scene.scene_id);
     setSceneId(scene.scene_id);
     setStoryOrder(String(scene.story_order));
+    setScreenStart(scene.screen_time_start_seconds === null ? "" : String(scene.screen_time_start_seconds));
+    setScreenEnd(scene.screen_time_end_seconds === null ? "" : String(scene.screen_time_end_seconds));
+    setSourcePtsStart(scene.source_pts_start_seconds === null ? "" : String(scene.source_pts_start_seconds));
+    setSourcePtsEnd(scene.source_pts_end_seconds === null ? "" : String(scene.source_pts_end_seconds));
+    setSourceTimecodeStart(scene.source_timecode_start ?? "");
+    setSourceTimecodeEnd(scene.source_timecode_end ?? "");
+    setFrameRate(scene.frame_rate === null ? "" : String(scene.frame_rate));
     setSummary(scene.summary);
     setLocation(scene.location ?? "");
     setCharacters(scene.characters.join(", "));
@@ -176,9 +213,25 @@ export default function FilmReviewPanel({
     setError("");
     let startState: Record<string, string>;
     let endState: Record<string, string>;
+    let screenStartValue: number | null;
+    let screenEndValue: number | null;
+    let sourcePtsStartValue: number | null;
+    let sourcePtsEndValue: number | null;
+    let frameRateValue: number | null;
+    let storyOrderValue: number;
     try {
+      if (!storyOrder.trim()) throw new Error("Assign a story-event order before saving this scene.");
+      storyOrderValue = Number(storyOrder);
+      if (!Number.isInteger(storyOrderValue) || storyOrderValue < 0) {
+        throw new Error("Story-event order must be a non-negative whole number.");
+      }
       startState = parseState(continuityStart, "Start state");
       endState = parseState(continuityEnd, "End state");
+      screenStartValue = optionalNumber(screenStart, "Screen-time start");
+      screenEndValue = optionalNumber(screenEnd, "Screen-time end");
+      sourcePtsStartValue = optionalNumber(sourcePtsStart, "Source PTS start");
+      sourcePtsEndValue = optionalNumber(sourcePtsEnd, "Source PTS end");
+      frameRateValue = optionalNumber(frameRate, "Frame rate", true);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Continuity states are invalid.");
       return;
@@ -188,7 +241,14 @@ export default function FilmReviewPanel({
       const existing = scenes.find((scene) => scene.scene_id === selectedId);
       await saveFilmScene(projectId, sceneId.trim(), {
         ...(existing ? sceneInput(existing) : EMPTY_SCENE),
-        story_order: Number(storyOrder),
+        story_order: storyOrderValue,
+        screen_time_start_seconds: screenStartValue,
+        screen_time_end_seconds: screenEndValue,
+        source_pts_start_seconds: sourcePtsStartValue,
+        source_pts_end_seconds: sourcePtsEndValue,
+        source_timecode_start: sourceTimecodeStart.trim() || null,
+        source_timecode_end: sourceTimecodeEnd.trim() || null,
+        frame_rate: frameRateValue,
         summary,
         location: location || null,
         characters: splitList(characters),
@@ -203,6 +263,52 @@ export default function FilmReviewPanel({
     } finally {
       setSaving(false);
     }
+  }
+
+  async function previewSceneSplit() {
+    setError("");
+    let requestedFrameRate: number | null;
+    try {
+      requestedFrameRate = splitFrameRate.trim()
+        ? optionalNumber(splitFrameRate, "Frame rate", true)
+        : null;
+      if (requestedFrameRate === null && splitFormat !== "otio") {
+        throw new Error("Frame rate is required for EDL and timecode mapping.");
+      }
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Frame rate is invalid.");
+      return;
+    }
+    setSaving(true);
+    try {
+      const preview = await splitFilmScenes(projectId, {
+        source_format: splitFormat,
+        source_text: splitText,
+        frame_rate: requestedFrameRate,
+        timecode_mode: splitTimecodeMode,
+      });
+      setSplitPreview(preview.segments);
+    } catch {
+      setError("The edit list could not be split. Check its format and timecode settings.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  function selectSplitSegment(segment: FilmSceneSplitSegment) {
+    setSelectedId("");
+    setSceneId(segment.scene_id);
+    setStoryOrder("");
+    setScreenStart(String(segment.screen_time_start_seconds));
+    setScreenEnd(String(segment.screen_time_end_seconds));
+    setSourcePtsStart(String(segment.source_pts_start_seconds));
+    setSourcePtsEnd(String(segment.source_pts_end_seconds));
+    setSourceTimecodeStart(segment.source_timecode_start ?? "");
+    setSourceTimecodeEnd(segment.source_timecode_end ?? "");
+    setFrameRate(String(segment.frame_rate));
+    setTimecodeMode(segment.timecode_mode);
+    setSummary("");
+    setError("");
   }
 
   async function saveDecision(
@@ -256,6 +362,7 @@ export default function FilmReviewPanel({
             `Decision: ${scene.decision}`,
             `Story time: ${scene.story_time ?? "Not supplied"}`,
             `Source PTS: ${scene.source_pts_start_seconds ?? "?"}–${scene.source_pts_end_seconds ?? "?"} seconds (${scene.timecode_mode})`,
+            `Source timecode: ${scene.source_timecode_start ?? "Not supplied"}–${scene.source_timecode_end ?? "Not supplied"} at ${scene.frame_rate ?? "unknown"} fps`,
             `Summary: ${scene.summary || "Not supplied"}`,
             `Location: ${scene.location ?? "Not supplied"}`,
             `Characters: ${scene.characters.join(", ") || "Not supplied"}`,
@@ -298,6 +405,72 @@ export default function FilmReviewPanel({
         </div>
       </div>
       {error && <p className="error-message" role="alert">{error}</p>}
+      {canManage && (
+        <section className="film-scene-form" aria-labelledby="film-split-title">
+          <h3 className="section-title" id="film-split-title">Split from EDL, OTIO, or timecode mapping</h3>
+          <p className="small muted">
+            Preview follows edit timeline order only. It does not assign narrative order or save scenes;
+            choose a segment, assign its story-event order, then save it.
+          </p>
+          <p className="small muted">
+            Timecode mapping JSON uses a <code>segments</code> array with
+            <code> scene_id</code>, <code>source_in</code>, <code>source_out</code>,
+            <code> record_in</code>, and <code>record_out</code> fields. OTIO preview
+            supports one explicitly identified video track; unsupported transitions are rejected.
+          </p>
+          <label className="field" htmlFor="film-split-format">
+            <span>Source format</span>
+            <select
+              id="film-split-format"
+              className="select"
+              value={splitFormat}
+              onChange={(event) => {
+                const format = event.target.value as FilmSceneSplitRequest["source_format"];
+                setSplitFormat(format);
+                if (format === "otio") setSplitFrameRate("");
+                else if (!splitFrameRate.trim()) setSplitFrameRate("24");
+              }}
+            >
+              <option value="edl">CMX 3600 EDL</option>
+              <option value="otio">OpenTimelineIO JSON</option>
+              <option value="timecode_mapping">Timecode mapping JSON</option>
+            </select>
+          </label>
+          <label className="field" htmlFor="film-split-frame-rate">
+            <span>Frame rate {splitFormat === "otio" ? "(optional; defaults to OTIO source rate)" : ""}</span>
+            <input id="film-split-frame-rate" className="input" type="number" min="0.001" max="240" step="any" value={splitFrameRate} onChange={(event) => setSplitFrameRate(event.target.value)} />
+          </label>
+          <label className="field" htmlFor="film-split-timecode-mode">
+            <span>Timecode mode</span>
+            <select id="film-split-timecode-mode" className="select" value={splitTimecodeMode} onChange={(event) => setSplitTimecodeMode(event.target.value as typeof splitTimecodeMode)}>
+              <option value="non_drop_frame">Non-drop-frame</option>
+              <option value="drop_frame">Drop-frame</option>
+            </select>
+          </label>
+          <label className="field" htmlFor="film-split-text">
+            <span>EDL or JSON mapping</span>
+            <textarea id="film-split-text" className="textarea" value={splitText} onChange={(event) => setSplitText(event.target.value)} />
+          </label>
+          <button type="button" className="btn ghost" disabled={saving || !splitText.trim()} onClick={() => void previewSceneSplit()}>
+            {saving ? "Splitting…" : "Preview segments"}
+          </button>
+          {splitPreview.length > 0 && (
+            <ol aria-label="Edit-list segment preview">
+              {splitPreview.map((segment) => (
+                <li key={`${segment.scene_id}-${segment.timeline_order}`}>
+                  <span>
+                    {segment.scene_id}: source {segment.source_pts_start_seconds.toFixed(3)}–{segment.source_pts_end_seconds.toFixed(3)}s;
+                    timeline {segment.screen_time_start_seconds.toFixed(3)}–{segment.screen_time_end_seconds.toFixed(3)}s.
+                  </span>
+                  <button type="button" className="btn ghost" onClick={() => selectSplitSegment(segment)}>
+                    Use segment and assign story order
+                  </button>
+                </li>
+              ))}
+            </ol>
+          )}
+        </section>
+      )}
       {loading ? (
         <p role="status">Loading scene list…</p>
       ) : (
@@ -334,6 +507,34 @@ export default function FilmReviewPanel({
                 <label className="field" htmlFor="film-story-order">
                   <span>Story-event order</span>
                   <input id="film-story-order" className="input" type="number" min="0" value={storyOrder} onChange={(event) => setStoryOrder(event.target.value)} />
+                </label>
+                <label className="field" htmlFor="film-screen-time-start">
+                  <span>Screen-time start (seconds)</span>
+                  <input id="film-screen-time-start" className="input" type="number" min="0" step="any" value={screenStart} onChange={(event) => setScreenStart(event.target.value)} />
+                </label>
+                <label className="field" htmlFor="film-screen-time-end">
+                  <span>Screen-time end (seconds)</span>
+                  <input id="film-screen-time-end" className="input" type="number" min="0" step="any" value={screenEnd} onChange={(event) => setScreenEnd(event.target.value)} />
+                </label>
+                <label className="field" htmlFor="film-source-pts-start">
+                  <span>Source PTS start (seconds)</span>
+                  <input id="film-source-pts-start" className="input" type="number" min="0" step="any" value={sourcePtsStart} onChange={(event) => setSourcePtsStart(event.target.value)} />
+                </label>
+                <label className="field" htmlFor="film-source-pts-end">
+                  <span>Source PTS end (seconds)</span>
+                  <input id="film-source-pts-end" className="input" type="number" min="0" step="any" value={sourcePtsEnd} onChange={(event) => setSourcePtsEnd(event.target.value)} />
+                </label>
+                <label className="field" htmlFor="film-source-timecode-start">
+                  <span>Source timecode start</span>
+                  <input id="film-source-timecode-start" className="input" value={sourceTimecodeStart} onChange={(event) => setSourceTimecodeStart(event.target.value)} />
+                </label>
+                <label className="field" htmlFor="film-source-timecode-end">
+                  <span>Source timecode end</span>
+                  <input id="film-source-timecode-end" className="input" value={sourceTimecodeEnd} onChange={(event) => setSourceTimecodeEnd(event.target.value)} />
+                </label>
+                <label className="field" htmlFor="film-frame-rate">
+                  <span>Source frame rate</span>
+                  <input id="film-frame-rate" className="input" type="number" min="0.001" max="240" step="any" value={frameRate} onChange={(event) => setFrameRate(event.target.value)} />
                 </label>
                 <label className="field" htmlFor="film-scene-summary">
                   <span>Scene summary</span>

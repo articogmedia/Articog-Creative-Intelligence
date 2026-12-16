@@ -381,6 +381,85 @@ class ReviewApiTests(unittest.TestCase):
         audit = self.client.get("/api/v1/audit-logs")
         self.assertIn("film.consent.recorded", {event["action"] for event in audit.json()["events"]})
 
+    def test_film_scene_split_preview_requires_consent_and_preserves_pts(self) -> None:
+        project = self.client.post(
+            "/api/v1/projects",
+            headers={"Idempotency-Key": "film-split-project-0001"},
+            json={
+                "name": "Edit list split fixture",
+                "video_type": "feature_film",
+                "objective": "Scene split",
+                "audience": "Internal",
+                "platform_placement": "Internal",
+                "territory": "Global",
+                "language": "English",
+                "production_stage": "rough_cut",
+            },
+        )
+        self.assertEqual(project.status_code, 201, project.text)
+        project_id = project.json()["id"]
+        endpoint = f"/api/v1/projects/{project_id}/film-scenes/split"
+        payload = {
+            "source_format": "edl",
+            "source_text": (
+                "TITLE: Fixture\n"
+                "FCM: NON-DROP FRAME\n"
+                "001 AX V C 00:00:10:00 00:00:12:00 01:00:00:00 01:00:02:00\n"
+            ),
+            "frame_rate": 24,
+            "timecode_mode": "non_drop_frame",
+        }
+        with TestClient(app) as anonymous:
+            self.assertEqual(anonymous.post(endpoint, json=payload).status_code, 401)
+        self.assertEqual(
+            self.other_client.post(endpoint, json=payload).status_code,
+            404,
+        )
+        missing_consent = self.client.post(endpoint, json=payload)
+        self.assertEqual(missing_consent.status_code, 409, missing_consent.text)
+
+        consent = self.client.put(
+            f"/api/v1/projects/{project_id}/film-consent",
+            json={
+                "footage_destination": "Project storage",
+                "retention_period": "30 days",
+                "authorized_viewers": ["producer", "director"],
+                "written_consent": "The project team consents to this processing.",
+            },
+        )
+        self.assertEqual(consent.status_code, 200, consent.text)
+        response = self.client.post(endpoint, json=payload)
+
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()
+        self.assertFalse(body["story_order_assigned"])
+        self.assertIn("not inferred", body["message"])
+        self.assertEqual(body["segments"][0]["source_pts_start_seconds"], 10.0)
+        self.assertEqual(body["segments"][0]["screen_time_start_seconds"], 3600.0)
+        segment = body["segments"][0]
+        saved_scene = self.client.put(
+            f"{endpoint.rsplit('/split', 1)[0]}/{segment['scene_id']}",
+            json={
+                "story_order": 7,
+                "screen_time_start_seconds": segment["screen_time_start_seconds"],
+                "screen_time_end_seconds": segment["screen_time_end_seconds"],
+                "source_pts_start_seconds": segment["source_pts_start_seconds"],
+                "source_pts_end_seconds": segment["source_pts_end_seconds"],
+                "source_timecode_start": segment["source_timecode_start"],
+                "source_timecode_end": segment["source_timecode_end"],
+                "frame_rate": segment["frame_rate"],
+                "timecode_mode": segment["timecode_mode"],
+            },
+        )
+        self.assertEqual(saved_scene.status_code, 200, saved_scene.text)
+        self.assertEqual(saved_scene.json()["story_order"], 7)
+        self.assertEqual(saved_scene.json()["source_timecode_start"], "00:00:10:00")
+        audit = self.client.get("/api/v1/audit-logs")
+        self.assertIn(
+            "film.scenes.split_previewed",
+            {event["action"] for event in audit.json()["events"]},
+        )
+
     def test_film_job_requires_consent_before_any_asset_lookup(self) -> None:
         project_response = self.client.post(
             "/api/v1/projects",

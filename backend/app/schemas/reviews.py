@@ -155,6 +155,9 @@ class FilmSceneUpsert(ApiSchema):
     screen_time_end_seconds: float | None = Field(default=None, ge=0)
     source_pts_start_seconds: float | None = Field(default=None, ge=0)
     source_pts_end_seconds: float | None = Field(default=None, ge=0)
+    source_timecode_start: str | None = Field(default=None, max_length=32)
+    source_timecode_end: str | None = Field(default=None, max_length=32)
+    frame_rate: float | None = Field(default=None, gt=0, le=240)
     source_take: str | None = Field(default=None, max_length=160)
     shot_ids: list[str] = Field(default_factory=list, max_length=500)
     characters: list[str] = Field(default_factory=list, max_length=100)
@@ -233,6 +236,34 @@ class FilmContinuityConflict(ApiSchema):
     current_start_state: str
     evidence_frames: list[FilmEvidenceFrame]
     status: Literal["needs_discussion"] = "needs_discussion"
+
+
+class FilmSceneSplitRequest(ApiSchema):
+    source_format: Literal["edl", "otio", "timecode_mapping"]
+    source_text: str = Field(min_length=1, max_length=1_048_576)
+    frame_rate: float | None = Field(default=None, gt=0, le=240)
+    timecode_mode: Literal["drop_frame", "non_drop_frame"] = "non_drop_frame"
+
+
+class FilmSceneSplitSegment(ApiSchema):
+    scene_id: str
+    timeline_order: int = Field(ge=0)
+    screen_time_start_seconds: float = Field(ge=0)
+    screen_time_end_seconds: float = Field(ge=0)
+    source_pts_start_seconds: float = Field(ge=0)
+    source_pts_end_seconds: float = Field(ge=0)
+    source_timecode_start: str | None
+    source_timecode_end: str | None
+    frame_rate: float = Field(gt=0, le=240)
+    timecode_mode: Literal["drop_frame", "non_drop_frame"]
+
+
+class FilmSceneSplitResponse(ApiSchema):
+    project_id: UUID
+    source_format: Literal["edl", "otio", "timecode_mapping"]
+    story_order_assigned: Literal[False] = False
+    message: str
+    segments: list[FilmSceneSplitSegment]
 
 
 class LabelRightsChecklistData(ApiSchema):
