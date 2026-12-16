@@ -2816,11 +2816,26 @@ class ReviewApiTests(unittest.TestCase):
         persistent_key = "a" * 64
         fixed_key = "b" * 64
         new_key = "c" * 64
+        remaining_key = "d" * 64
 
         with SessionLocal() as session:
             for version, findings in (
-                (1, ((persistent_key, "AUDIO_SILENCE_INTERVAL"), (fixed_key, "VIDEO_BLACK_INTERVAL"))),
-                (2, ((persistent_key, "AUDIO_SILENCE_INTERVAL"), (new_key, "VIDEO_FROZEN_INTERVAL"))),
+                (
+                    1,
+                    (
+                        (persistent_key, "AUDIO_SILENCE_INTERVAL"),
+                        (fixed_key, "VIDEO_BLACK_INTERVAL"),
+                        (remaining_key, "AUDIO_LOUDNESS_OUT_OF_RANGE"),
+                    ),
+                ),
+                (
+                    2,
+                    (
+                        (persistent_key, "AUDIO_SILENCE_INTERVAL"),
+                        (new_key, "VIDEO_FROZEN_INTERVAL"),
+                        (remaining_key, "AUDIO_LOUDNESS_OUT_OF_RANGE"),
+                    ),
+                ),
             ):
                 asset = Asset(
                     workspace_id="workspace-a",
@@ -2897,8 +2912,8 @@ class ReviewApiTests(unittest.TestCase):
             finding["comparison_key"]: finding
             for finding in versions[1]["findings"]
         }
-        self.assertEqual(first_keys, {persistent_key, fixed_key})
-        self.assertEqual(set(second_findings), {persistent_key, new_key})
+        self.assertEqual(first_keys, {persistent_key, fixed_key, remaining_key})
+        self.assertEqual(set(second_findings), {persistent_key, new_key, remaining_key})
         self.assertEqual(second_findings[persistent_key]["review_status"], "intentional")
 
         match = self.client.put(
@@ -2916,12 +2931,41 @@ class ReviewApiTests(unittest.TestCase):
             },
         )
         self.assertEqual(match.status_code, 200, match.text)
+        remaining_match = self.client.put(
+            f"/api/v1/projects/{project['id']}/versions/matches",
+            headers=self.auth,
+            json={
+                "before_version": 1,
+                "after_version": 2,
+                "before_finding_id": next(
+                    finding["id"]
+                    for finding in versions[0]["findings"]
+                    if finding["comparison_key"] == remaining_key
+                ),
+                "after_finding_id": second_findings[remaining_key]["id"],
+            },
+        )
+        self.assertEqual(remaining_match.status_code, 200, remaining_match.text)
         comparison = self.client.get(
             f"/api/v1/projects/{project['id']}/versions/compare?before=1&after=2",
             headers=self.auth,
         )
         self.assertEqual(comparison.status_code, 200, comparison.text)
-        self.assertEqual(len(comparison.json()["confirmed_matches"]), 1)
+        self.assertEqual(len(comparison.json()["confirmed_matches"]), 2)
+        before_classifications = {
+            finding["comparison_key"]: finding["version_comparison"]
+            for finding in comparison.json()["before"]["findings"]
+        }
+        after_classifications = {
+            finding["comparison_key"]: finding["version_comparison"]
+            for finding in comparison.json()["after"]["findings"]
+        }
+        self.assertEqual(before_classifications[persistent_key], "intentional")
+        self.assertEqual(before_classifications[fixed_key], "resolved")
+        self.assertEqual(before_classifications[remaining_key], "remaining")
+        self.assertEqual(after_classifications[persistent_key], "intentional")
+        self.assertEqual(after_classifications[remaining_key], "remaining")
+        self.assertEqual(after_classifications[new_key], "new")
         invalid_match = self.client.put(
             f"/api/v1/projects/{project['id']}/versions/matches",
             headers=self.auth,

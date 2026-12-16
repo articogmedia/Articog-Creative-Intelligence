@@ -717,6 +717,9 @@ export default function ReviewReport({
   const [versionVideoUrls, setVersionVideoUrls] = useState<Record<string, string>>({});
   const [versionVideoErrors, setVersionVideoErrors] = useState<Record<string, string>>({});
   const [confirmedVersionMatches, setConfirmedVersionMatches] = useState<VersionFindingMatchResponse[]>([]);
+  const [versionComparisonStatuses, setVersionComparisonStatuses] = useState<
+    Record<string, NonNullable<FindingResponse["version_comparison"]>>
+  >({});
   const [versionMatchDrafts, setVersionMatchDrafts] = useState<Record<string, string>>({});
   const [versionMatchLoading, setVersionMatchLoading] = useState(false);
   const [versionMatchSaving, setVersionMatchSaving] = useState<string | null>(null);
@@ -1219,6 +1222,7 @@ export default function ReviewReport({
     let active = true;
     if (!comparisonBefore || !comparisonAfter) {
       setConfirmedVersionMatches([]);
+      setVersionComparisonStatuses({});
       setVersionMatchDrafts({});
       setVersionMatchError("");
       return () => {
@@ -1227,6 +1231,7 @@ export default function ReviewReport({
     }
     if (comparisonBefore.asset.version >= comparisonAfter.asset.version) {
       setConfirmedVersionMatches([]);
+      setVersionComparisonStatuses({});
       setVersionMatchDrafts({});
       setVersionMatchError("Choose an earlier version first, then a later version.");
       return () => {
@@ -1235,6 +1240,7 @@ export default function ReviewReport({
     }
 
     setVersionMatchLoading(true);
+    setVersionComparisonStatuses({});
     setVersionMatchError("");
     compareReviewVersions(
       projectId,
@@ -1245,6 +1251,16 @@ export default function ReviewReport({
         if (!active) return;
         const confirmed = response.confirmed_matches;
         setConfirmedVersionMatches(confirmed);
+        setVersionComparisonStatuses(
+          Object.fromEntries(
+            [...response.before.findings, ...response.after.findings]
+              .flatMap((finding) =>
+                finding.version_comparison
+                  ? [[finding.id, finding.version_comparison] as const]
+                  : [],
+              ),
+          ),
+        );
         const draftMatches: Record<string, string> = {};
         const assignedAfter = new Set(confirmed.map((match) => match.after_finding_id));
         for (const match of confirmed) {
@@ -1284,18 +1300,34 @@ export default function ReviewReport({
   const confirmedAfterIds = new Set(
     confirmedVersionMatches.map((match) => match.after_finding_id),
   );
+  function versionFindingStatus(
+    finding: FindingResponse,
+    isBefore: boolean,
+  ): NonNullable<FindingResponse["version_comparison"]> {
+    const assigned = versionComparisonStatuses[finding.id] ?? finding.version_comparison;
+    if (assigned) return assigned;
+    if (finding.human_decision === "intentional" || finding.review_status === "intentional") {
+      return "intentional";
+    }
+    if (isBefore) return confirmedBeforeIds.has(finding.id) ? "remaining" : "resolved";
+    return confirmedAfterIds.has(finding.id) ? "remaining" : "new";
+  }
   const versionResolvedFindings =
-    comparisonBefore?.findings.filter(
-      (finding) => !confirmedBeforeIds.has(finding.id),
-    ) ?? [];
+    comparisonBefore?.findings.filter((finding) => versionFindingStatus(finding, true) === "resolved") ?? [];
   const versionStillOpenFindings =
-    comparisonBefore?.findings.filter(
-      (finding) => confirmedBeforeIds.has(finding.id),
-    ) ?? [];
+    comparisonBefore?.findings.filter((finding) => versionFindingStatus(finding, true) === "remaining") ?? [];
   const versionNewFindings =
-    comparisonAfter?.findings.filter(
-      (finding) => !confirmedAfterIds.has(finding.id),
-    ) ?? [];
+    comparisonAfter?.findings.filter((finding) => versionFindingStatus(finding, false) === "new") ?? [];
+  const versionIntentionalFindings = [
+    ...(comparisonBefore?.findings.filter((finding) =>
+      versionFindingStatus(finding, true) === "intentional",
+    ) ?? []),
+    ...(comparisonAfter?.findings.filter(
+      (finding) =>
+        versionFindingStatus(finding, false) === "intentional" &&
+        !confirmedAfterIds.has(finding.id),
+    ) ?? []),
+  ];
   const currentVersion =
     versions.find((version) => version.asset.id === job?.main_asset_id) ?? null;
 
@@ -1823,6 +1855,83 @@ export default function ReviewReport({
     );
   }
 
+  function exportVersionComparison(format: "json" | "csv") {
+    if (!comparisonBefore || !comparisonAfter) return;
+    const records = [
+      ...comparisonBefore.findings.map((finding) => ({
+        version: comparisonBefore.asset.version,
+        finding,
+        comparison_status: versionFindingStatus(finding, true),
+      })),
+      ...comparisonAfter.findings.map((finding) => ({
+        version: comparisonAfter.asset.version,
+        finding,
+        comparison_status: versionFindingStatus(finding, false),
+      })),
+    ];
+    const filename = `${fileSafeName(project?.name ?? "review")}-v${comparisonBefore.asset.version}-to-v${comparisonAfter.asset.version}-comparison`;
+    if (format === "json") {
+      downloadText(
+        `${filename}.json`,
+        "application/json",
+        JSON.stringify(
+          {
+            project_id: projectId,
+            before_version: comparisonBefore.asset.version,
+            after_version: comparisonAfter.asset.version,
+            findings: records.map(({ version, finding, comparison_status }) => ({
+              version,
+              finding_id: finding.id,
+              comparison_status,
+              code: finding.code,
+              category: finding.category,
+              severity: finding.severity,
+              confidence: finding.confidence,
+              evidence_coverage_count: finding.evidence_coverage_count,
+              title: finding.title,
+              description: finding.description,
+              human_decision: finding.human_decision,
+            })),
+          },
+          null,
+          2,
+        ),
+      );
+      return;
+    }
+
+    const header = [
+      "version",
+      "finding_id",
+      "comparison_status",
+      "code",
+      "category",
+      "severity",
+      "confidence",
+      "evidence_coverage_count",
+      "title",
+      "description",
+      "human_decision",
+    ];
+    const rows = records.map(({ version, finding, comparison_status }) => [
+      version,
+      finding.id,
+      comparison_status,
+      finding.code,
+      finding.category,
+      finding.severity,
+      finding.confidence,
+      finding.evidence_coverage_count,
+      finding.title,
+      finding.description,
+      finding.human_decision,
+    ]);
+    const content = [header, ...rows]
+      .map((row) => row.map(csvEscape).join(","))
+      .join("\r\n");
+    downloadText(`${filename}.csv`, "text/csv;charset=utf-8", content);
+  }
+
   async function exportReviewCsv() {
     setExportError("");
     if (!isDemoMode() && job?.id) {
@@ -2045,6 +2154,28 @@ export default function ReviewReport({
       } else {
         (job?.check_results_json ?? []).forEach((check) => {
           writeText(`${check.check_id}: ${check.status}${check.message ? ` - ${check.message}` : ""}`);
+        });
+      }
+
+      if (comparisonBefore && comparisonAfter) {
+        writeHeading(
+          `Version comparison: v${comparisonBefore.asset.version} to v${comparisonAfter.asset.version}`,
+        );
+        [
+          ...comparisonBefore.findings.map((finding) => ({
+            version: comparisonBefore.asset.version,
+            finding,
+            isBefore: true,
+          })),
+          ...comparisonAfter.findings.map((finding) => ({
+            version: comparisonAfter.asset.version,
+            finding,
+            isBefore: false,
+          })),
+        ].forEach(({ version, finding, isBefore }) => {
+          writeText(
+            `v${version} · ${versionFindingStatus(finding, isBefore)} · ${finding.title}`,
+          );
         });
       }
 
@@ -3620,8 +3751,24 @@ export default function ReviewReport({
             {comparisonBefore && comparisonAfter ? (
               <>
                 <p className="small muted">
-                  Unmatched findings are provisional resolved/new candidates. Confirm suggested same-key matches to mark findings still open; AI wording can change between reviews.
+                  Every finding is classified as resolved, remaining, new, or intentional. Confirm suggested matches to record findings that remain; a person decides which changes are intentional.
                 </p>
+                <div className="report-export-actions" aria-label="Version comparison exports">
+                  <button
+                    type="button"
+                    className="btn ghost"
+                    onClick={() => exportVersionComparison("json")}
+                  >
+                    Export comparison JSON
+                  </button>
+                  <button
+                    type="button"
+                    className="btn ghost"
+                    onClick={() => exportVersionComparison("csv")}
+                  >
+                    Export comparison CSV
+                  </button>
+                </div>
                 <p className="version-score-comparison">
                   Creative score: {getCreativeScore(comparisonBefore.job) ?? "Not scored"} →{" "}
                   {getCreativeScore(comparisonAfter.job) ?? "Not scored"}
@@ -3639,9 +3786,9 @@ export default function ReviewReport({
                     </ul>
                   </div>
                   <div>
-                    <strong>Still open</strong>
+                    <strong>Remaining</strong>
                     <span>{versionStillOpenFindings.length}</span>
-                    <p>Before-version findings confirmed to remain in the later version.</p>
+                    <p>Earlier findings confirmed to remain in the later version.</p>
                     <ul>
                       {versionStillOpenFindings.slice(0, 3).map((finding) => (
                         <li key={finding.id}>{finding.title}</li>
@@ -3654,6 +3801,16 @@ export default function ReviewReport({
                     <p>Later-version findings with no confirmed match in the earlier version.</p>
                     <ul>
                       {versionNewFindings.slice(0, 3).map((finding) => (
+                        <li key={finding.id}>{finding.title}</li>
+                      ))}
+                    </ul>
+                  </div>
+                  <div>
+                    <strong>Intentional</strong>
+                    <span>{versionIntentionalFindings.length}</span>
+                    <p>Findings a person has marked intentional.</p>
+                    <ul>
+                      {versionIntentionalFindings.slice(0, 3).map((finding) => (
                         <li key={finding.id}>{finding.title}</li>
                       ))}
                     </ul>
@@ -3694,11 +3851,7 @@ export default function ReviewReport({
                               : confirmedVersionMatches.find(
                                   (match) => match.after_finding_id === finding.id,
                                 );
-                            const matchStatus = confirmedMatch
-                              ? "Still open · match confirmed"
-                              : isBefore
-                                ? "Potentially resolved · no match confirmed"
-                                : "Potentially new · no match confirmed";
+                            const matchStatus = versionFindingStatus(finding, isBefore);
                             const draftAfterId = versionMatchDrafts[finding.id] ?? "";
                             const selectedAfterIsConfirmed = confirmedVersionMatches.some(
                               (match) =>
@@ -3712,7 +3865,11 @@ export default function ReviewReport({
                                 </span>
                                 <span className="version-finding-title">{finding.title}</span>
                                 <span className="small muted">{finding.review_status}</span>
-                                <span className="version-match-status">{matchStatus}</span>
+                                <span className="version-match-status">
+                                  {matchStatus === "remaining" && confirmedMatch
+                                    ? "Remaining · match confirmed"
+                                    : matchStatus.replace(/^\w/, (letter) => letter.toUpperCase())}
+                                </span>
                                 {isBefore && (
                                   <div className="version-match-controls">
                                     <label htmlFor={`match-${finding.id}`}>

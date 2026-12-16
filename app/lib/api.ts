@@ -914,6 +914,7 @@ export type FindingResponse = {
   regeneration_prompt?: string | null;
   confidence: number;
   evidence_coverage_count: number;
+  version_comparison?: "resolved" | "remaining" | "new" | "intentional" | null;
   rubric_version: number;
   human_verification_required: boolean;
   speech_language?: "telugu" | "hindi" | "hinglish" | "other" | "unknown" | null;
@@ -1084,6 +1085,13 @@ export type VersionHistoryResponse = {
   versions: VersionSummaryResponse[];
 };
 
+export type VersionComparisonResponse = {
+  project_id: string;
+  before: VersionSummaryResponse;
+  after: VersionSummaryResponse;
+  confirmed_matches: VersionFindingMatchResponse[];
+};
+
 export type VersionFindingMatchResponse = {
   before_version: number;
   after_version: number;
@@ -1130,12 +1138,7 @@ export function compareReviewVersions(
   projectId: string,
   before: number,
   after: number,
-): Promise<{
-  project_id: string;
-  before: VersionSummaryResponse;
-  after: VersionSummaryResponse;
-  confirmed_matches: VersionFindingMatchResponse[];
-}> {
+): Promise<VersionComparisonResponse> {
   if (isDemoMode()) {
     return demoValue(demoFixtures.getDemoVersions(projectId)).then((history) => {
       const beforeVersion = history.versions.find((version) => version.asset.version === before);

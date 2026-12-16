@@ -16,6 +16,7 @@ from app.schemas.reviews import (
 )
 from app.services.projects import get_project
 from app.api.routes.findings import _read_job_findings
+from app.services.audit import record_audit_event
 
 router = APIRouter(prefix="/projects", tags=["versions"])
 
@@ -120,10 +121,58 @@ def compare_versions(
             VersionFindingMatch.after_version == after,
         )
     ).all()
+    before_summary, after_summary = summaries
+    matched_before = {match.before_finding_id for match in matches}
+    matched_after = {match.after_finding_id for match in matches}
+    intentional_before = {
+        str(finding.id)
+        for finding in before_summary.findings
+        if finding.human_decision == "intentional"
+    }
+    intentional_after = {
+        str(finding.id)
+        for finding in after_summary.findings
+        if finding.human_decision == "intentional"
+    }
+    for match in matches:
+        if (
+            match.before_finding_id in intentional_before
+            or match.after_finding_id in intentional_after
+        ):
+            intentional_before.add(match.before_finding_id)
+            intentional_after.add(match.after_finding_id)
+    before_summary.findings = [
+        finding.model_copy(
+            update={
+                "version_comparison": (
+                    "intentional"
+                    if str(finding.id) in intentional_before
+                    else "remaining"
+                    if str(finding.id) in matched_before
+                    else "resolved"
+                )
+            }
+        )
+        for finding in before_summary.findings
+    ]
+    after_summary.findings = [
+        finding.model_copy(
+            update={
+                "version_comparison": (
+                    "intentional"
+                    if str(finding.id) in intentional_after
+                    else "remaining"
+                    if str(finding.id) in matched_after
+                    else "new"
+                )
+            }
+        )
+        for finding in after_summary.findings
+    ]
     return VersionComparison(
         project_id=project.id,
-        before=summaries[0],
-        after=summaries[1],
+        before=before_summary,
+        after=after_summary,
         confirmed_matches=[
             VersionFindingMatchRead.model_validate(match)
             for match in matches
@@ -217,6 +266,20 @@ def confirm_version_finding_match(
         reviewer_id=workspace.user_id,
     )
     session.add(match)
+    record_audit_event(
+        session,
+        workspace_id=workspace.workspace_id,
+        actor_user_id=workspace.user_id,
+        action="version.finding_match_confirmed",
+        entity_type="project",
+        entity_id=project.id,
+        details={
+            "before_version": payload.before_version,
+            "after_version": payload.after_version,
+            "before_finding_id": before_finding.id,
+            "after_finding_id": after_finding.id,
+        },
+    )
     session.commit()
     session.refresh(match)
     return match

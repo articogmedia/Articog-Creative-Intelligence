@@ -635,6 +635,7 @@ class FindingRead(ApiSchema):
     regeneration_prompt: str | None = Field(default=None, max_length=4000)
     confidence: float = Field(ge=0, le=1)
     evidence_coverage_count: int = Field(ge=0)
+    version_comparison: Literal["resolved", "remaining", "new", "intentional"] | None = None
     rubric_version: int = Field(ge=1)
     human_verification_required: bool = False
     speech_language: Literal["telugu", "hindi", "hinglish", "other", "unknown"] | None = None
