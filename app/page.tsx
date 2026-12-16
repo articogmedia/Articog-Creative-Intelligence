@@ -45,8 +45,11 @@ import {
 } from "./lib/api";
 import {
   createInitialReviewFormData,
+  getVideoTypeLabel,
+  VIDEO_TYPES,
   type ReviewFormData,
   type VideoType,
+  type VideoTypeId,
 } from "./reviews/types";
 import {
   deriveReviewStatus,
@@ -60,6 +63,7 @@ type Review = {
   id: string;
   name: string;
   type: string;
+  videoTypeId: VideoTypeId;
   createdAt: string;
   latestJobId: string | null;
   status: ReviewStatus;
@@ -76,7 +80,7 @@ type Review = {
 };
 
 type DashboardStatusFilter = "all" | "ready" | "must-fix" | "failed" | "incomplete";
-type ReviewTypeFilter = "all" | "Meta Ad" | "Brand Film";
+type ReviewTypeFilter = "all" | VideoType;
 type ProjectStatusFilter = "all" | "fix" | "hold" | "ready" | "incomplete" | "in_progress";
 type EstimatedAttentionNote = {
   dimension:
@@ -90,6 +94,10 @@ type EstimatedAttentionNote = {
   end_seconds: number;
   observation: string;
 };
+
+function isVideoTypeLabel(value: string): value is VideoType {
+  return VIDEO_TYPES.some((type) => type.label === value);
+}
 
 function parseEstimatedAttentionNotes(value: unknown): EstimatedAttentionNote[] {
   if (
@@ -487,7 +495,8 @@ export default function Home() {
           projects.map((project) => ({
             id: project.id,
             name: project.name,
-            type: project.video_type === "meta_ad" ? "Meta Ad" : "Brand Film",
+            type: getVideoTypeLabel(project.video_type),
+            videoTypeId: project.video_type,
             createdAt: project.created_at,
             latestJobId: project.latest_job_id,
             status: mapProjectStatus(project),
@@ -1175,13 +1184,14 @@ export default function Home() {
                         onChange={(event) => {
                           const value = event.target.value;
                           setReviewTypeFilter(
-                            value === "Meta Ad" || value === "Brand Film" ? value : "all",
+                            isVideoTypeLabel(value) ? value : "all",
                           );
                         }}
                       >
                         <option value="all">All types</option>
-                        <option value="Meta Ad">Meta ad</option>
-                        <option value="Brand Film">Brand film</option>
+                        {VIDEO_TYPES.map((type) => (
+                          <option key={type.id} value={type.label}>{type.label}</option>
+                        ))}
                       </select>
                     </label>
                   </div>
@@ -1495,7 +1505,7 @@ export default function Home() {
 
                 <ReviewReport
                   projectId={selectedReview.id}
-                  videoType={selectedReview.type === "Meta Ad" ? "meta_ad" : "brand_film"}
+                  videoType={selectedReview.videoTypeId}
                   job={detailJob}
                   findings={detailFindings}
                   findingsLoaded={findingsLoaded}
@@ -1553,13 +1563,14 @@ export default function Home() {
                   onChange={(event) => {
                     const value = event.target.value;
                     setProjectTypeFilter(
-                      value === "Meta Ad" || value === "Brand Film" ? value : "all",
+                      isVideoTypeLabel(value) ? value : "all",
                     );
                   }}
                 >
                   <option value="all">All types</option>
-                  <option value="Meta Ad">Meta ad</option>
-                  <option value="Brand Film">Brand film</option>
+                  {VIDEO_TYPES.map((type) => (
+                    <option key={type.id} value={type.label}>{type.label}</option>
+                  ))}
                 </select>
               </label>
               <label>

@@ -1,0 +1,48 @@
+{
+  "rubric_id": "product_demo",
+  "version": 1,
+  "criteria": [
+    {
+      "id": "accuracy",
+      "label": "Accuracy",
+      "question": "every screen, part, step and number matches the real product?",
+      "weight": 25
+    },
+    {
+      "id": "problem_and_user",
+      "label": "Problem and user",
+      "question": "early on, who is it for and what problem it solves?",
+      "weight": 20
+    },
+    {
+      "id": "logical_order",
+      "label": "Logical order",
+      "question": "does each step follow from the last?",
+      "weight": 20
+    },
+    {
+      "id": "voice_and_picture_match",
+      "label": "Voice and picture match",
+      "question": "viewer sees what is described, at that moment?",
+      "weight": 15
+    },
+    {
+      "id": "speed_of_understanding",
+      "label": "Speed of understanding",
+      "question": "enough time to read and follow?",
+      "weight": 10
+    },
+    {
+      "id": "next_step",
+      "label": "Next step",
+      "question": "does the viewer know what to do after watching?",
+      "weight": 10
+    }
+  ],
+  "stop_hold_rules": [
+    {
+      "id": "nonexistent_feature_or_unapproved_claim",
+      "label": "STOP if a feature is shown that does not exist, or a health or safety claim has not been approved by the client."
+    }
+  ]
+}

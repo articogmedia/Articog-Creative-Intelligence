@@ -6,11 +6,14 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+from app.schemas.reviews import VideoType
 
-RubricId = Literal["meta_ad", "brand_film"]
+
+RubricId = str
 _RUBRIC_DIRECTORY = Path(__file__).resolve().parents[1] / "rubrics"
-_RUBRIC_FILENAME = re.compile(r"^(meta_ad|brand_film)\.v([1-9][0-9]*)\.json$")
-_EXPECTED_RUBRIC_IDS = {"meta_ad", "brand_film"}
+_RUBRIC_FILENAME = re.compile(r"^([a-z][a-z0-9_]*)\.v([1-9][0-9]*)\.json$")
+SUPPORTED_RUBRIC_IDS = {video_type.value for video_type in VideoType}
+_EXPECTED_RUBRIC_IDS = SUPPORTED_RUBRIC_IDS
 
 
 class RubricConfigurationError(RuntimeError):
@@ -31,17 +34,19 @@ class RubricStopHoldRule(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     id: str = Field(min_length=1, max_length=64, pattern=r"^[a-z][a-z0-9_]*$")
-    label: str = Field(min_length=1, max_length=160)
+    label: str = Field(min_length=1, max_length=1000)
 
 
 class RubricProfile(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    rubric_id: RubricId
+    rubric_id: RubricId = Field(pattern=r"^[a-z][a-z0-9_]*$")
     version: int = Field(ge=1)
     criteria: list[RubricCriterionDefinition] = Field(min_length=1)
     stop_hold_rules: list[RubricStopHoldRule]
     objective_weights: dict[str, dict[str, int]] = Field(default_factory=dict)
+    evidence_requirements: list[str] = Field(default_factory=list)
+    profile_guidance: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def validate_rubric(self) -> "RubricProfile":
@@ -97,11 +102,16 @@ def _load_rubric_profiles() -> tuple[RubricProfile, ...]:
     profiles: list[RubricProfile] = []
     seen_versions: set[tuple[str, int]] = set()
     for path in paths:
-        if _RUBRIC_FILENAME.fullmatch(path.name) is None:
+        filename_match = _RUBRIC_FILENAME.fullmatch(path.name)
+        if filename_match is None:
             raise RubricConfigurationError(
                 f"Invalid rubric filename {path.name!r}; use <rubric_id>.v<version>.json."
             )
         rubric = load_rubric_file(path)
+        if rubric.rubric_id not in _EXPECTED_RUBRIC_IDS:
+            raise RubricConfigurationError(
+                f"Unsupported rubric ID {rubric.rubric_id!r} in {path.name!r}."
+            )
         key = (rubric.rubric_id, rubric.version)
         if key in seen_versions:
             raise RubricConfigurationError(
@@ -115,7 +125,7 @@ def _load_rubric_profiles() -> tuple[RubricProfile, ...]:
         missing = sorted(_EXPECTED_RUBRIC_IDS - available_ids)
         unsupported = sorted(available_ids - _EXPECTED_RUBRIC_IDS)
         raise RubricConfigurationError(
-            f"Rubric files must define meta_ad and brand_film; missing={missing}, unsupported={unsupported}."
+            f"Rubric files must define every supported video type; missing={missing}, unsupported={unsupported}."
         )
 
     return tuple(sorted(profiles, key=lambda profile: (profile.rubric_id, profile.version)))

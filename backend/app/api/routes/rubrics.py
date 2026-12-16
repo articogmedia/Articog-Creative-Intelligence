@@ -8,6 +8,7 @@ from app.services.audit import record_audit_event
 from app.services.rubrics import (
     RubricConfigurationError,
     RubricProfile,
+    SUPPORTED_RUBRIC_IDS,
     list_rubric_profiles,
     remove_rubric_version,
     save_new_rubric_version,
@@ -45,7 +46,7 @@ def create_rubric_version(
     reviewer: ReviewerDep,
     session: SessionDep,
 ) -> RubricProfile:
-    if rubric_id not in {"meta_ad", "brand_film"} or rubric.rubric_id != rubric_id:
+    if rubric_id not in SUPPORTED_RUBRIC_IDS or rubric.rubric_id != rubric_id:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail={

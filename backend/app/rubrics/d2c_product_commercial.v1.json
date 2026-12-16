@@ -1,0 +1,51 @@
+{
+  "rubric_id": "d2c_product_commercial",
+  "version": 1,
+  "criteria": [
+    {
+      "id": "product_fidelity",
+      "label": "Product fidelity",
+      "question": "Product fidelity",
+      "weight": 25
+    },
+    {
+      "id": "benefit_demo",
+      "label": "benefit/demo",
+      "question": "benefit/demo",
+      "weight": 25
+    },
+    {
+      "id": "offer_cta",
+      "label": "offer/CTA",
+      "question": "offer/CTA",
+      "weight": 20
+    },
+    {
+      "id": "hook",
+      "label": "hook",
+      "question": "hook",
+      "weight": 15
+    },
+    {
+      "id": "brand_craft",
+      "label": "brand craft",
+      "question": "brand craft",
+      "weight": 10
+    },
+    {
+      "id": "clarity",
+      "label": "clarity",
+      "question": "clarity",
+      "weight": 5
+    }
+  ],
+  "stop_hold_rules": [],
+  "evidence_requirements": [
+    "approved SKU and real product images"
+  ],
+  "profile_guidance": [
+    "Healthcare, finance, education and property need sector-specific substantiation and legal review.",
+    "No invented patient/customer results, facilities, prices, qualifications or guarantees.",
+    "For D2C include pack geometry, sizing and actual features; for SaaS include current UI and real workflows."
+  ]
+}

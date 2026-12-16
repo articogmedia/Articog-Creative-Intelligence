@@ -17,7 +17,9 @@ import {
 } from "../lib/api";
 import {
   ASSET_CATEGORIES,
+  getVideoTypeId,
   hasReviewFormContent,
+  VIDEO_TYPES,
   type AssetCategory,
   type ReviewAsset,
   type ReviewFormData,
@@ -41,24 +43,70 @@ const STEPS = [
   "Confirm",
 ];
 
-const VIDEO_TYPE_OPTIONS: {
-  name: VideoType;
+const VIDEO_TYPE_COPY: Record<VideoType, {
   description: string;
   purpose: string;
-}[] = [
-  {
-    name: "Meta Ad",
+}> = {
+  "Meta Ad": {
     description: "Performance-led creative for paid social campaigns across Meta placements.",
     purpose: "Designed to earn attention and move a defined audience toward an action.",
   },
-  {
-    name: "Brand Film",
+  "Organic Reel": {
+    description: "Will people finish and share it?",
+    purpose: "Section 4.2 · Organic reel",
+  },
+  "UGC-style Ad": {
+    description: "Do I believe this person?",
+    purpose: "Section 4.3 · UGC-style ad",
+  },
+  "YouTube Ad": {
+    description: "Does it work before and after the skip button?",
+    purpose: "Section 4.4 · YouTube ad",
+  },
+  "Product / Demo Video": {
+    description: "Do I understand what it does?",
+    purpose: "Section 4.5 · Product, demo or explainer video",
+  },
+  "Brand Film": {
     description: "Story-led films that build brand meaning, trust and long-term recall.",
     purpose: "Designed to express a brand point of view and create a memorable emotional connection.",
   },
-];
+  "Trailer / Teaser": {
+    description: "Do I want to see the film?",
+    purpose: "Section 4.7 · Trailer or teaser",
+  },
+  "D2C Product Commercial": {
+    description: "Evidence: approved SKU and real product images.",
+    purpose: "Section 4.8 · D2C product commercial",
+  },
+  "Corporate / B2B Film": {
+    description: "Evidence: approved company facts, people, facilities and claims.",
+    purpose: "Section 4.8 · Corporate / B2B film",
+  },
+  "Education / Training": {
+    description: "Evidence: learning objectives, approved script.",
+    purpose: "Section 4.8 · Education / training",
+  },
+  "Documentary / Testimonial": {
+    description: "Evidence: source log, releases.",
+    purpose: "Section 4.8 · Documentary / testimonial",
+  },
+  "Vertical Episodic Fiction": {
+    description: "Evidence: series bible, episode continuity.",
+    purpose: "Section 4.8 · Vertical episodic fiction",
+  },
+  "Recruitment / Real Estate": {
+    description: "Evidence: verified role/property details and disclosures.",
+    purpose: "Section 4.8 · Recruitment / real estate",
+  },
+};
 
-const OBJECTIVES: Record<VideoType, string[]> = {
+const VIDEO_TYPE_OPTIONS = VIDEO_TYPES.map(({ label: name }) => ({
+  name,
+  ...VIDEO_TYPE_COPY[name],
+}));
+
+const OBJECTIVES: Partial<Record<VideoType, string[]>> = {
   "Meta Ad": ["Lead generation", "Sales or conversions", "Awareness", "Traffic", "App installs", "Retargeting"],
   "Brand Film": [
     "Brand awareness",
@@ -287,9 +335,10 @@ export default function ReviewWizard({
   useEffect(() => {
     let active = true;
     let objectUrl: string | null = null;
+    const selectedVideoType = data.videoType;
     setReviewEstimate(null);
     setEstimateError("");
-    if (demoMode || !selectedVideo || !data.videoType) {
+    if (demoMode || !selectedVideo || !selectedVideoType) {
       setEstimateState("loading");
       return () => {
         active = false;
@@ -308,7 +357,7 @@ export default function ReviewWizard({
         }
         return;
       }
-      const videoType = data.videoType === "Meta Ad" ? "meta_ad" : "brand_film";
+      const videoType = getVideoTypeId(selectedVideoType);
       void getReviewEstimate(videoType, video.duration)
         .then((estimate) => {
           if (active) {
@@ -526,7 +575,7 @@ export default function ReviewWizard({
                     onDataChange({
                       ...data,
                       videoType: name,
-                      objective: OBJECTIVES[name].includes(data.objective) ? data.objective : "",
+                      objective: OBJECTIVES[name]?.includes(data.objective) ? data.objective : "",
                     });
                     setValidationMessage("");
                   }}
@@ -539,18 +588,35 @@ export default function ReviewWizard({
                       <li>Loading criteria…</li>
                     )}
                     {rubricProfiles
-                      ?.filter((rubric) => rubric.rubric_id === (name === "Meta Ad" ? "meta_ad" : "brand_film"))
+                      ?.filter((rubric) => rubric.rubric_id === getVideoTypeId(name))
                       .sort((left, right) => right.version - left.version)
                       .slice(0, 1)
-                      .flatMap((rubric) => getReviewRubric(
-                        rubric,
-                        name === "Meta Ad" ? data.objective : "",
-                      ))
-                      .map((criterion) => (
-                      <li key={criterion.id}>
-                        <strong>{criterion.label} ({criterion.weight}%)</strong>: {criterion.description}
-                      </li>
-                      ))}
+                      .flatMap((rubric) => [
+                        ...getReviewRubric(
+                          rubric,
+                          getVideoTypeId(name) === "meta_ad" ? data.objective : "",
+                        ).map((criterion) => ({
+                          key: criterion.id,
+                          content: (
+                            <>
+                              <strong>{criterion.label} ({criterion.weight}%)</strong>: {criterion.description}
+                            </>
+                          ),
+                        })),
+                        ...(rubric.evidence_requirements ?? []).map((requirement, index) => ({
+                          key: `evidence-${index}`,
+                          content: <><strong>Evidence:</strong> {requirement}</>,
+                        })),
+                        ...rubric.stop_hold_rules.map((rule) => ({
+                          key: `stop-hold-${rule.id}`,
+                          content: <><strong>Stop / hold:</strong> {rule.label}</>,
+                        })),
+                        ...(rubric.profile_guidance ?? []).map((guidance, index) => ({
+                          key: `guidance-${index}`,
+                          content: guidance,
+                        })),
+                      ])
+                      .map((row) => <li key={row.key}>{row.content}</li>)}
                   </ul>
                   {data.videoType === name && (
                     <div className="small selected-label">Selected</div>
@@ -565,19 +631,32 @@ export default function ReviewWizard({
               <label htmlFor="objective">
                 Goal for this video <span className="required-mark">*</span>
               </label>
-              <select
-                id="objective"
-                className="select"
-                value={data.objective}
-                aria-invalid={Boolean(fieldError("objective"))}
-                aria-describedby="objective-help"
-                onChange={(event) => updateField("objective", event.target.value)}
-              >
-                <option value="">Select a goal</option>
-                {(data.videoType ? OBJECTIVES[data.videoType] : []).map((objective) => (
-                  <option key={objective} value={objective}>{objective}</option>
-                ))}
-              </select>
+              {data.videoType && OBJECTIVES[data.videoType] ? (
+                <select
+                  id="objective"
+                  className="select"
+                  value={data.objective}
+                  aria-invalid={Boolean(fieldError("objective"))}
+                  aria-describedby="objective-help"
+                  onChange={(event) => updateField("objective", event.target.value)}
+                >
+                  <option value="">Select a goal</option>
+                  {OBJECTIVES[data.videoType]?.map((objective) => (
+                    <option key={objective} value={objective}>{objective}</option>
+                  ))}
+                </select>
+              ) : (
+                <input
+                  id="objective"
+                  className="input"
+                  value={data.objective}
+                  maxLength={500}
+                  placeholder="Describe the goal for this video"
+                  aria-invalid={Boolean(fieldError("objective"))}
+                  aria-describedby="objective-help"
+                  onChange={(event) => updateField("objective", event.target.value)}
+                />
+              )}
               <p id="objective-help" className="field-help">
                 This helps the review focus on the outcome that matters for this video.
               </p>
@@ -682,6 +761,11 @@ export default function ReviewWizard({
                 <p id="platform-help" className="field-help">
                   Include the platform and format, such as Reels or Feed.
                 </p>
+                {data.videoType === "YouTube Ad" && (
+                  <p className="field-help">
+                    Skippable in-stream, non-skippable, bumper, Shorts and Demand Gen need separate format and goal rules. Include the intended format here.
+                  </p>
+                )}
                 {fieldError("platform") && (
                   <p className="field-error" role="alert">{fieldError("platform")}</p>
                 )}

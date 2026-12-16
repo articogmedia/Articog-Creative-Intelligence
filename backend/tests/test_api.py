@@ -28,6 +28,7 @@ from app.db.models import Asset, ConsentRecord, EvidenceRecord, Finding, Reviewe
 from app.db.session import SessionLocal, engine
 from app.api.routes.findings import _safe_csv_cell
 from app.main import _safe_log_path, app
+from app.schemas.reviews import VideoType
 from app.services.ai.providers import (
     AIProviderInvalidResponse,
     AIProviderRateLimited,
@@ -247,7 +248,10 @@ class ReviewApiTests(unittest.TestCase):
         response = self.client.get("/api/v1/rubrics", headers=self.auth)
         self.assertEqual(response.status_code, 200, response.text)
         profiles = {profile["rubric_id"]: profile for profile in response.json()}
-        self.assertEqual(set(profiles), {"meta_ad", "brand_film"})
+        self.assertEqual(
+            set(profiles),
+            {video_type.value for video_type in VideoType},
+        )
         self.assertEqual(profiles["meta_ad"]["version"], 1)
         self.assertEqual(sum(item["weight"] for item in profiles["meta_ad"]["criteria"]), 100)
 
@@ -267,7 +271,7 @@ class ReviewApiTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="articog-rubric-api-") as directory:
             rubric_directory = Path(directory)
             source_directory = Path(rubric_service.__file__).resolve().parents[1] / "rubrics"
-            for rubric_id in ("meta_ad", "brand_film"):
+            for rubric_id in rubric_service.SUPPORTED_RUBRIC_IDS:
                 shutil.copyfile(
                     source_directory / f"{rubric_id}.v1.json",
                     rubric_directory / f"{rubric_id}.v1.json",
@@ -448,6 +452,29 @@ class ReviewApiTests(unittest.TestCase):
             f"/api/v1/projects/{project['id']}",
         )
         self.assertEqual(other_workspace.status_code, 404)
+
+    def test_project_api_accepts_every_video_type_with_a_versioned_rubric(self) -> None:
+        for video_type in VideoType:
+            with self.subTest(video_type=video_type.value):
+                response = self.client.post(
+                    "/api/v1/projects",
+                    headers={
+                        **self.auth,
+                        "Idempotency-Key": f"video-type-{video_type.value}",
+                    },
+                    json={
+                        "name": f"Review {video_type.value}",
+                        "video_type": video_type.value,
+                        "objective": "Evaluate this creative",
+                        "audience": "Intended viewers",
+                        "platform_placement": "Test placement",
+                        "territory": "Test territory",
+                        "language": "English",
+                        "production_stage": "rough_cut",
+                    },
+                )
+                self.assertEqual(response.status_code, 201, response.text)
+                self.assertEqual(response.json()["video_type"], video_type.value)
 
     def test_project_summary_and_must_fix_counts_are_workspace_scoped(self) -> None:
         completed_project = self.create_project("summary-project-completed-0001")
@@ -2248,6 +2275,34 @@ class ReviewApiTests(unittest.TestCase):
             self.client.get(f"/api/v1/client-reports/{created.json()['token']}").status_code,
             404,
         )
+
+    def test_findings_report_uses_video_type_severity_mapping(self) -> None:
+        job_id, finding_id = self.create_client_report_job(
+            "severity",
+            "Background object changes between shots.",
+        )
+        findings_response = self.client.get(
+            f"/api/v1/jobs/{job_id}/findings",
+            headers=self.auth,
+        )
+        self.assertEqual(findings_response.status_code, 200, findings_response.text)
+        finding = next(
+            item
+            for item in findings_response.json()["findings"]
+            if item["id"] == finding_id
+        )
+        self.assertEqual(finding["severity"], "can_accept")
+
+        export = self.client.get(
+            f"/api/v1/jobs/{job_id}/findings/export.json",
+            headers=self.auth,
+        )
+        self.assertEqual(export.status_code, 200, export.text)
+        exported = next(
+            item for item in export.json()["findings"]
+            if item["finding_id"] == finding_id
+        )
+        self.assertEqual(exported["severity"], "can_accept")
 
     def test_label_rights_checklist_is_saved_and_workspace_scoped(self) -> None:
         project = self.create_project("rights-checklist-project-0001")

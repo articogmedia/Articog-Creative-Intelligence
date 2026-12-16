@@ -1,0 +1,57 @@
+{
+  "rubric_id": "organic_reel",
+  "version": 1,
+  "criteria": [
+    {
+      "id": "hook",
+      "label": "Hook",
+      "question": "curiosity, surprise or recognition in the first seconds?",
+      "weight": 25
+    },
+    {
+      "id": "holds_attention",
+      "label": "Holds attention",
+      "question": "does each part give a reason to watch the next?",
+      "weight": 20
+    },
+    {
+      "id": "reason_to_share_or_save",
+      "label": "Reason to share or save",
+      "question": "funny, useful or true enough to send?",
+      "weight": 20
+    },
+    {
+      "id": "story_and_payoff",
+      "label": "Story and payoff",
+      "question": "does the ending deliver what the opening promised?",
+      "weight": 15
+    },
+    {
+      "id": "originality",
+      "label": "Originality",
+      "question": "different from other videos using the same idea or trend?",
+      "weight": 10
+    },
+    {
+      "id": "clear_on_mute",
+      "label": "Clear on mute",
+      "question": "can it be followed without sound?",
+      "weight": 5
+    },
+    {
+      "id": "rewatch",
+      "label": "Rewatch",
+      "question": "does the ending lead back to the start or reward a second view?",
+      "weight": 5
+    }
+  ],
+  "stop_hold_rules": [
+    {
+      "id": "unresolved_music_or_footage_rights",
+      "label": "Unresolved music/footage rights or substantiated infringement"
+    }
+  ],
+  "profile_guidance": [
+    "Flag audience-sensitivity, brand-safety and cultural concerns for review, not as an automatic blocker."
+  ]
+}

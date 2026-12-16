@@ -162,6 +162,10 @@ def build_creative_effectiveness_prompt(
         }
         for criterion in criteria
     ]
+    profile_context = [
+        *rubric_profile.evidence_requirements,
+        *rubric_profile.profile_guidance,
+    ]
     context = {
         "video_type": project.video_type,
         "objective": project.objective,
@@ -177,10 +181,14 @@ def build_creative_effectiveness_prompt(
         {"flag_id": rule.id, "label": rule.label}
         for rule in rubric_profile.stop_hold_rules
     ]
-    format_context = (
-        "Meta Ads are for leads, sales, app installs or bookings; they are usually 15-30 seconds and vertical."
-        if project.video_type == "meta_ad"
-        else "Brand Films build trust and memory and are 60 seconds to several minutes."
+    format_context = {
+        "meta_ad": "Meta Ads are for leads, sales, app installs or bookings; they are usually 15-30 seconds and vertical.",
+        "brand_film": "Brand Films build trust and memory and are 60 seconds to several minutes.",
+    }.get(project.video_type, "")
+    profile_context_text = (
+        f"Profile-specific evidence and guidance: {json.dumps(profile_context, ensure_ascii=True)}\n"
+        if profile_context
+        else ""
     )
     return (
         "Assess Creative Effectiveness using the complete supplied video, including its audio. "
@@ -189,6 +197,7 @@ def build_creative_effectiveness_prompt(
         "found within them. Use only what is observable in the video and supplied project context. "
         "Do not infer external facts or legal requirements. Do not approve the video.\n"
         f"Format context: {format_context}\n"
+        f"{profile_context_text}"
         f"Project context data: {json.dumps(context, ensure_ascii=True)}\n"
         f"Rating scale: {json.dumps({'0': 'unacceptable/absent', '1': 'major weakness', '2': 'partly meets brief', '3': 'meets brief', '4': 'excellent'})}\n"
         f"Applicable rubric; preserve criterion IDs, weights, and full descriptions exactly: {json.dumps(rubric, ensure_ascii=True)}\n"
@@ -201,21 +210,21 @@ def build_creative_effectiveness_prompt(
         "Timestamp evidence must include start_seconds, end_seconds, and a concise observation grounded "
         "in the video. Use seconds within the video duration. Sound and music observations must be "
         "audible; visual observations must be visible.\n"
-        f"Meta ad stop/hold conditions (return a flag only when supported by evidence): {json.dumps(stop_hold, ensure_ascii=True)}. "
+        f"Stop/hold conditions (return a flag only when supported by evidence): {json.dumps(stop_hold, ensure_ascii=True)}. "
         "For required disclosures, only flag a disclosure explicitly required by the supplied context; "
         "do not make a legal determination. For material claims, assess whether support is present in "
         "the supplied video/context, not whether an external claim is true. Do not guess product identity "
         "when the supplied context cannot verify it.\n"
         "For Meta Ads, return policy_risk_flags for concrete, observable ad-policy risks. "
         "Use only HIGH_RISK or BAN_RISK, a concise rule, a concrete fix, and timestamped evidence. "
-        "Do not make legal determinations or infer external facts. Use an empty array for Brand Films "
-        "and when no concrete risk is supported.\n"
+        "Do not make legal determinations or infer external facts. Return an empty array for all "
+        "other video types and when no concrete risk is supported.\n"
         "Return JSON with exactly three top-level arrays: criteria, stop_hold_flags, and "
         "policy_risk_flags. Each criterion "
         "must contain criterion_id, applicable, not_applicable_reason, rating, evidence, suggested_fix, "
         "question, and moments. For creative-director-marked criteria omit rating and suggested_fix. "
         "Each stop_hold_flag must contain flag_id, issue, and evidence. Use an "
-        "empty stop_hold_flags array for Brand Films."
+        "empty stop_hold_flags array when no listed stop/hold condition is supported."
     )
 
 
@@ -226,9 +235,6 @@ async def run_creative_effectiveness(
     provider: CreativeEffectivenessProvider | None = None,
     rubric_version: int | None = None,
 ) -> CreativeEffectivenessOutcome:
-    if project.video_type not in {"meta_ad", "brand_film"}:
-        return _incomplete(project.video_type, "CREATIVE_TYPE_UNSUPPORTED", "Creative effectiveness is not supported for this video type.", project.objective)
-
     try:
         _rubric_for_project(project.video_type, project.objective, rubric_version)
     except RubricConfigurationError as error:
@@ -505,7 +511,7 @@ def _build_assessment_values(
         )
 
     if video_type != "meta_ad" and batch.policy_risk_flags:
-        issues.append("Brand Films must not return Meta policy-risk flags.")
+        issues.append("Non-Meta videos must not return Meta policy-risk flags.")
     else:
         policy_risk_flags: list[dict[str, object]] = []
         for raw in batch.policy_risk_flags:
@@ -750,23 +756,6 @@ def _incomplete(
     objective: str = "",
     rubric_version: int | None = None,
 ) -> CreativeEffectivenessOutcome:
-    if video_type not in {"meta_ad", "brand_film"}:
-        values = {
-            "video_type": video_type,
-            "rubric_id": None,
-            "rubric_version": rubric_version,
-            "criteria": [],
-            "stop_hold_flags": [],
-            "assessment_issues": [message],
-            "score": None,
-            "coverage": {"percent": 0, "scored_weight": 0, "applicable_weight": 0},
-        }
-        return CreativeEffectivenessOutcome(
-            TechnicalCheckStatus.INCOMPLETE,
-            message,
-            error_code,
-            values,
-        )
     try:
         rubric = get_rubric_profile(video_type, rubric_version)
         definitions = _rubric_for_project(video_type, objective, rubric_version)

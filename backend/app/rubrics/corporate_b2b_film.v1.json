@@ -1,0 +1,50 @@
+{
+  "rubric_id": "corporate_b2b_film",
+  "version": 1,
+  "criteria": [
+    {
+      "id": "fact_accuracy",
+      "label": "Fact accuracy",
+      "question": "Fact accuracy",
+      "weight": 25
+    },
+    {
+      "id": "proposition",
+      "label": "proposition",
+      "question": "proposition",
+      "weight": 20
+    },
+    {
+      "id": "trust_proof",
+      "label": "trust/proof",
+      "question": "trust/proof",
+      "weight": 20
+    },
+    {
+      "id": "narrative",
+      "label": "narrative",
+      "question": "narrative",
+      "weight": 15
+    },
+    {
+      "id": "craft",
+      "label": "craft",
+      "question": "craft",
+      "weight": 10
+    },
+    {
+      "id": "next_step",
+      "label": "next step",
+      "question": "next step",
+      "weight": 10
+    }
+  ],
+  "stop_hold_rules": [],
+  "evidence_requirements": [
+    "approved company facts, people, facilities and claims"
+  ],
+  "profile_guidance": [
+    "Healthcare, finance, education and property need sector-specific substantiation and legal review.",
+    "No invented patient/customer results, facilities, prices, qualifications or guarantees."
+  ]
+}

@@ -1,0 +1,46 @@
+{
+  "rubric_id": "vertical_episodic_fiction",
+  "version": 1,
+  "criteria": [
+    {
+      "id": "character_world_fidelity",
+      "label": "Character/world fidelity",
+      "question": "Character/world fidelity",
+      "weight": 25
+    },
+    {
+      "id": "dramatic_beat",
+      "label": "dramatic beat",
+      "question": "dramatic beat",
+      "weight": 25
+    },
+    {
+      "id": "hook",
+      "label": "hook",
+      "question": "hook",
+      "weight": 15
+    },
+    {
+      "id": "emotional_stakes",
+      "label": "emotional stakes",
+      "question": "emotional stakes",
+      "weight": 15
+    },
+    {
+      "id": "cliffhanger_payoff",
+      "label": "cliffhanger/payoff",
+      "question": "cliffhanger/payoff",
+      "weight": 15
+    },
+    {
+      "id": "readability",
+      "label": "readability",
+      "question": "readability",
+      "weight": 5
+    }
+  ],
+  "stop_hold_rules": [],
+  "evidence_requirements": [
+    "series bible, episode continuity"
+  ]
+}

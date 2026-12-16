@@ -1,0 +1,44 @@
+{
+  "rubric_id": "documentary_testimonial",
+  "version": 1,
+  "criteria": [
+    {
+      "id": "truth_evidence",
+      "label": "Truth/evidence",
+      "question": "Truth/evidence",
+      "weight": 30
+    },
+    {
+      "id": "consent_representation",
+      "label": "consent/representation",
+      "question": "consent/representation",
+      "weight": 20
+    },
+    {
+      "id": "narrative",
+      "label": "narrative",
+      "question": "narrative",
+      "weight": 20
+    },
+    {
+      "id": "clarity",
+      "label": "clarity",
+      "question": "clarity",
+      "weight": 15
+    },
+    {
+      "id": "sound_craft",
+      "label": "sound/craft",
+      "question": "sound/craft",
+      "weight": 15
+    }
+  ],
+  "stop_hold_rules": [],
+  "evidence_requirements": [
+    "source log, releases"
+  ],
+  "profile_guidance": [
+    "Healthcare, finance, education and property need sector-specific substantiation and legal review.",
+    "No invented patient/customer results, facilities, prices, qualifications or guarantees."
+  ]
+}

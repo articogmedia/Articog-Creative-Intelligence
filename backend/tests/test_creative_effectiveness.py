@@ -10,6 +10,7 @@ from app.services.ai.creative_effectiveness import (
     run_creative_effectiveness,
 )
 from app.services.ai.providers import CreativeAssessmentBatch
+from app.services.rubrics import get_rubric_profile
 
 
 class MockCreativeProvider:
@@ -130,6 +131,50 @@ class CreativeEffectivenessTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(provider.video_path, self.video_path)
         self.assertIn("The video, spoken words, on-screen text", provider.prompts[0])
         self.assertIn("policy_risk_flags", provider.prompt)
+
+    async def test_new_video_profiles_use_their_versioned_criteria_and_guidance(self) -> None:
+        expected = {
+            "organic_reel": ("holds_attention", "Unresolved music/footage rights"),
+            "ugc_ad": ("believable_delivery", "FTC fake testimonial risk"),
+            "youtube_ad": ("attract", "Demand Gen"),
+            "product_demo": ("accuracy", "health or safety claim"),
+            "trailer": ("genre_and_tone", "No spoilers"),
+            "d2c_product_commercial": ("product_fidelity", "approved SKU"),
+            "corporate_b2b_film": ("fact_accuracy", "approved company facts"),
+            "education_training": ("learning_sequence", "learning objectives"),
+            "documentary_testimonial": ("truth_evidence", "source log"),
+            "vertical_episodic_fiction": ("dramatic_beat", "episode continuity"),
+            "recruitment_real_estate": ("proof_visual_truth", "verified role/property details"),
+        }
+        for video_type, (criterion_id, prompt_text) in expected.items():
+            with self.subTest(video_type=video_type):
+                self.project.video_type = video_type
+                prompt = build_creative_effectiveness_prompt(self.project, 30.0)
+                self.assertIn(criterion_id, prompt)
+                self.assertIn(prompt_text, prompt)
+
+        self.project.video_type = "organic_reel"
+        rubric = get_rubric_profile("organic_reel")
+        provider = MockCreativeProvider(
+            CreativeAssessmentBatch(
+                criteria=[
+                    self.criterion(criterion.id, 3)
+                    for criterion in rubric.criteria
+                ]
+            )
+        )
+        result = await run_creative_effectiveness(
+            self.video_path,
+            30.0,
+            self.project,
+            provider,
+        )
+        self.assertEqual(result.status, TechnicalCheckStatus.COMPLETE)
+        self.assertEqual(result.measured_values["rubric_id"], "organic_reel")
+        self.assertEqual(
+            result.measured_values["rubric_version"],
+            1,
+        )
 
     async def test_meta_policy_risk_flag_becomes_a_blocking_stop_hold(self) -> None:
         ids = (

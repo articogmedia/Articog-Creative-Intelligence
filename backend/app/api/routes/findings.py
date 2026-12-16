@@ -8,7 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
 from app.api.deps import ReviewerDep, SessionDep, WorkspaceDep
-from app.db.models import Finding, ReviewerDecision, ReviewJob
+from app.db.models import Finding, Project, ReviewerDecision, ReviewJob
 from app.schemas.reviews import (
     FindingsCoverage,
     FindingReviewStatus,
@@ -21,6 +21,7 @@ from app.schemas.reviews import (
 )
 from app.services.approvals import invalidate_project_approval
 from app.services.audit import record_audit_event
+from app.services.finding_severity import severity_for_finding
 
 router = APIRouter(tags=["findings and evidence"])
 
@@ -28,6 +29,7 @@ router = APIRouter(tags=["findings and evidence"])
 def _read_finding(
     finding: Finding,
     decision: ReviewerDecision | None = None,
+    video_type: str | None = None,
 ) -> FindingRead:
     decision_value = decision.decision if decision is not None else "open"
     review_status = {
@@ -56,7 +58,17 @@ def _read_finding(
         ),
         code=finding.code,
         category=finding.category,
-        severity=finding.severity,
+        severity=(
+            severity_for_finding(
+                video_type=video_type,
+                code=finding.code,
+                title=finding.title,
+                description=finding.description,
+                current_severity=finding.severity,
+            )
+            if video_type is not None
+            else finding.severity
+        ),
         title=finding.title,
         description=finding.description,
         suggested_fix=finding.suggested_fix,
@@ -88,6 +100,7 @@ def _read_job_findings(
     session: SessionDep,
     workspace_id: str,
     job_id: str,
+    video_type: str,
 ) -> list[FindingRead]:
     records = session.scalars(
         select(Finding)
@@ -104,7 +117,7 @@ def _read_job_findings(
     ).all()
     decisions_by_finding = {decision.finding_id: decision for decision in decisions}
     return [
-        _read_finding(finding, decisions_by_finding.get(finding.id))
+        _read_finding(finding, decisions_by_finding.get(finding.id), video_type)
         for finding in records
     ]
 
@@ -119,10 +132,18 @@ def get_findings(job_id: UUID, workspace: WorkspaceDep, session: SessionDep) -> 
     )
     if job is None:
         raise HTTPException(status_code=404, detail={"code": "JOB_NOT_FOUND"})
+    project = session.get(Project, job.project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail={"code": "PROJECT_NOT_FOUND"})
     coverage = _coverage_from_job(job)
     return FindingsResponse(
         job_id=job.id,
-        findings=_read_job_findings(session, workspace.workspace_id, job.id),
+        findings=_read_job_findings(
+            session,
+            workspace.workspace_id,
+            job.id,
+            project.video_type,
+        ),
         coverage=coverage,
     )
 
@@ -134,7 +155,12 @@ def export_findings_json(
     session: SessionDep,
 ) -> Response:
     job = _get_export_job(session, workspace.workspace_id, job_id)
-    findings = _findings_export_records(session, workspace.workspace_id, job.id)
+    findings = _findings_export_records(
+        session,
+        workspace.workspace_id,
+        job.id,
+        job.project.video_type,
+    )
     payload = {
         "job_id": job.id,
         "job_status": job.status,
@@ -157,7 +183,12 @@ def export_findings_csv(
     session: SessionDep,
 ) -> Response:
     job = _get_export_job(session, workspace.workspace_id, job_id)
-    findings = _findings_export_records(session, workspace.workspace_id, job.id)
+    findings = _findings_export_records(
+        session,
+        workspace.workspace_id,
+        job.id,
+        job.project.video_type,
+    )
     output = io.StringIO(newline="")
     writer = csv.writer(output, lineterminator="\r\n")
     writer.writerow(
@@ -226,6 +257,7 @@ def _findings_export_records(
     session: SessionDep,
     workspace_id: str,
     job_id: str,
+    video_type: str,
 ) -> list[dict[str, object]]:
     records = session.scalars(
         select(Finding)
@@ -248,12 +280,12 @@ def _findings_export_records(
     exported: list[dict[str, object]] = []
     for finding in records:
         decision = decisions_by_finding.get(finding.id)
-        read = _read_finding(finding, decision)
+        read = _read_finding(finding, decision, video_type)
         exported.append(
             {
                 "finding_id": finding.id,
                 "category": finding.category,
-                "severity": finding.severity,
+                "severity": read.severity.value,
                 "confidence": finding.confidence,
                 "description": finding.description,
                 "suggested_fix": finding.suggested_fix,

@@ -1,0 +1,49 @@
+{
+  "rubric_id": "trailer",
+  "version": 1,
+  "criteria": [
+    {
+      "id": "opening",
+      "label": "Opening",
+      "question": "pulls the viewer in at once?",
+      "weight": 20
+    },
+    {
+      "id": "genre_and_tone",
+      "label": "Genre and tone",
+      "question": "clear what kind of film this is?",
+      "weight": 20
+    },
+    {
+      "id": "build_and_rhythm",
+      "label": "Build and rhythm",
+      "question": "picture, music and silence rise towards a peak?",
+      "weight": 20
+    },
+    {
+      "id": "stakes_and_question",
+      "label": "Stakes and question",
+      "question": "viewer leaves wanting an answer?",
+      "weight": 15
+    },
+    {
+      "id": "no_spoilers",
+      "label": "No spoilers",
+      "question": "main turns and ending protected?",
+      "weight": 10
+    },
+    {
+      "id": "title_cast_and_date",
+      "label": "Title, cast and date",
+      "question": "readable and long enough on screen?",
+      "weight": 10
+    },
+    {
+      "id": "sound",
+      "label": "Sound",
+      "question": "dialogue, effects and music balanced on a phone and in a cinema?",
+      "weight": 5
+    }
+  ],
+  "stop_hold_rules": []
+}

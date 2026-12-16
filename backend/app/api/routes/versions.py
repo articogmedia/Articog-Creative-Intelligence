@@ -51,7 +51,12 @@ def list_versions(
                 asset=asset,
                 job=ReviewJobRead.model_validate(job) if job is not None else None,
                 findings=(
-                    _read_job_findings(session, workspace.workspace_id, job.id)
+                    _read_job_findings(
+                        session,
+                        workspace.workspace_id,
+                        job.id,
+                        job.project.video_type,
+                    )
                     if job is not None
                     else []
                 ),
@@ -91,7 +96,12 @@ def compare_versions(
             ).order_by(ReviewJob.created_at.desc())
         )
         findings = (
-            _read_job_findings(session, workspace.workspace_id, job.id)
+            _read_job_findings(
+                session,
+                workspace.workspace_id,
+                job.id,
+                job.project.video_type,
+            )
             if job is not None
             else []
         )

@@ -8,7 +8,18 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 class VideoType(StrEnum):
     META_AD = "meta_ad"
+    ORGANIC_REEL = "organic_reel"
+    UGC_AD = "ugc_ad"
+    YOUTUBE_AD = "youtube_ad"
+    PRODUCT_DEMO = "product_demo"
     BRAND_FILM = "brand_film"
+    TRAILER = "trailer"
+    D2C_PRODUCT_COMMERCIAL = "d2c_product_commercial"
+    CORPORATE_B2B_FILM = "corporate_b2b_film"
+    EDUCATION_TRAINING = "education_training"
+    DOCUMENTARY_TESTIMONIAL = "documentary_testimonial"
+    VERTICAL_EPISODIC_FICTION = "vertical_episodic_fiction"
+    RECRUITMENT_REAL_ESTATE = "recruitment_real_estate"
 
 
 class AssetCategory(StrEnum):

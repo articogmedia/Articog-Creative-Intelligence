@@ -1,10 +1,17 @@
-import type { AssetCategory, ReviewFormData, ReviewSubmission, VideoType } from "../reviews/types";
+import {
+  getVideoTypeId,
+  type AssetCategory,
+  type ReviewFormData,
+  type ReviewSubmission,
+  type VideoType,
+  type VideoTypeId,
+} from "../reviews/types";
 import * as demoFixtures from "../demo/fixtures";
 
 export type ProjectResponse = {
   id: string;
   name: string;
-  video_type: "meta_ad" | "brand_film";
+  video_type: VideoTypeId;
   objective: string;
   audience: string;
   platform_placement: string;
@@ -28,7 +35,7 @@ export type AuthUserResponse = {
 export type ProjectListItem = {
   id: string;
   name: string;
-  video_type: "meta_ad" | "brand_film";
+  video_type: VideoTypeId;
   created_at: string;
   latest_job_id: string | null;
   latest_job_status: ReviewJobResponse["status"] | null;
@@ -162,7 +169,7 @@ export type ReviewEstimateResponse = {
 };
 
 export type RubricProfileResponse = {
-  rubric_id: "meta_ad" | "brand_film";
+  rubric_id: VideoTypeId;
   version: number;
   criteria: {
     id: string;
@@ -173,6 +180,8 @@ export type RubricProfileResponse = {
   }[];
   stop_hold_rules: { id: string; label: string }[];
   objective_weights: Record<string, Record<string, number>>;
+  evidence_requirements?: string[];
+  profile_guidance?: string[];
 };
 
 export function saveRubricVersion(
@@ -353,8 +362,8 @@ export async function logoutUser(): Promise<void> {
   if (!response.ok) await parseResponse<never>(response);
 }
 
-function toApiVideoType(videoType: VideoType): "meta_ad" | "brand_film" {
-  return videoType === "Meta Ad" ? "meta_ad" : "brand_film";
+function toApiVideoType(videoType: VideoType): VideoTypeId {
+  return getVideoTypeId(videoType);
 }
 
 function toApiAssetCategory(category: AssetCategory): string {
@@ -469,7 +478,7 @@ export function startReviewJob(
 }
 
 export function getReviewEstimate(
-  videoType: "meta_ad" | "brand_film",
+  videoType: VideoTypeId,
   durationSeconds: number,
 ): Promise<ReviewEstimateResponse> {
   if (isDemoMode()) return demoUnavailable();

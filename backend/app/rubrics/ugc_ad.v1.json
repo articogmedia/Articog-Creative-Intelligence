@@ -1,0 +1,48 @@
+{
+  "rubric_id": "ugc_ad",
+  "version": 1,
+  "criteria": [
+    {
+      "id": "believable_delivery",
+      "label": "Believable delivery",
+      "question": "voice, eyes, pauses and gestures feel natural?",
+      "weight": 25
+    },
+    {
+      "id": "hook",
+      "label": "Hook",
+      "question": "does the first line sound like something a person would say?",
+      "weight": 20
+    },
+    {
+      "id": "product_in_use",
+      "label": "Product in use",
+      "question": "is the product handled and used correctly?",
+      "weight": 20
+    },
+    {
+      "id": "clear_message",
+      "label": "Clear message",
+      "question": "one problem and one benefit?",
+      "weight": 15
+    },
+    {
+      "id": "lip_sync_and_voice",
+      "label": "Lip-sync and voice",
+      "question": "mouth, accent and language match?",
+      "weight": 10
+    },
+    {
+      "id": "call_to_action",
+      "label": "Call to action",
+      "question": "is the next step natural?",
+      "weight": 10
+    }
+  ],
+  "stop_hold_rules": [
+    {
+      "id": "ai_person_fake_testimonial",
+      "label": "STOP if an AI-made person claims to be a real customer or describes results they never had (FTC fake testimonial risk). The AI person should present the product, not pretend to have bought it."
+    }
+  ]
+}

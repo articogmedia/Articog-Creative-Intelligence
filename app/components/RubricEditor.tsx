@@ -7,6 +7,7 @@ import {
   type AuthUserResponse,
   type RubricProfileResponse,
 } from "../lib/api";
+import { getVideoTypeLabel, VIDEO_TYPES } from "../reviews/types";
 
 type RubricId = RubricProfileResponse["rubric_id"];
 
@@ -156,8 +157,11 @@ export default function RubricEditor({
               setMessage("");
             }}
           >
-            <option value="meta_ad">Meta Ad</option>
-            <option value="brand_film">Brand Film</option>
+            {VIDEO_TYPES.map((videoType) => (
+              <option key={videoType.id} value={videoType.id}>
+                {getVideoTypeLabel(videoType.id)}
+              </option>
+            ))}
           </select>
         </label>
         <div>
@@ -219,6 +223,43 @@ export default function RubricEditor({
               ))}
             </ul>
           </section>
+
+          {((profile.evidence_requirements ?? []).length > 0 ||
+            (profile.profile_guidance ?? []).length > 0 ||
+            profile.stop_hold_rules.length > 0) && (
+            <section className="card" aria-label="Rubric evidence and rules">
+              {(profile.evidence_requirements ?? []).length > 0 && (
+                <>
+                  <h2 className="section-title">Evidence to provide</h2>
+                  <ul>
+                    {(profile.evidence_requirements ?? []).map((requirement) => (
+                      <li key={requirement}>{requirement}</li>
+                    ))}
+                  </ul>
+                </>
+              )}
+              {profile.stop_hold_rules.length > 0 && (
+                <>
+                  <h2 className="section-title">Stop / hold rules</h2>
+                  <ul>
+                    {profile.stop_hold_rules.map((rule) => (
+                      <li key={rule.id}>{rule.label}</li>
+                    ))}
+                  </ul>
+                </>
+              )}
+              {(profile.profile_guidance ?? []).length > 0 && (
+                <>
+                  <h2 className="section-title">Profile guidance</h2>
+                  <ul>
+                    {(profile.profile_guidance ?? []).map((guidance) => (
+                      <li key={guidance}>{guidance}</li>
+                    ))}
+                  </ul>
+                </>
+              )}
+            </section>
+          )}
 
           {rubricId === "meta_ad" && (
             <section className="card" aria-labelledby="objective-weights-title">

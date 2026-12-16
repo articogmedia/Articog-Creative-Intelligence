@@ -1,0 +1,34 @@
+{
+  "rubric_id": "youtube_ad",
+  "version": 1,
+  "criteria": [
+    {
+      "id": "attract",
+      "label": "Attract",
+      "question": "opens strongly, close framing, clear rhythm before skip?",
+      "weight": 25
+    },
+    {
+      "id": "brand",
+      "label": "Brand",
+      "question": "brand seen or heard in first 5 seconds, in more than one way?",
+      "weight": 25
+    },
+    {
+      "id": "connect",
+      "label": "Connect",
+      "question": "people, simple language and a feeling?",
+      "weight": 25
+    },
+    {
+      "id": "direct",
+      "label": "Direct",
+      "question": "is the next step shown and spoken?",
+      "weight": 25
+    }
+  ],
+  "stop_hold_rules": [],
+  "profile_guidance": [
+    "Skippable in-stream, non-skippable, bumper, Shorts and Demand Gen need separate format and goal rules."
+  ]
+}

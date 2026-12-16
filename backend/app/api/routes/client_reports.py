@@ -326,7 +326,20 @@ def _client_findings(
     workspace_id: str,
     job_id: str,
 ) -> list[ClientReportFinding]:
-    records = _findings_export_records(session, workspace_id, job_id)
+    job = session.scalar(
+        select(ReviewJob).where(
+            ReviewJob.id == job_id,
+            ReviewJob.workspace_id == workspace_id,
+        )
+    )
+    if job is None:
+        raise HTTPException(status_code=404, detail={"code": "JOB_NOT_FOUND"})
+    records = _findings_export_records(
+        session,
+        workspace_id,
+        job_id,
+        job.project.video_type,
+    )
     return [
         ClientReportFinding(
             finding_id=record["finding_id"],

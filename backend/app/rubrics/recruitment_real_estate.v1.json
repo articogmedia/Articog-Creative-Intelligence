@@ -1,0 +1,50 @@
+{
+  "rubric_id": "recruitment_real_estate",
+  "version": 1,
+  "criteria": [
+    {
+      "id": "accuracy",
+      "label": "Accuracy",
+      "question": "Accuracy",
+      "weight": 25
+    },
+    {
+      "id": "audience_relevance",
+      "label": "audience relevance",
+      "question": "audience relevance",
+      "weight": 20
+    },
+    {
+      "id": "proof_visual_truth",
+      "label": "proof/visual truth",
+      "question": "proof/visual truth",
+      "weight": 20
+    },
+    {
+      "id": "proposition",
+      "label": "proposition",
+      "question": "proposition",
+      "weight": 15
+    },
+    {
+      "id": "call_to_action",
+      "label": "CTA",
+      "question": "CTA",
+      "weight": 10
+    },
+    {
+      "id": "craft",
+      "label": "craft",
+      "question": "craft",
+      "weight": 10
+    }
+  ],
+  "stop_hold_rules": [],
+  "evidence_requirements": [
+    "verified role/property details and disclosures"
+  ],
+  "profile_guidance": [
+    "Healthcare, finance, education and property need sector-specific substantiation and legal review.",
+    "No invented patient/customer results, facilities, prices, qualifications or guarantees."
+  ]
+}

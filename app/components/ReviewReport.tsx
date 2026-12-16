@@ -51,13 +51,14 @@ import {
   type ClientReportLinkResponse,
 } from "../lib/api";
 import { CREATIVE_DIRECTOR_RATING_OPTIONS } from "../reviews/rubrics";
+import { getVideoTypeLabel, type VideoTypeId } from "../reviews/types";
 import {
   deriveReviewStatus,
   formatNotVerifiedChecks,
   type ReviewStatus,
 } from "../reviews/status";
 
-type VideoType = "meta_ad" | "brand_film";
+type VideoType = VideoTypeId;
 type ReviewFindingStatus = FindingResponse["review_status"];
 type FindingRegenerationDraft = {
   aiGeneratedShot: boolean;
@@ -73,6 +74,29 @@ type CreativeMoment = {
   start_seconds: number;
   end_seconds: number;
   observation: string;
+};
+const CREATIVE_SECTION_BY_VIDEO_TYPE: Record<VideoType, string> = {
+  meta_ad: "4.1",
+  organic_reel: "4.2",
+  ugc_ad: "4.3",
+  youtube_ad: "4.4",
+  product_demo: "4.5",
+  brand_film: "4.6",
+  trailer: "4.7",
+  d2c_product_commercial: "4.8",
+  corporate_b2b_film: "4.8",
+  education_training: "4.8",
+  documentary_testimonial: "4.8",
+  vertical_episodic_fiction: "4.8",
+  recruitment_real_estate: "4.8",
+};
+const SECTION_3_SEVERITY_COLUMN: Partial<Record<VideoType, string>> = {
+  meta_ad: "Reel or Meta ad",
+  organic_reel: "Reel or Meta ad",
+  ugc_ad: "Reel or Meta ad",
+  youtube_ad: "Reel or Meta ad",
+  product_demo: "Product video",
+  brand_film: "Brand film",
 };
 type CreativeCriterionAssessment = {
   criterion_id: string;
@@ -1886,7 +1910,7 @@ export default function ReviewReport({
 
       writeHeading("Project");
       const projectLines = [
-        ["Video type", project?.video_type === "meta_ad" ? "Meta ad" : "Brand film"],
+        ["Video type", project ? getVideoTypeLabel(project.video_type) : "Unavailable"],
         ["Version", currentVersion ? `v${currentVersion.asset.version} - ${currentVersion.asset.original_filename}` : "Unavailable"],
         ["Job status", job?.status ?? "Unavailable"],
         ["Objective", project?.objective],
@@ -2085,7 +2109,7 @@ export default function ReviewReport({
               ? "Loading review context…"
               : projectState === "error"
                 ? projectError
-                : `${project?.video_type === "meta_ad" ? "Meta ad" : "Brand film"} · ${currentVersion ? `v${currentVersion.asset.version}` : "Video version unavailable"}`}
+                : `${project ? getVideoTypeLabel(project.video_type) : "Video type unavailable"} · ${currentVersion ? `v${currentVersion.asset.version}` : "Video version unavailable"}`}
           </p>
           {demoMode && (
             <p className="small demo-sample-note" role="note">
@@ -2844,9 +2868,14 @@ export default function ReviewReport({
         </div>
         <p className="small muted">
           {videoType === "meta_ad"
-            ? `Meta ad · Objective: ${project?.objective ?? "unavailable"} · Active profile: ${getMetaObjectiveProfile(project?.objective ?? "", creativeAssessment?.objective_profile ?? null)} · Section 4.1`
-            : "Brand film · Section 4.6"}
+            ? `Meta ad · Objective: ${project?.objective ?? "unavailable"} · Active profile: ${getMetaObjectiveProfile(project?.objective ?? "", creativeAssessment?.objective_profile ?? null)} · Section ${CREATIVE_SECTION_BY_VIDEO_TYPE[videoType]}`
+            : `${getVideoTypeLabel(videoType)} · Section ${CREATIVE_SECTION_BY_VIDEO_TYPE[videoType]}`}
         </p>
+        {SECTION_3_SEVERITY_COLUMN[videoType] && (
+          <p className="small muted">
+            Section 3 severity mapping: {SECTION_3_SEVERITY_COLUMN[videoType]}. Listed consistency faults use this severity; other faults keep their finding severity.
+          </p>
+        )}
         <div className="creative-score-summary">
           <div>
             <span className="small muted">Purpose-fit score</span>

@@ -22,7 +22,7 @@ from sqlalchemy.pool import StaticPool
 from app.core.config import get_settings
 from app.db.base import Base
 from app.db.models import Asset, Project, ReviewJob
-from app.schemas.reviews import AssetCategory
+from app.schemas.reviews import AssetCategory, VideoType
 from app.services.ai.costs import (
     ReviewJobCostTracker,
     estimate_review_cost,
@@ -173,7 +173,7 @@ class PilotVideo(BaseModel):
 
     id: str = Field(pattern=_ID_PATTERN)
     path: str = Field(min_length=1, max_length=2048)
-    video_type: Literal["meta_ad", "brand_film"]
+    video_type: VideoType
     objective: str = Field(min_length=1, max_length=500)
     placement: str = Field(min_length=1, max_length=240)
     duration_seconds: float = Field(gt=0, allow_inf_nan=False)
