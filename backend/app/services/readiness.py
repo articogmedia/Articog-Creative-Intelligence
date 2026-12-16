@@ -21,13 +21,19 @@ NON_ACTIONABLE_DECISIONS = ("rejected", "intentional", "dismissed")
 LABEL_RIGHTS_CONSENT_TYPE = "label_rights_checklist"
 
 
-def all_required_checks_complete(check_results: list[dict] | None) -> bool:
+def all_required_checks_complete(
+    check_results: list[dict] | None,
+    *,
+    video_type: str | None = None,
+) -> bool:
     statuses = {
         result.get("check_id"): result.get("status")
         for result in check_results or []
         if isinstance(result, dict)
     }
     if not all(statuses.get(check_id) == "complete" for check_id in REQUIRED_TECHNICAL_CHECKS):
+        return False
+    if video_type == "meta_ad" and statuses.get("visual_safe_zone") != "complete":
         return False
     if statuses.get("visual_review") != "complete":
         return False

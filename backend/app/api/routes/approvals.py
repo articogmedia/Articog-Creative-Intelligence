@@ -55,7 +55,13 @@ def _job_is_ready_for_approval(
     if (
         job.review_mode != "standard"
         or job.status != "completed"
-        or not all_required_checks_complete(job.check_results_json)
+        or job.technical_status not in {"pass", "conditional"}
+    ):
+        return False
+    project = get_project(session, workspace_id, UUID(job.project_id))
+    if not all_required_checks_complete(
+        job.check_results_json,
+        video_type=project.video_type,
     ):
         return False
 
@@ -199,7 +205,7 @@ def approve_review(
             status_code=409,
             detail={
                 "code": "HUMAN_REVIEW_NOT_REQUIRED",
-                "message": "Approval is available only when the current review requires human review.",
+                "message": "Approval is available only when the current review is ready for human approval.",
             },
         )
 

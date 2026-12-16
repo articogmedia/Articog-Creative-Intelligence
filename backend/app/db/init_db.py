@@ -13,6 +13,7 @@ from app.db.migrate_finding_language import migrate_finding_language
 from app.db.migrate_review_mode import migrate_review_mode
 from app.db.migrate_delivery_qc import migrate_delivery_qc
 from app.db.migrate_user_roles import migrate_user_roles
+from app.db.migrate_review_assessment import migrate_review_assessment
 from app.db.session import engine
 
 
@@ -32,6 +33,7 @@ def initialize_database() -> None:
         migrate_review_mode(engine)
         migrate_delivery_qc(engine)
         migrate_user_roles(engine)
+        migrate_review_assessment(engine)
     elif engine.dialect.name == "postgresql":
         from alembic import command
         from alembic.config import Config

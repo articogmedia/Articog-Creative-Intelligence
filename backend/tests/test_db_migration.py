@@ -6,10 +6,37 @@ from sqlalchemy import create_engine, text
 
 from app.db.migrate_ai_response_cache import migrate_ai_response_cache
 from app.db.migrate_rubric_versions import migrate_rubric_versions
+from app.db.migrate_review_assessment import migrate_review_assessment
 from app.db.migrate_technical_checks import migrate_technical_checks
 
 
 class TechnicalChecksMigrationTests(unittest.TestCase):
+    def test_review_assessment_migration_is_additive_and_idempotent(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="articog-assessment-migration-") as directory:
+            engine = create_engine(f"sqlite:///{(Path(directory) / 'legacy.db').as_posix()}")
+            with engine.begin() as connection:
+                connection.execute(text("CREATE TABLE review_jobs (id TEXT PRIMARY KEY)"))
+                connection.execute(text("INSERT INTO review_jobs (id) VALUES ('job-1')"))
+
+            migrate_review_assessment(engine)
+            migrate_review_assessment(engine)
+            with engine.connect() as connection:
+                columns = {
+                    row[1]
+                    for row in connection.execute(text("PRAGMA table_info(review_jobs)"))
+                }
+                values = connection.execute(
+                    text(
+                        "SELECT technical_status, audience_risk FROM review_jobs WHERE id = 'job-1'"
+                    )
+                ).one()
+
+            self.assertIn("technical_status", columns)
+            self.assertIn("audience_risk", columns)
+            self.assertEqual(values.technical_status, "incomplete")
+            self.assertEqual(values.audience_risk, "not_assessed")
+            engine.dispose()
+
     def test_legacy_sqlite_rows_are_migrated_without_reset(self) -> None:
         with tempfile.TemporaryDirectory(prefix="articog-migration-test-") as directory:
             engine = create_engine(f"sqlite:///{(Path(directory) / 'legacy.db').as_posix()}")

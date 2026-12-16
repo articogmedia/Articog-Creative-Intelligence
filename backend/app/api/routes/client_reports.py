@@ -244,6 +244,7 @@ def export_client_report_csv(token: str, session: SessionDep) -> Response:
             "time_end_seconds",
             "evidence_class",
             "confidence",
+            "evidence_coverage_count",
             "description",
             "suggested_fix",
             "ai_generated_shot",
@@ -263,6 +264,7 @@ def export_client_report_csv(token: str, session: SessionDep) -> Response:
                     evidence.end_seconds if evidence else None,
                     evidence.evidence_class if evidence else None,
                     finding.confidence,
+                    finding.evidence_coverage_count,
                     finding.description,
                     finding.suggested_fix,
                     finding.ai_generated_shot,
@@ -319,6 +321,8 @@ def _render_finding(finding: ClientReportFinding) -> str:
     return (
         "<li><article>"
         f"<h3>{html.escape(finding.severity.value)} · {html.escape(finding.category)}</h3>"
+        f"<p>Confidence: {finding.confidence:.0%} · Evidence coverage: "
+        f"{finding.evidence_coverage_count} time-coded item(s)</p>"
         f"<p>{html.escape(finding.description)}</p>"
         f"<p><strong>Suggested fix:</strong> {html.escape(finding.suggested_fix)}</p>"
         f"{evidence_html}{regeneration_html}"
@@ -351,6 +355,7 @@ def _client_findings(
             category=record["category"],
             severity=record["severity"],
             confidence=record["confidence"],
+            evidence_coverage_count=record["evidence_coverage_count"],
             human_verification_required=record["human_verification_required"],
             speech_language=record["speech_language"],
             verification_status=record["verification_status"],

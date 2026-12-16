@@ -62,6 +62,20 @@ class TechnicalCheckStatus(StrEnum):
     INCOMPLETE = "incomplete"
 
 
+class TechnicalStatus(StrEnum):
+    PASS = "pass"
+    CONDITIONAL = "conditional"
+    FAIL = "fail"
+    INCOMPLETE = "incomplete"
+
+
+class AudienceRisk(StrEnum):
+    LOW = "low"
+    MEDIUM = "medium"
+    HIGH = "high"
+    NOT_ASSESSED = "not_assessed"
+
+
 class ReviewerDecisionValue(StrEnum):
     OPEN = "open"
     ACCEPTED = "accepted"
@@ -364,6 +378,7 @@ class ProjectListItem(ApiSchema):
     created_at: datetime
     latest_job_id: UUID | None
     latest_job_status: JobStatus | None
+    latest_job_technical_status: TechnicalStatus = TechnicalStatus.INCOMPLETE
     latest_job_has_must_fix: bool
     latest_job_must_fix_count: int | None = Field(ge=0)
     latest_job_ready_for_review: bool
@@ -491,6 +506,8 @@ class ReviewJobRead(ApiSchema):
     main_asset_id: UUID
     status: JobStatus
     review_mode: Literal["standard", "quick_scan", "delivery_qc", "film"] = "standard"
+    technical_status: TechnicalStatus = TechnicalStatus.INCOMPLETE
+    audience_risk: AudienceRisk = AudienceRisk.NOT_ASSESSED
     delivery_profile_id: str | None = None
     delivery_profile_json: dict[str, Any] | None = None
     reference_master_asset_id: UUID | None = None
@@ -617,6 +634,7 @@ class FindingRead(ApiSchema):
     ai_generated_shot: bool = False
     regeneration_prompt: str | None = Field(default=None, max_length=4000)
     confidence: float = Field(ge=0, le=1)
+    evidence_coverage_count: int = Field(ge=0)
     rubric_version: int = Field(ge=1)
     human_verification_required: bool = False
     speech_language: Literal["telugu", "hindi", "hinglish", "other", "unknown"] | None = None
@@ -735,6 +753,7 @@ class ClientReportFinding(ApiSchema):
     category: Literal["technical", "visual", "review"]
     severity: FindingSeverity
     confidence: float = Field(ge=0, le=1)
+    evidence_coverage_count: int = Field(ge=0)
     human_verification_required: bool = False
     speech_language: Literal["telugu", "hindi", "hinglish", "other", "unknown"] | None = None
     verification_status: Literal[

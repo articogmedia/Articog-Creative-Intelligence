@@ -66,6 +66,7 @@ export type ProjectListItem = {
   created_at: string;
   latest_job_id: string | null;
   latest_job_status: ReviewJobResponse["status"] | null;
+  latest_job_technical_status: ReviewJobResponse["technical_status"];
   latest_job_has_must_fix: boolean;
   latest_job_must_fix_count: number | null;
   latest_job_ready_for_review: boolean;
@@ -176,6 +177,8 @@ export type ReviewJobResponse = {
   main_asset_id: string;
   rubric_version: number;
   status: "queued" | "running" | "completed" | "incomplete" | "failed" | "cancelled";
+  technical_status: "pass" | "conditional" | "fail" | "incomplete";
+  audience_risk: "low" | "medium" | "high" | "not_assessed";
   progress: number;
   stage: string;
   error_code: string | null;
@@ -910,6 +913,7 @@ export type FindingResponse = {
   ai_generated_shot?: boolean;
   regeneration_prompt?: string | null;
   confidence: number;
+  evidence_coverage_count: number;
   rubric_version: number;
   human_verification_required: boolean;
   speech_language?: "telugu" | "hindi" | "hinglish" | "other" | "unknown" | null;

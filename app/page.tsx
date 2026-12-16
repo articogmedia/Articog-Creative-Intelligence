@@ -67,6 +67,7 @@ type Review = {
   videoTypeId: VideoTypeId;
   createdAt: string;
   latestJobId: string | null;
+  technicalStatus: ProjectListItem["latest_job_technical_status"];
   status: ReviewStatus;
   mustFixCount: number | null;
   readyForReview: boolean;
@@ -185,10 +186,10 @@ const pipeline = [
 
 function StatusBadge({ status }: { status: ReviewStatus }) {
   const statusClass = {
-    "Fix First": "fix",
+    "Fix first": "fix",
     "Stop / hold": "failed",
     "Review incomplete": "technical",
-    "Human review required": "technical",
+    "Ready for human approval": "technical",
     "In Progress": "in-progress",
     "Checks failed": "failed",
     Cancelled: "cancelled",
@@ -202,6 +203,8 @@ function StatusBadge({ status }: { status: ReviewStatus }) {
 function mapProjectStatus(project: ProjectListItem): ReviewStatus {
   return deriveReviewStatus({
     jobStatus: project.latest_job_status,
+    technicalStatus: project.latest_job_technical_status,
+    requiresSafeZone: project.video_type === "meta_ad",
     mustFixCount: project.latest_job_must_fix_count,
     checkStatuses: project.latest_job_check_statuses,
     creativeCoverage: project.latest_job_creative_coverage,
@@ -500,6 +503,7 @@ export default function Home() {
             videoTypeId: project.video_type,
             createdAt: project.created_at,
             latestJobId: project.latest_job_id,
+            technicalStatus: project.latest_job_technical_status,
             status: mapProjectStatus(project),
             mustFixCount: project.latest_job_must_fix_count,
             readyForReview: project.latest_job_ready_for_review,
@@ -600,9 +604,9 @@ export default function Home() {
       projectTypeFilter === "all" || review.type === projectTypeFilter;
     const statusMatches =
       projectStatusFilter === "all" ||
-      (projectStatusFilter === "fix" && review.status === "Fix First") ||
+      (projectStatusFilter === "fix" && review.status === "Fix first") ||
       (projectStatusFilter === "hold" && review.status === "Stop / hold") ||
-      (projectStatusFilter === "ready" && review.status === "Human review required") ||
+      (projectStatusFilter === "ready" && review.status === "Ready for human approval") ||
       (projectStatusFilter === "incomplete" && review.status === "Review incomplete") ||
       (projectStatusFilter === "in_progress" && review.status === "In Progress");
     return searchMatches && typeMatches && statusMatches;
@@ -760,6 +764,9 @@ export default function Home() {
     ? "Loading"
     : deriveReviewStatus({
         jobStatus: detailJob?.status ?? null,
+        requiresSafeZone: selectedReview?.type === "meta_ad",
+        technicalStatus:
+          detailJob?.technical_status ?? selectedReview?.technicalStatus,
         mustFixCount: findingsLoaded ? detailMustFixCount : selectedReview?.mustFixCount ?? null,
         checkStatuses: detailCheckStatuses,
         creativeCoverage: detailCreativeCoverage,
@@ -948,8 +955,11 @@ export default function Home() {
           ? {
               ...review,
               latestJobId: job.id,
+              technicalStatus: job.technical_status,
               status: deriveReviewStatus({
                 jobStatus: job.status,
+                requiresSafeZone: review.type === "meta_ad",
+                technicalStatus: job.technical_status,
                 mustFixCount: review.mustFixCount,
                 checkStatuses: Object.fromEntries(
                   job.check_results_json.map((check) => [check.check_id, check.status]),

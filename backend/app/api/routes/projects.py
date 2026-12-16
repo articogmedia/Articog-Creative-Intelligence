@@ -148,6 +148,9 @@ def list_projects(
                 created_at=project.created_at,
                 latest_job_id=latest_job.id if latest_job is not None else None,
                 latest_job_status=latest_job.status if latest_job is not None else None,
+                latest_job_technical_status=(
+                    latest_job.technical_status if latest_job is not None else "incomplete"
+                ),
                 latest_job_has_must_fix=must_fix_count is not None and must_fix_count > 0,
                 latest_job_must_fix_count=must_fix_count,
                 latest_job_ready_for_review=(
@@ -156,7 +159,11 @@ def list_projects(
                     and latest_job.status == "completed"
                     and must_fix_count == 0
                     and pending_language_verification == 0
-                    and _all_required_checks_complete(check_results)
+                    and latest_job.technical_status in {"pass", "conditional"}
+                    and _all_required_checks_complete(
+                        check_results,
+                        video_type=project.video_type,
+                    )
                     and label_rights_complete
                     and not label_rights_failed
                 ),
@@ -180,6 +187,7 @@ def get_project_summary(workspace: WorkspaceDep, session: SessionDep) -> Project
             ReviewJob.project_id.label("project_id"),
             ReviewJob.id.label("id"),
             ReviewJob.status.label("status"),
+            ReviewJob.technical_status.label("technical_status"),
             ReviewJob.check_results_json.label("check_results_json"),
             func.row_number()
             .over(
@@ -196,6 +204,7 @@ def get_project_summary(workspace: WorkspaceDep, session: SessionDep) -> Project
             ranked_jobs.c.project_id,
             ranked_jobs.c.id,
             ranked_jobs.c.status,
+            ranked_jobs.c.technical_status,
             ranked_jobs.c.check_results_json,
         )
         .where(ranked_jobs.c.rank == 1)
@@ -273,9 +282,12 @@ def get_project_summary(workspace: WorkspaceDep, session: SessionDep) -> Project
             latest_jobs.c.project_id,
             latest_jobs.c.id,
             latest_jobs.c.status,
+            latest_jobs.c.technical_status,
             latest_jobs.c.check_results_json,
+            Project.video_type,
             latest_job_has_must_fix,
         )
+        .join(Project, Project.id == latest_jobs.c.project_id)
     ).all()
     rights_records = session.scalars(
         select(ConsentRecord).where(
@@ -293,8 +305,9 @@ def get_project_summary(workspace: WorkspaceDep, session: SessionDep) -> Project
     }
     ready_for_review = sum(
         1
-        for project_id, job_id, job_status, check_results, has_must_fix in latest_job_rows
+        for project_id, job_id, job_status, technical_status, check_results, video_type, has_must_fix in latest_job_rows
         if job_status == "completed"
+        and technical_status in {"pass", "conditional"}
         and not has_must_fix
         and (
             session.scalar(
@@ -308,7 +321,7 @@ def get_project_summary(workspace: WorkspaceDep, session: SessionDep) -> Project
             or 0
         )
         == 0
-        and _all_required_checks_complete(check_results)
+        and _all_required_checks_complete(check_results, video_type=video_type)
         and rights_complete_by_project.get(project_id, False)
         and not rights_failed_by_project.get(project_id, False)
     )

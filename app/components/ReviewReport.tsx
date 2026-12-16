@@ -228,11 +228,22 @@ function evidenceLabel(evidence: FindingResponse["evidence"][number]): string {
 function verdictTitle(
   reviewState: ReviewStatus,
   approved: boolean,
-): "Ready for a person to approve" | "Fix first" | "Hold" | "Approved" {
+):
+  | "Ready for human approval"
+  | "Fix first"
+  | "Stop / hold"
+  | "Review incomplete"
+  | "In Progress"
+  | "Checks failed"
+  | "Cancelled"
+  | "Not started"
+  | "Loading"
+  | "Approved" {
   if (approved) return "Approved";
-  if (reviewState === "Human review required") return "Ready for a person to approve";
-  if (reviewState === "Fix First") return "Fix first";
-  return "Hold";
+  if (reviewState === "Ready for human approval") return "Ready for human approval";
+  if (reviewState === "Fix first") return "Fix first";
+  if (reviewState === "Stop / hold") return "Stop / hold";
+  return reviewState;
 }
 
 function technicalChecklistResult(
@@ -1122,6 +1133,8 @@ export default function ReviewReport({
     : deriveReviewStatus({
         jobStatus: job?.status ?? null,
         reviewMode: job?.review_mode,
+      requiresSafeZone: project?.video_type === "meta_ad",
+      technicalStatus: job?.technical_status,
         mustFixCount: findingsLoaded ? counts.must_fix : null,
         checkStatuses: Object.fromEntries(
           (job?.check_results_json ?? []).map((check) => [check.check_id, check.status]),
@@ -1592,7 +1605,7 @@ export default function ReviewReport({
   async function approveCurrentReview() {
     if (
       !job ||
-      reviewState !== "Human review required" ||
+      reviewState !== "Ready for human approval" ||
       !["admin", "creative_director"].includes(currentUserRole ?? "")
     ) return;
     setApprovalSaving(true);
@@ -1993,6 +2006,8 @@ export default function ReviewReport({
       writeHeading("Review summary");
       writeText(`Verdict: ${reportVerdictTitle}`);
       writeText(`Technical job status: ${job?.status ?? "Unavailable"}`);
+      writeText(`Technical status: ${job?.technical_status ?? "incomplete"}`);
+      writeText(`Audience risk: ${job?.audience_risk ?? "not_assessed"}`);
       writeText(verdictExplanation);
       writeText(
         "Disclaimer: This report is not an approval and is not legal advice. A person makes the final decision.",
@@ -2085,6 +2100,9 @@ export default function ReviewReport({
             if (finding.confidence !== null && finding.confidence !== undefined) {
               writeText(`Confidence: ${Math.round(finding.confidence * 100)}%`);
             }
+            writeText(
+              `Evidence coverage: ${finding.evidence_coverage_count} time-coded evidence item(s).`,
+            );
             if (finding.evidence.length) {
               finding.evidence.forEach((evidence, evidenceIndex) => {
                 const timing =
@@ -2346,7 +2364,7 @@ export default function ReviewReport({
               </button>
             </p>
           )}
-          {reviewState === "Human review required" &&
+          {reviewState === "Ready for human approval" &&
             ["admin", "creative_director"].includes(currentUserRole ?? "") &&
             !approval &&
             approvalState !== "error" && (
@@ -2364,8 +2382,13 @@ export default function ReviewReport({
           <dl className="verdict-metrics" aria-label="Review summary metrics">
             <div>
               <dt>Technical status</dt>
-              <dd>{technicalState}</dd>
+              <dd>{job?.technical_status ?? "incomplete"}</dd>
               <span>What the file and media checks found.</span>
+            </div>
+            <div>
+              <dt>Audience risk</dt>
+              <dd>{job?.audience_risk ?? "not_assessed"}</dd>
+              <span>Based on recorded label, rights, claim, or sensitivity findings.</span>
             </div>
             <div>
               <dt>Purpose-fit score</dt>
@@ -2603,6 +2626,7 @@ export default function ReviewReport({
                           <th>Why it matters</th>
                           <th>Suggested fix</th>
                           <th>Confidence</th>
+                          <th>Evidence coverage</th>
                           <th>Status</th>
                         </tr>
                       </thead>
@@ -2770,6 +2794,11 @@ export default function ReviewReport({
                                 {finding.confidence !== null && finding.confidence !== undefined
                                   ? `${Math.round(finding.confidence * 100)}%`
                                   : "Unavailable"}
+                              </td>
+                              <td>
+                                {finding.evidence_coverage_count > 0
+                                  ? `${finding.evidence_coverage_count} time-coded item(s)`
+                                  : "No evidence attached"}
                               </td>
                               <td>
                                 <label className="visually-hidden" htmlFor={`finding-status-${finding.id}`}>

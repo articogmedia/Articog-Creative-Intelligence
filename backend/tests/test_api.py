@@ -725,6 +725,7 @@ class ReviewApiTests(unittest.TestCase):
                                 "frozen_frames",
                                 "silence",
                                 "loudness",
+                                "visual_safe_zone",
                             )
                         ]
                         + [
@@ -816,6 +817,7 @@ class ReviewApiTests(unittest.TestCase):
                         "frozen_frames",
                         "silence",
                         "loudness",
+                        "visual_safe_zone",
                     )
                 ]
                 check_results.append(
@@ -867,6 +869,7 @@ class ReviewApiTests(unittest.TestCase):
                     main_asset_id=asset.id,
                     idempotency_key=f"summary-job-key-{index:04}",
                     status="completed",
+                    technical_status="pass",
                     stage="completed",
                     progress=100,
                     check_results_json=check_results,
@@ -999,6 +1002,7 @@ class ReviewApiTests(unittest.TestCase):
                 "frozen_frames",
                 "silence",
                 "loudness",
+                "visual_safe_zone",
                 "visual_review",
                 "visual_country_details",
                 "order_of_events",
@@ -1051,6 +1055,7 @@ class ReviewApiTests(unittest.TestCase):
                 main_asset_id=asset.id,
                 idempotency_key="readiness-gates-job-000001",
                 status="completed",
+                technical_status="pass",
                 stage="completed",
                 progress=100,
                 check_results_json=check_results,
@@ -1248,6 +1253,7 @@ class ReviewApiTests(unittest.TestCase):
                 "frozen_frames",
                 "silence",
                 "loudness",
+                "visual_safe_zone",
                 "visual_review",
                 "visual_safe_zone",
                 "visual_country_details",
@@ -1292,6 +1298,7 @@ class ReviewApiTests(unittest.TestCase):
                 main_asset_id=asset.id,
                 idempotency_key="approval-review-job-0001",
                 status="completed",
+                technical_status="pass",
                 stage="completed",
                 progress=100,
                 check_results_json=check_results,
@@ -1338,6 +1345,42 @@ class ReviewApiTests(unittest.TestCase):
             f"/api/v1/jobs/{job_id}/approval",
         )
         self.assertEqual(editor_approval.status_code, 403, editor_approval.text)
+        with SessionLocal() as session:
+            job = session.get(ReviewJob, job_id)
+            self.assertIsNotNone(job)
+            job.technical_status = "fail"
+            session.commit()
+        failed_technical_approval = self.reviewer_client.post(
+            f"/api/v1/jobs/{job_id}/approval",
+        )
+        self.assertEqual(failed_technical_approval.status_code, 409)
+        with SessionLocal() as session:
+            job = session.get(ReviewJob, job_id)
+            self.assertIsNotNone(job)
+            job.technical_status = "pass"
+            job.check_results_json = [
+                check for check in job.check_results_json
+                if check.get("check_id") != "visual_safe_zone"
+            ]
+            session.commit()
+        missing_safe_zone_approval = self.reviewer_client.post(
+            f"/api/v1/jobs/{job_id}/approval",
+        )
+        self.assertEqual(missing_safe_zone_approval.status_code, 409)
+        with SessionLocal() as session:
+            job = session.get(ReviewJob, job_id)
+            self.assertIsNotNone(job)
+            job.check_results_json = [
+                *job.check_results_json,
+                {
+                    "check_id": "visual_safe_zone",
+                    "status": "complete",
+                    "message": "Test safe-zone check.",
+                    "measured_values": {},
+                    "error_code": None,
+                },
+            ]
+            session.commit()
         reviewer_approval = self.reviewer_client.post(
             f"/api/v1/jobs/{job_id}/approval",
         )
@@ -2207,6 +2250,7 @@ class ReviewApiTests(unittest.TestCase):
         self.assertFalse(finding_read["ai_generated_shot"])
         self.assertIsNone(finding_read["regeneration_prompt"])
         self.assertEqual(finding_read["confidence"], 1.0)
+        self.assertEqual(finding_read["evidence_coverage_count"], 1)
         self.assertEqual(finding_read["verification_status"], "not_required")
         self.assertEqual(finding_read["verification_source"], "original")
         self.assertEqual(finding_read["merged_sources"], [])
@@ -2356,6 +2400,7 @@ class ReviewApiTests(unittest.TestCase):
         self.assertEqual(json_finding["category"], "technical")
         self.assertEqual(json_finding["severity"], "must_fix")
         self.assertEqual(json_finding["evidence"][0]["evidence_class"], "A")
+        self.assertEqual(json_finding["evidence_coverage_count"], 1)
         self.assertEqual(json_finding["human_decision"], "dismissed")
         self.assertEqual(json_finding["human_decision_reason"], formula_reason)
         self.assertEqual(json_finding["status"], "rejected")
@@ -2373,6 +2418,7 @@ class ReviewApiTests(unittest.TestCase):
         self.assertEqual(csv_finding["time_start_seconds"], "1.25")
         self.assertEqual(csv_finding["time_end_seconds"], "2.5")
         self.assertEqual(csv_finding["evidence_class"], "A")
+        self.assertEqual(csv_finding["evidence_coverage_count"], "1")
         self.assertEqual(csv_finding["human_decision"], "dismissed")
         self.assertEqual(csv_finding["human_decision_reason"], "'=1+1")
         self.assertEqual(csv_finding["status"], "rejected")
@@ -2491,6 +2537,7 @@ class ReviewApiTests(unittest.TestCase):
         self.assertEqual(finding["finding_id"], finding_id)
         self.assertEqual(finding["evidence"][0]["evidence_class"], "B")
         self.assertEqual(finding["evidence"][0]["start_seconds"], 1.5)
+        self.assertEqual(finding["evidence_coverage_count"], 1)
         self.assertNotIn("human_decision", finding)
         self.assertNotIn("reviewer_id", finding)
         self.assertNotIn("workspace_id", data)
@@ -2509,6 +2556,7 @@ class ReviewApiTests(unittest.TestCase):
         csv_rows = list(csv.DictReader(StringIO(csv_export.text)))
         self.assertEqual(len(csv_rows), 1)
         self.assertEqual(csv_rows[0]["finding_id"], finding_id)
+        self.assertEqual(csv_rows[0]["evidence_coverage_count"], "1")
         self.assertEqual(csv_rows[0]["description"], '\'=SUM(1,1)<script>alert("x")</script>')
         self.assertNotIn("human_decision", csv_export.text)
 

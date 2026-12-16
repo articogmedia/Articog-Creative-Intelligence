@@ -108,6 +108,12 @@ class ReviewJob(Base):
     queue_task_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     status: Mapped[str] = mapped_column(String(24), default="queued", nullable=False)
     review_mode: Mapped[str] = mapped_column(String(24), default="standard", server_default="standard", nullable=False)
+    technical_status: Mapped[str] = mapped_column(
+        String(24), default="incomplete", server_default="incomplete", nullable=False
+    )
+    audience_risk: Mapped[str] = mapped_column(
+        String(24), default="not_assessed", server_default="not_assessed", nullable=False
+    )
     delivery_profile_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     delivery_profile_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     reference_master_asset_id: Mapped[str | None] = mapped_column(String(36), nullable=True)

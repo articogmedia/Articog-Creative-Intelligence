@@ -1,10 +1,10 @@
 import type { ReviewMode } from "./types";
 
 export type ReviewStatus =
-  | "Fix First"
+  | "Fix first"
   | "Stop / hold"
   | "Review incomplete"
-  | "Human review required"
+  | "Ready for human approval"
   | "In Progress"
   | "Checks failed"
   | "Cancelled"
@@ -14,6 +14,8 @@ export type ReviewStatus =
 export type ReviewStatusInput = {
   jobStatus: "queued" | "running" | "completed" | "incomplete" | "failed" | "cancelled" | null;
   reviewMode?: ReviewMode;
+  requiresSafeZone?: boolean;
+  technicalStatus?: "pass" | "conditional" | "fail" | "incomplete";
   mustFixCount: number | null;
   checkStatuses: Record<string, string>;
   creativeCoverage: number | null;
@@ -52,10 +54,15 @@ export function deriveReviewStatus(input: ReviewStatusInput): ReviewStatus {
   ) {
     return "Review incomplete";
   }
-  if ((input.mustFixCount ?? 0) > 0) return "Fix First";
+  if (input.technicalStatus === "fail") return "Fix first";
+  if ((input.mustFixCount ?? 0) > 0) return "Fix first";
   if (input.creativeStopHold) return "Stop / hold";
+  if (input.technicalStatus === "incomplete") return "Review incomplete";
   if (input.notVerifiedChecks.length > 0) return "Review incomplete";
   if (!REQUIRED_TECHNICAL_CHECKS.every((checkId) => input.checkStatuses[checkId] === "complete")) {
+    return "Review incomplete";
+  }
+  if (input.requiresSafeZone && input.checkStatuses.visual_safe_zone !== "complete") {
     return "Review incomplete";
   }
   if (input.checkStatuses.visual_review !== "complete") return "Review incomplete";
@@ -70,7 +77,7 @@ export function deriveReviewStatus(input: ReviewStatusInput): ReviewStatus {
     return "Review incomplete";
   }
   if (!input.labelRightsComplete) return "Review incomplete";
-  return "Human review required";
+  return "Ready for human approval";
 }
 
 export function formatNotVerifiedChecks(checkIds: string[]): string {

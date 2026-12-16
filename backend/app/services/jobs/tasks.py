@@ -49,6 +49,10 @@ from app.services.media.checks import (
     serialize_check_results,
 )
 from app.services.retention import cleanup_expired_assets
+from app.services.status_assessment import (
+    derive_audience_risk,
+    derive_technical_status,
+)
 from app.services.storage import StorageError, get_storage_backend
 
 
@@ -472,6 +476,24 @@ def _save_report(
         + full_video_assessment.as_check_results()
         + [creative_effectiveness.as_check_result()]
     )
+    project = session.scalar(
+        select(Project).where(
+            Project.id == job.project_id,
+            Project.workspace_id == job.workspace_id,
+        )
+    )
+    if project is None:
+        raise ReviewJobProcessingError("PROJECT_NOT_FOUND", "The project is unavailable.")
+    deterministic_findings = [
+        {"code": finding.code, "severity": finding.severity.value}
+        for finding in report.findings
+    ]
+    job.technical_status = derive_technical_status(
+        job.check_results_json,
+        deterministic_findings,
+        video_type=project.video_type,
+        review_mode=job.review_mode,
+    )
     asset.metadata_json = report.metadata or None
     job.stage = "saving_findings"
     job.progress = 95
@@ -527,6 +549,15 @@ def _save_report(
         full_video_assessment.reviewers.findings,
         existing_keys,
         category="review",
+    )
+    audience_findings = session.execute(
+        select(Finding.code, Finding.severity).where(
+            Finding.workspace_id == job.workspace_id,
+            Finding.job_id == job.id,
+        )
+    ).all()
+    job.audience_risk = derive_audience_risk(
+        [{"code": code, "severity": severity} for code, severity in audience_findings]
     )
     if len(existing_keys) > initial_finding_count:
         invalidate_project_approval(session, job.workspace_id, job.project_id)
