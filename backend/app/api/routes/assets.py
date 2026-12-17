@@ -128,7 +128,14 @@ def validate_video(asset_id: UUID, workspace: AssetValidateDep, session: Session
         AssetCategory.REFERENCE_MASTER.value,
     }:
         raise HTTPException(status_code=422, detail={"code": "NOT_A_VIDEO_ASSET"})
-    metadata = probe_video(get_storage_backend(get_settings()).local_path(asset.storage_key))
+    try:
+        path = get_storage_backend(get_settings()).local_path(asset.storage_key)
+    except StorageError as error:
+        raise HTTPException(
+            status_code=503,
+            detail={"code": "ASSET_STORAGE_UNAVAILABLE"},
+        ) from error
+    metadata = probe_video(path)
     asset.validated = True
     asset.metadata_json = metadata
     session.commit()
@@ -144,6 +151,23 @@ def create_signed_asset_url(asset_id: UUID, workspace: AssetReadDep, session: Se
             detail={"code": "ASSET_SIGNER_NOT_CONFIGURED", "message": "Signed asset access is not configured."},
         )
     asset = _read_asset(asset_id, workspace.workspace_id, session)
+    try:
+        storage = get_storage_backend(settings)
+        create_signed_url = getattr(storage, "create_signed_url", None)
+        if callable(create_signed_url):
+            signed_url = create_signed_url(
+                asset.storage_key,
+                SIGNED_URL_TTL_SECONDS,
+                asset.original_filename,
+            )
+            if signed_url is not None:
+                url, expires_at = signed_url
+                return SignedAssetUrl(url=url, expires_at=expires_at)
+    except StorageError as error:
+        raise HTTPException(
+            status_code=503,
+            detail={"code": "ASSET_STORAGE_UNAVAILABLE"},
+        ) from error
     expiry = int((datetime.now(timezone.utc) + timedelta(seconds=SIGNED_URL_TTL_SECONDS)).timestamp())
     message = f"{asset.id}.{workspace.workspace_id}.{expiry}".encode()
     signature = hmac.new(settings.asset_signing_secret.encode(), message, hashlib.sha256).hexdigest()

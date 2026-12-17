@@ -16,7 +16,17 @@ The default Compose profile continues to use SQLite. The optional PostgreSQL con
 
 ## Storage adapter boundary
 
-The `StorageBackend` protocol in `backend/app/services/storage.py` is the adapter interface for private storage. The repository ships only the local-disk implementation; it adds no S3 SDK or object-storage client. Any future object-storage client must be separately recorded here with its exact version, licence, and purpose, and its adapter must preserve workspace isolation, private access, bounded uploads, staging for malware/media processing, and cleanup of rejected objects.
+The `StorageBackend` protocol in `backend/app/services/storage.py` is the adapter interface for private storage. Local disk remains the default. The optional S3-compatible adapter requires environment-only credentials, stages each upload locally, requires a successful malware scan before writing the object, uses short-lived presigned downloads, and removes derivative objects during retention deletion. Provider-side encryption is requested with SSE-S3 by default or SSE-KMS when configured; provider enforcement and key policy must be verified by each operator.
+
+| Library | Version | License | Purpose | Source |
+|---|---:|---|---|---|
+| boto3 | 1.35.99 | Apache-2.0 | Optional S3-compatible object storage client; lazily imported only when `STORAGE_BACKEND=s3`. | [PyPI metadata](https://pypi.org/project/boto3/1.35.99/), [license](https://github.com/boto/boto3/blob/1.35.99/LICENSE) |
+
+| Optional local test service | Version | License | Purpose | Source |
+|---|---:|---|---|---|
+| MinIO (`minio/minio`) | `RELEASE.2025-02-07T23-21-09Z` | AGPL-3.0 | Optional S3-compatible test service under the `minio` Compose profile; not enabled by default. | [Image tag](https://hub.docker.com/r/minio/minio/tags?name=RELEASE.2025-02-07T23-21-09Z), [license](https://github.com/minio/minio/blob/RELEASE.2025-02-07T23-21-09Z/LICENSE) |
+
+MinIO requires operator-supplied root credentials. S3-mode uploads fail closed unless a malware scanner is enabled and reachable; MinIO availability, object encryption, IAM policy, retention lifecycle, and signed URL access have not been verified against a live service.
 
 ## Optional VMAF runtime
 
