@@ -69,6 +69,15 @@ type FindingRegenerationDraft = {
 };
 type CheckDisplayState = "Checked" | "Failed" | "Incomplete" | "In progress" | "Not checked";
 type LanguageReviewItem = { index: number; text: string; timeLabel: string };
+type YouTubeABCDCheck = {
+  dimension: "A" | "B" | "C" | "D";
+  label: string;
+  status: "pass" | "fail" | "not_verified";
+  message: string;
+  timestamp_seconds: number | null;
+  evidence_frame_seconds: number | null;
+  evidence_class: "A" | "B";
+};
 
 function languageReviewItems(check: TechnicalCheckResponse): LanguageReviewItem[] {
   const key = check.check_id === "speech_transcription" ? "segments" : "text_blocks";
@@ -527,6 +536,49 @@ function versionStatusLabel(job: ReviewJobResponse | null): string {
 
 function getCheck(job: ReviewJobResponse | null, checkId: string) {
   return job?.check_results_json.find((check) => check.check_id === checkId);
+}
+
+function getYouTubeABCDChecks(job: ReviewJobResponse | null): YouTubeABCDCheck[] {
+  const rawChecks = getCheck(job, "youtube_abcd")?.measured_values.checks;
+  if (!Array.isArray(rawChecks)) return [];
+  return rawChecks.flatMap((value): YouTubeABCDCheck[] => {
+    if (typeof value !== "object" || value === null) return [];
+    if (
+      !("dimension" in value) ||
+      !("label" in value) ||
+      !("status" in value) ||
+      !("message" in value) ||
+      !("evidence_class" in value) ||
+      (value.dimension !== "A" && value.dimension !== "B" &&
+        value.dimension !== "C" && value.dimension !== "D") ||
+      typeof value.label !== "string" ||
+      (value.status !== "pass" && value.status !== "fail" &&
+        value.status !== "not_verified") ||
+      typeof value.message !== "string" ||
+      (value.evidence_class !== "A" && value.evidence_class !== "B")
+    ) {
+      return [];
+    }
+    return [{
+      dimension: value.dimension,
+      label: value.label,
+      status: value.status,
+      message: value.message,
+      timestamp_seconds:
+        "timestamp_seconds" in value &&
+        typeof value.timestamp_seconds === "number" &&
+        Number.isFinite(value.timestamp_seconds)
+          ? value.timestamp_seconds
+          : null,
+      evidence_frame_seconds:
+        "evidence_frame_seconds" in value &&
+        typeof value.evidence_frame_seconds === "number" &&
+        Number.isFinite(value.evidence_frame_seconds)
+          ? value.evidence_frame_seconds
+          : null,
+      evidence_class: value.evidence_class,
+    }];
+  });
 }
 
 function getCreativeScore(job: ReviewJobResponse | null): number | null {
@@ -3132,6 +3184,51 @@ export default function ReviewReport({
             </article>
           ))}
         </div>
+        {project?.video_type === "youtube_ad" && (
+          <section className="report-rubric" aria-label="YouTube ABCD review">
+            <h3 className="section-title">YouTube ABCD checks</h3>
+            <p className="small muted">
+              Public Attract, Brand, Connect, and Direct definitions only. These observations do not approve the ad.
+            </p>
+            {getYouTubeABCDChecks(job).length > 0 ? (
+              <ul className="check-detail-list">
+                {getYouTubeABCDChecks(job).map((check) => (
+                  <li key={check.dimension}>
+                    <strong>{check.dimension} — {check.label}</strong>
+                    <span className={`check-state ${
+                      check.status === "pass"
+                        ? "checked"
+                        : check.status === "fail"
+                          ? "failed"
+                          : "incomplete"
+                    }`}>
+                      {check.status === "not_verified"
+                        ? "Not verified"
+                        : check.status === "pass"
+                          ? "Pass"
+                          : "Fail"}
+                    </span>
+                    <p>{check.message}</p>
+                    <p className="small muted">
+                      {check.timestamp_seconds === null
+                        ? "Timestamp not available"
+                        : `Timestamp ${check.timestamp_seconds.toFixed(2)}s`}
+                      {" · "}
+                      {check.evidence_frame_seconds === null
+                        ? "Evidence frame not available"
+                        : `Frame ${check.evidence_frame_seconds.toFixed(2)}s`}
+                      {` · Evidence class ${check.evidence_class}`}
+                    </p>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="small muted" role="status">
+                Not verified: YouTube ABCD checks have not run for this review.
+              </p>
+            )}
+          </section>
+        )}
         {job?.check_results_json.length ? (
           <>
             {job.check_results_json
