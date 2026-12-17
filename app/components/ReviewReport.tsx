@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
+import Image from "next/image";
 import FindingThumbnail from "./FindingThumbnail";
 import FilmReviewPanel from "./FilmReviewPanel";
 import {
@@ -60,6 +61,12 @@ import {
   formatNotVerifiedChecks,
   type ReviewStatus,
 } from "../reviews/status";
+import {
+  buildVersionFindingChoices,
+  findConfirmedVersionFindingCounterpart,
+  formatEvidenceTimecode,
+  getStoredEvidenceFrameUrl,
+} from "../lib/version-evidence-comparison";
 
 type VideoType = VideoTypeId;
 type ReviewFindingStatus = FindingResponse["review_status"];
@@ -766,6 +773,8 @@ export default function ReviewReport({
   const [severityFilters, setSeverityFilters] = useState<FindingResponse["severity"][]>(SEVERITIES);
   const [statusFilters, setStatusFilters] = useState<ReviewFindingStatus[]>(REVIEW_STATUSES);
   const [comparisonSelection, setComparisonSelection] = useState({ beforeId: "", afterId: "" });
+  const [versionFindingSelection, setVersionFindingSelection] = useState("");
+  const [versionEvidenceIndices, setVersionEvidenceIndices] = useState({ before: 0, after: 0 });
   const [versionVideoUrls, setVersionVideoUrls] = useState<Record<string, string>>({});
   const [versionVideoErrors, setVersionVideoErrors] = useState<Record<string, string>>({});
   const [confirmedVersionMatches, setConfirmedVersionMatches] = useState<VersionFindingMatchResponse[]>([]);
@@ -1270,6 +1279,21 @@ export default function ReviewReport({
   const comparisonAfter = versions.find(
     (version) => version.asset.id === comparisonSelection.afterId,
   );
+  const versionFindingChoices = useMemo(
+    () => buildVersionFindingChoices(comparisonBefore, comparisonAfter),
+    [comparisonAfter, comparisonBefore],
+  );
+  useEffect(() => {
+    setVersionFindingSelection((current) =>
+      versionFindingChoices.some((choice) => choice.key === current)
+        ? current
+        : versionFindingChoices[0]?.key ?? "",
+    );
+    setVersionEvidenceIndices({ before: 0, after: 0 });
+  }, [versionFindingChoices]);
+  const selectedVersionFinding = versionFindingChoices.find(
+    (choice) => choice.key === versionFindingSelection,
+  );
   useEffect(() => {
     let active = true;
     if (!comparisonBefore || !comparisonAfter) {
@@ -1352,6 +1376,24 @@ export default function ReviewReport({
   const confirmedAfterIds = new Set(
     confirmedVersionMatches.map((match) => match.after_finding_id),
   );
+  const confirmedComparisonCounterpart = selectedVersionFinding
+    ? findConfirmedVersionFindingCounterpart(
+        selectedVersionFinding,
+        confirmedVersionMatches,
+        comparisonBefore,
+        comparisonAfter,
+      )
+    : null;
+  const comparisonBeforeFinding = selectedVersionFinding
+    ? selectedVersionFinding.side === "before"
+      ? selectedVersionFinding.finding
+      : confirmedComparisonCounterpart
+    : null;
+  const comparisonAfterFinding = selectedVersionFinding
+    ? selectedVersionFinding.side === "after"
+      ? selectedVersionFinding.finding
+      : confirmedComparisonCounterpart
+    : null;
   function versionFindingStatus(
     finding: FindingResponse,
     isBefore: boolean,
@@ -3913,6 +3955,131 @@ export default function ReviewReport({
                     </ul>
                   </div>
                 </div>
+                <section className="version-evidence-comparison" aria-labelledby="version-evidence-comparison-title">
+                  <h4 id="version-evidence-comparison-title">Side-by-side frame comparison</h4>
+                  {versionFindingChoices.length ? (
+                    <>
+                      <label className="version-evidence-finding-selector" htmlFor="version-evidence-finding">
+                        Finding
+                        <select
+                          id="version-evidence-finding"
+                          className="select"
+                          value={versionFindingSelection}
+                          onChange={(event) => {
+                            setVersionFindingSelection(event.target.value);
+                            setVersionEvidenceIndices({ before: 0, after: 0 });
+                          }}
+                        >
+                          {versionFindingChoices.map((choice) => (
+                            <option key={choice.key} value={choice.key}>
+                              v{choice.version} · {choice.finding.title}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      {selectedVersionFinding && (
+                        <p className="small muted" aria-live="polite">
+                          Finding status:{" "}
+                          {versionFindingStatus(
+                            selectedVersionFinding.finding,
+                            selectedVersionFinding.side === "before",
+                          )}
+                        </p>
+                      )}
+                      <div className="version-evidence-frame-grid">
+                        {[
+                          {
+                            side: "before" as const,
+                            version: comparisonBefore,
+                            finding: comparisonBeforeFinding,
+                          },
+                          {
+                            side: "after" as const,
+                            version: comparisonAfter,
+                            finding: comparisonAfterFinding,
+                          },
+                        ].map(({ side, version, finding }) => {
+                          const evidence = finding?.evidence ?? [];
+                          const evidenceIndex = Math.min(
+                            versionEvidenceIndices[side],
+                            Math.max(evidence.length - 1, 0),
+                          );
+                          const selectedEvidence = evidence[evidenceIndex] ?? null;
+                          const frameUrl = getStoredEvidenceFrameUrl(selectedEvidence);
+                          const findingStatus = finding
+                            ? versionFindingStatus(finding, side === "before")
+                            : null;
+
+                          return (
+                            <article className="version-evidence-frame-card" key={side}>
+                              <h5>
+                                {side === "before" ? "Earlier" : "Later"} version · v{version.asset.version}
+                              </h5>
+                              {finding ? (
+                                <>
+                                  <p className="version-evidence-finding-title">{finding.title}</p>
+                                  <p className="small muted">
+                                    Finding status: {findingStatus}
+                                  </p>
+                                  {evidence.length > 0 ? (
+                                    <label className="version-evidence-time-selector">
+                                      Evidence time
+                                      <select
+                                        className="select"
+                                        aria-label={`Evidence time for version ${version.asset.version}`}
+                                        value={String(evidenceIndex)}
+                                        onChange={(event) =>
+                                          setVersionEvidenceIndices((current) => ({
+                                            ...current,
+                                            [side]: Number(event.target.value),
+                                          }))
+                                        }
+                                      >
+                                        {evidence.map((item, index) => (
+                                          <option key={item.id ?? index} value={index}>
+                                            {formatEvidenceTimecode(item.start_seconds)}
+                                            {item.end_seconds > item.start_seconds
+                                              ? ` – ${formatEvidenceTimecode(item.end_seconds)}`
+                                              : ""}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    </label>
+                                  ) : (
+                                    <p className="small muted">No timestamped evidence.</p>
+                                  )}
+                                  {selectedEvidence && (
+                                    <p className="small muted">
+                                      Timecode: {formatEvidenceTimecode(selectedEvidence.start_seconds)}
+                                    </p>
+                                  )}
+                                </>
+                              ) : (
+                                <p className="small muted">No confirmed matching finding in this version.</p>
+                              )}
+                              {frameUrl ? (
+                                <Image
+                                  className="version-evidence-frame"
+                                  src={frameUrl}
+                                  alt={`Stored evidence frame for version ${version.asset.version}`}
+                                  width={640}
+                                  height={360}
+                                  unoptimized
+                                />
+                              ) : (
+                                <div className="version-evidence-frame-unavailable" role="status">
+                                  frame not available
+                                </div>
+                              )}
+                            </article>
+                          );
+                        })}
+                      </div>
+                    </>
+                  ) : (
+                    <p className="small muted">No findings are available for the selected versions.</p>
+                  )}
+                </section>
                 {versionMatchLoading && <p className="small muted" role="status">Loading confirmed matches…</p>}
                 {versionMatchError && <p className="error-message" role="alert">{versionMatchError}</p>}
                 <div className="version-preview-grid">
