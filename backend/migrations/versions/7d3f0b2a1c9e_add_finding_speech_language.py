@@ -4,6 +4,7 @@ from typing import Sequence, Union
 
 from alembic import op
 import sqlalchemy as sa
+from sqlalchemy import inspect
 
 
 revision: str = "7d3f0b2a1c9e"
@@ -13,7 +14,9 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
-    op.add_column("findings", sa.Column("speech_language", sa.String(length=24), nullable=True))
+    columns = {column["name"] for column in inspect(op.get_bind()).get_columns("findings")}
+    if "speech_language" not in columns:
+        op.add_column("findings", sa.Column("speech_language", sa.String(length=24), nullable=True))
 
 
 def downgrade() -> None:

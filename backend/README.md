@@ -37,14 +37,13 @@ Uploads use the `StorageBackend` protocol as the private-storage adapter interfa
 
 Malware scanning is disabled by default. To enable the ClamAV daemon scanner, set `MALWARE_SCAN_ENABLED=true`, keep `MALWARE_SCANNER=clamav`, and configure `CLAMAV_HOST`, `CLAMAV_PORT` (default `3310`), and `CLAMAV_TIMEOUT_SECONDS`. The `MalwareScanner` protocol and scanner registry allow another implementation to be registered without changing upload handling. The service sends streamed file bytes using ClamAV's INSTREAM protocol. Configure the daemon's stream-size limit to cover `MAX_VIDEO_BYTES` and the configured reference limits. A positive detection returns `MALWARE_DETECTED`; an unavailable or unresponsive scanner blocks the upload with `MALWARE_SCANNER_UNAVAILABLE`, rather than treating it as clean. The scanner client uses Python's standard library; ClamAV itself must be installed and operated separately.
 
-SQLite continues to use the additive `app.db.migrate_*` scripts when running `python -m app.db.init_db`. For PostgreSQL, set `DATABASE_URL` to a `postgresql+psycopg://...` URL and run the same command; it applies the versioned Alembic migrations. A fresh PostgreSQL database receives the initial schema and subsequent revisions. For a database that already contains the application schema, first verify that it matches the initial Alembic baseline, then stamp that baseline and upgrade:
+SQLite and PostgreSQL use Alembic as the single schema-management path. From `backend`, run:
 
 ```powershell
-alembic stamp 64e4a1daee25
-alembic upgrade head
+python -m app.db.init_db
 ```
 
-Do not stamp an existing database without first backing it up and verifying its schema. The optional Compose PostgreSQL service is for local/test use only, has no published host port, and requires a locally configured password. Alembic version, license, and source are recorded in [DEPENDENCIES.md](../docs/DEPENDENCIES.md).
+This runs `alembic upgrade head`. An existing unversioned SQLite database is recognized by its core Articog tables, stamped at the initial baseline, then upgraded through the additive revisions and the legacy-schema compatibility revision; existing rows are retained. The initializer refuses to stamp an unrecognized partial database. Back up the database before upgrading. PostgreSQL deployments should set `DATABASE_URL` to a `postgresql+psycopg://...` URL and run the same command. Do not manually stamp production databases. The optional Compose PostgreSQL service is for local/test use only, has no published host port, and requires a locally configured password. Alembic version, license, and source are recorded in [DEPENDENCIES.md](../docs/DEPENDENCIES.md).
 
 For production, terminate HTTPS at a trusted reverse proxy, set `ENVIRONMENT=production`, and allow only exact trusted HTTPS origins. Use PostgreSQL TLS with certificate validation (for example, `sslmode=verify-full` and a trusted CA file); do not disable certificate checks. The local Compose PostgreSQL and MinIO services do not configure production TLS. Keep database and object-storage credentials in deployment secret management, not tracked environment examples.
 

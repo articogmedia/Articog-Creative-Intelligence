@@ -4,7 +4,7 @@
 
 | Library | Version | License | Purpose | Source |
 |---|---:|---|---|---|
-| Alembic (`alembic`) | 1.14.1 | MIT | Versioned PostgreSQL schema migrations alongside the existing SQLite migration scripts. | [PyPI metadata](https://pypi.org/project/alembic/1.14.1/), [license](https://github.com/sqlalchemy/alembic/blob/rel_1_14_1/LICENSE) |
+| Alembic (`alembic`) | 1.14.1 | MIT | The single versioned schema migration path for SQLite and PostgreSQL. | [PyPI metadata](https://pypi.org/project/alembic/1.14.1/), [license](https://github.com/sqlalchemy/alembic/blob/rel_1_14_1/LICENSE) |
 
 ## Optional Compose PostgreSQL service
 
