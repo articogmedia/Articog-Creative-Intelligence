@@ -1,0 +1,46 @@
+{
+  "rubric_id": "vertical_episodic_fiction",
+  "version": 2,
+  "criteria": [
+    {
+      "id": "character_world_fidelity",
+      "label": "Character/world fidelity",
+      "question": "Do character behavior, costume, props, locations, and relationships match the series bible and established continuity across scenes?",
+      "weight": 25
+    },
+    {
+      "id": "dramatic_beat",
+      "label": "dramatic beat",
+      "question": "Does the episode show a clear change in a character's goal, obstacle, or relationship, with an observable setup and payoff?",
+      "weight": 25
+    },
+    {
+      "id": "hook",
+      "label": "hook",
+      "question": "Does the opening image, action, or line introduce a specific question, conflict, or surprising event that invites the viewer to continue?",
+      "weight": 15
+    },
+    {
+      "id": "emotional_stakes",
+      "label": "emotional stakes",
+      "question": "Do the character's performance and visible consequences make clear what they stand to gain or lose in the episode?",
+      "weight": 15
+    },
+    {
+      "id": "cliffhanger_payoff",
+      "label": "cliffhanger/payoff",
+      "question": "Does the ending resolve an earlier setup or land on a concrete unresolved action or reveal that connects to episode continuity?",
+      "weight": 15
+    },
+    {
+      "id": "readability",
+      "label": "readability",
+      "question": "Are the vertical framing, captions, and on-screen text readable on a phone without cropping faces, props, or essential action?",
+      "weight": 5
+    }
+  ],
+  "stop_hold_rules": [],
+  "evidence_requirements": [
+    "series bible, episode continuity"
+  ]
+}

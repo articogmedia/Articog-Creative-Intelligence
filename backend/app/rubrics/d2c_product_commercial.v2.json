@@ -1,0 +1,51 @@
+{
+  "rubric_id": "d2c_product_commercial",
+  "version": 2,
+  "criteria": [
+    {
+      "id": "product_fidelity",
+      "label": "Product fidelity",
+      "question": "Does the pack geometry, sizing, color, and visible feature set match the approved SKU and real product reference in every product shot?",
+      "weight": 25
+    },
+    {
+      "id": "benefit_demo",
+      "label": "benefit/demo",
+      "question": "Does the footage visibly demonstrate the stated benefit using an actual product feature or, for SaaS, the current UI and a real workflow?",
+      "weight": 25
+    },
+    {
+      "id": "offer_cta",
+      "label": "offer/CTA",
+      "question": "Are the price, discount, eligibility, and offer period consistent with the approved offer, and is the next action stated clearly?",
+      "weight": 20
+    },
+    {
+      "id": "hook",
+      "label": "hook",
+      "question": "Does the opening image, action, or line immediately give the target buyer a concrete reason to keep watching?",
+      "weight": 15
+    },
+    {
+      "id": "brand_craft",
+      "label": "brand craft",
+      "question": "Are the logo, colors, typography, product pack, and graphics consistent with the supplied brand assets and legible in each shot?",
+      "weight": 10
+    },
+    {
+      "id": "clarity",
+      "label": "clarity",
+      "question": "Can a viewer identify the product, understand its main benefit, and find the next step without relying on ambiguous wording?",
+      "weight": 5
+    }
+  ],
+  "stop_hold_rules": [],
+  "evidence_requirements": [
+    "approved SKU and real product images"
+  ],
+  "profile_guidance": [
+    "Healthcare, finance, education and property need sector-specific substantiation and legal review.",
+    "No invented patient/customer results, facilities, prices, qualifications or guarantees.",
+    "For D2C include pack geometry, sizing and actual features; for SaaS include current UI and real workflows."
+  ]
+}

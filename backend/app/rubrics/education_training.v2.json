@@ -1,0 +1,45 @@
+{
+  "rubric_id": "education_training",
+  "version": 2,
+  "criteria": [
+    {
+      "id": "accuracy",
+      "label": "Accuracy",
+      "question": "Do explanations, diagrams, demonstrations, and on-screen terms match the approved subject matter and script, with no incorrect statements?",
+      "weight": 30
+    },
+    {
+      "id": "learning_sequence",
+      "label": "learning sequence",
+      "question": "Are prerequisite concepts introduced before dependent steps, with each segment advancing a stated learning objective in order?",
+      "weight": 25
+    },
+    {
+      "id": "comprehension",
+      "label": "comprehension",
+      "question": "Does each key concept include a plain-language explanation and an example or demonstration showing how to apply it?",
+      "weight": 20
+    },
+    {
+      "id": "accessibility",
+      "label": "accessibility",
+      "question": "Are captions accurate and synchronized, text readable with sufficient contrast, meaning available without sound, and required audio descriptions included?",
+      "weight": 15
+    },
+    {
+      "id": "pacing",
+      "label": "pacing",
+      "question": "Does the edit leave enough time to read on-screen text and follow each demonstration, without rushing or repeating explanations unnecessarily?",
+      "weight": 10
+    }
+  ],
+  "stop_hold_rules": [],
+  "evidence_requirements": [
+    "learning objectives, approved script"
+  ],
+  "profile_guidance": [
+    "Healthcare, finance, education and property need sector-specific substantiation and legal review.",
+    "No invented patient/customer results, facilities, prices, qualifications or guarantees.",
+    "For accessibility assess caption accuracy, contrast, readability, sound-off clarity and audio-description deliverables."
+  ]
+}

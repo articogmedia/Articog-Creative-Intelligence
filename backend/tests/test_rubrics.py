@@ -52,7 +52,17 @@ class RubricServiceTests(unittest.TestCase):
         for rubric_id, weights in expected_weights.items():
             with self.subTest(rubric=rubric_id):
                 profile = get_rubric_profile(rubric_id)
-                self.assertEqual(profile.version, 1)
+                self.assertEqual(
+                    profile.version,
+                    2 if rubric_id in {
+                        "d2c_product_commercial",
+                        "corporate_b2b_film",
+                        "education_training",
+                        "documentary_testimonial",
+                        "vertical_episodic_fiction",
+                        "recruitment_real_estate",
+                    } else 1,
+                )
                 self.assertEqual([item.weight for item in profile.criteria], weights)
                 self.assertEqual(
                     {rule.id for rule in profile.stop_hold_rules},
@@ -71,6 +81,29 @@ class RubricServiceTests(unittest.TestCase):
             get_rubric_profile("d2c_product_commercial").evidence_requirements,
             ["approved SKU and real product images"],
         )
+
+    def test_specific_criterion_questions_are_published_as_new_versions(self) -> None:
+        updated_rubrics = {
+            "d2c_product_commercial",
+            "corporate_b2b_film",
+            "education_training",
+            "documentary_testimonial",
+            "vertical_episodic_fiction",
+            "recruitment_real_estate",
+        }
+        for rubric_id in updated_rubrics:
+            with self.subTest(rubric=rubric_id):
+                original = get_rubric_profile(rubric_id, version=1)
+                updated = get_rubric_profile(rubric_id)
+
+                self.assertEqual(original.version, 1)
+                self.assertEqual(updated.version, 2)
+                self.assertEqual(
+                    [(item.id, item.weight) for item in updated.criteria],
+                    [(item.id, item.weight) for item in original.criteria],
+                )
+                self.assertTrue(all(item.question == item.label for item in original.criteria))
+                self.assertTrue(all(item.question != item.label for item in updated.criteria))
 
     def test_youtube_ad_uses_specified_abcd_criteria_names(self) -> None:
         profile = get_rubric_profile("youtube_ad")

@@ -1,0 +1,44 @@
+{
+  "rubric_id": "documentary_testimonial",
+  "version": 2,
+  "criteria": [
+    {
+      "id": "truth_evidence",
+      "label": "Truth/evidence",
+      "question": "Are interview claims, dates, locations, figures, and outcomes traceable to the source log or footage, without misleading edits or invented context?",
+      "weight": 30
+    },
+    {
+      "id": "consent_representation",
+      "label": "consent/representation",
+      "question": "Are releases in place for identifiable participants and uses, and does the edit preserve each speaker's meaning and context?",
+      "weight": 20
+    },
+    {
+      "id": "narrative",
+      "label": "narrative",
+      "question": "Does the film establish its subject and stakes, connect testimony to supporting evidence, and reach a conclusion without omitting context that changes meaning?",
+      "weight": 20
+    },
+    {
+      "id": "clarity",
+      "label": "clarity",
+      "question": "Can a viewer follow who is speaking, the sequence of events, and the central point without unexplained jumps or ambiguous references?",
+      "weight": 15
+    },
+    {
+      "id": "sound_craft",
+      "label": "sound/craft",
+      "question": "Is speech intelligible and consistently leveled, with music balanced and no clipping, distracting noise, or abrupt audio edits?",
+      "weight": 15
+    }
+  ],
+  "stop_hold_rules": [],
+  "evidence_requirements": [
+    "source log, releases"
+  ],
+  "profile_guidance": [
+    "Healthcare, finance, education and property need sector-specific substantiation and legal review.",
+    "No invented patient/customer results, facilities, prices, qualifications or guarantees."
+  ]
+}
