@@ -21,6 +21,9 @@ VIDEO_PROMPT_TOKENS_PER_CALL = 1_500
 VISUAL_PROMPT_TOKENS = 4_000
 VIDEO_OUTPUT_TOKENS_PER_CALL = 1_500
 VISUAL_OUTPUT_TOKENS = 3_000
+FILM_PASS_CHUNK_SIZE = 10
+FILM_PASS_OVERLAP = 1
+FILM_SCENE_PROMPT_TOKENS = 500
 
 
 class CostConfigurationError(ValueError):
@@ -149,6 +152,16 @@ def current_ai_model(settings: Settings | None = None) -> str:
         return model
     settings = settings or get_settings()
     return getattr(settings, "ai_model_label", getattr(settings, "gemini_model", "unknown"))
+
+
+def film_pass_chunk_sizes(scene_count: int) -> list[int]:
+    if scene_count < 0:
+        raise ValueError("Film scene count cannot be negative.")
+    step = FILM_PASS_CHUNK_SIZE - FILM_PASS_OVERLAP
+    return [
+        min(FILM_PASS_CHUNK_SIZE, scene_count - start)
+        for start in range(0, scene_count, step)
+    ]
 
 
 def set_cost_tracker(tracker: ReviewJobCostTracker) -> Token:
@@ -290,6 +303,7 @@ def estimate_review_cost(
     settings: Settings | None = None,
     *,
     review_mode: str = "standard",
+    film_scene_count: int = 0,
 ) -> ReviewCostEstimate:
     settings = settings or get_settings()
     if not math.isfinite(duration_seconds) or duration_seconds <= 0:
@@ -306,22 +320,56 @@ def estimate_review_cost(
                 )
             ),
         )
-    prices = _model_prices(settings, model=settings.model_for_review_mode(review_mode))
-    frame_count = min(MAX_REVIEW_FRAMES, max(1, math.ceil(duration_seconds / 10)))
-    input_tokens = (
-        VIDEO_REVIEW_CALLS * (math.ceil(duration_seconds * VIDEO_TOKENS_PER_SECOND) + VIDEO_PROMPT_TOKENS_PER_CALL)
-        + frame_count * IMAGE_TOKENS_PER_FRAME
-        + VISUAL_PROMPT_TOKENS
-    )
-    output_tokens = VIDEO_REVIEW_CALLS * VIDEO_OUTPUT_TOKENS_PER_CALL + VISUAL_OUTPUT_TOKENS
+    if review_mode == "film":
+        chunk_sizes = film_pass_chunk_sizes(film_scene_count)
+        cost_limit_usd = settings.effective_gemini_film_cost_limit_usd
+        if not chunk_sizes:
+            return ReviewCostEstimate(
+                estimated_cost_micros=0,
+                cost_limit_micros=int(
+                    (Decimal(str(cost_limit_usd)) * Decimal(1_000_000)).to_integral_value(
+                        rounding=ROUND_FLOOR
+                    )
+                ),
+                estimated_duration_seconds=(
+                    settings.review_estimate_fixed_seconds
+                    + math.ceil(
+                        duration_seconds / 60
+                        * settings.review_estimate_seconds_per_video_minute
+                    )
+                ),
+            )
+        prices = _model_prices(settings, model=settings.model_for_review_mode(review_mode))
+        input_tokens = sum(
+            2 * VIDEO_PROMPT_TOKENS_PER_CALL
+            + 2 * chunk_size * FILM_SCENE_PROMPT_TOKENS
+            + chunk_size * IMAGE_TOKENS_PER_FRAME
+            for chunk_size in chunk_sizes
+        )
+        output_tokens = 2 * len(chunk_sizes) * VIDEO_OUTPUT_TOKENS_PER_CALL
+    else:
+        prices = _model_prices(settings, model=settings.model_for_review_mode(review_mode))
+        frame_count = min(MAX_REVIEW_FRAMES, max(1, math.ceil(duration_seconds / 10)))
+        input_tokens = (
+            VIDEO_REVIEW_CALLS
+            * (math.ceil(duration_seconds * VIDEO_TOKENS_PER_SECOND) + VIDEO_PROMPT_TOKENS_PER_CALL)
+            + frame_count * IMAGE_TOKENS_PER_FRAME
+            + VISUAL_PROMPT_TOKENS
+        )
+        output_tokens = VIDEO_REVIEW_CALLS * VIDEO_OUTPUT_TOKENS_PER_CALL + VISUAL_OUTPUT_TOKENS
     estimated_cost_micros = int(
         (
             Decimal(input_tokens) * prices.input_usd_per_million_tokens
             + Decimal(output_tokens) * prices.output_usd_per_million_tokens
         ).to_integral_value(rounding=ROUND_CEILING)
     )
+    cost_limit_usd = (
+        settings.effective_gemini_film_cost_limit_usd
+        if review_mode == "film"
+        else settings.gemini_job_cost_limit_usd
+    )
     cost_limit_micros = int(
-        (Decimal(str(settings.gemini_job_cost_limit_usd)) * Decimal(1_000_000)).to_integral_value(
+        (Decimal(str(cost_limit_usd)) * Decimal(1_000_000)).to_integral_value(
             rounding=ROUND_FLOOR
         )
     )

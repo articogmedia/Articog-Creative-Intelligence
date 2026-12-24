@@ -148,7 +148,13 @@ def process_review_job(job_id: str) -> None:
             job.cost_micros = job.cost_micros or 0
             job.cost_currency = "USD"
             if job.cost_limit_micros is None:
-                job.cost_limit_micros = int(get_settings().gemini_job_cost_limit_usd * 1_000_000)
+                settings = get_settings()
+                cost_limit_usd = (
+                    settings.effective_gemini_film_cost_limit_usd
+                    if job.review_mode == "film"
+                    else settings.gemini_job_cost_limit_usd
+                )
+                job.cost_limit_micros = int(cost_limit_usd * 1_000_000)
             tracker_limit = job.cost_limit_micros
             if getattr(get_settings(), "ai_provider", "gemini") == "local":
                 tracker_limit = max(1, tracker_limit)

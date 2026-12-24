@@ -4,7 +4,7 @@ from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Header, HTTPException, Query, Response, status
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.api.deps import (
     CreativeDirectorDep,
@@ -14,7 +14,7 @@ from app.api.deps import (
     ReviewStartDep,
     SessionDep,
 )
-from app.db.models import Asset, ConsentRecord, Finding, Project, ReviewJob, Rubric
+from app.db.models import Asset, ConsentRecord, Finding, FilmScene, Project, ReviewJob, Rubric
 from app.schemas.reviews import (
     AssetCategory,
     CreativeDirectorAssessmentUpdate,
@@ -161,10 +161,15 @@ def estimate_review_job(
     video_type: VideoType = Query(),
     duration_seconds: float = Query(gt=0, le=86_400),
     review_mode: Literal["standard", "quick_scan", "delivery_qc", "film"] = Query("standard"),
+    film_scene_count: int = Query(default=0, ge=0),
 ) -> ReviewEstimateRead:
     del workspace, video_type
     try:
-        estimate = estimate_review_cost(duration_seconds, review_mode=review_mode)
+        estimate = estimate_review_cost(
+            duration_seconds,
+            review_mode=review_mode,
+            film_scene_count=film_scene_count,
+        )
     except PricingNotConfigured as error:
         raise HTTPException(
             status_code=503,
@@ -344,10 +349,22 @@ def start_review_job(
     if payload.review_mode == "delivery_qc":
         estimate = None
     else:
+        film_scene_count = (
+            session.scalar(
+                select(func.count(FilmScene.id)).where(
+                    FilmScene.workspace_id == workspace.workspace_id,
+                    FilmScene.project_id == project.id,
+                )
+            )
+            or 0
+            if payload.review_mode == "film"
+            else 0
+        )
         try:
             estimate = estimate_review_cost(
                 float(duration_seconds),
                 review_mode=payload.review_mode,
+                film_scene_count=film_scene_count,
             )
         except PricingNotConfigured:
             estimate = None
