@@ -11,6 +11,7 @@ TimecodeMode = Literal["drop_frame", "non_drop_frame"]
 _TIMECODE_PATTERN = re.compile(r"^(\d{2,6}):([0-5]\d):([0-5]\d)([:;])(\d{2})$")
 _SCENE_ID_PATTERN = re.compile(r"^[A-Za-z0-9._-]{1,120}$")
 _MAX_SPLIT_SEGMENTS = 500
+_MAX_OTIO_TRACK_ITEMS = 2_000
 
 
 def split_film_source(
@@ -20,6 +21,8 @@ def split_film_source(
     frame_rate: float | None,
     timecode_mode: TimecodeMode,
 ) -> list[dict[str, Any]]:
+    if timecode_mode not in {"drop_frame", "non_drop_frame"}:
+        raise ValueError("Timecode mode must be drop_frame or non_drop_frame.")
     if source_format == "edl":
         if frame_rate is None:
             raise ValueError("A frame rate is required to parse an EDL.")
@@ -73,6 +76,8 @@ def _timecode_seconds(
         raise ValueError(f"Timecode frame number exceeds the frame rate: {timecode!r}.")
     if separator == ";" and timecode_mode != "drop_frame":
         raise ValueError("Semicolon timecodes require drop-frame mode.")
+    if separator == ":" and timecode_mode == "drop_frame":
+        raise ValueError("Drop-frame timecodes must use a semicolon frame separator.")
     if (
         timecode_mode == "drop_frame"
         and int(minutes) % 10 != 0
@@ -88,6 +93,36 @@ def _timecode_seconds(
     if timecode_mode == "drop_frame":
         total_frames -= dropped_frames * (total_minutes - total_minutes // 10)
     return total_frames / actual_rate
+
+
+def _format_timecode(
+    seconds: float,
+    frame_rate: float,
+    timecode_mode: TimecodeMode,
+) -> str:
+    actual_rate, nominal_rate, dropped_frames = _validate_rate(frame_rate, timecode_mode)
+    if not math.isfinite(seconds) or seconds < 0:
+        raise ValueError("A non-negative finite time is required to format timecode.")
+    elapsed_frames = round(seconds * actual_rate)
+    timecode_frames = elapsed_frames
+    separator = ":"
+    if timecode_mode == "drop_frame":
+        frames_per_ten_minutes = nominal_rate * 600 - dropped_frames * 9
+        ten_minute_blocks, remainder = divmod(elapsed_frames, frames_per_ten_minutes)
+        dropped_before_remainder = (
+            dropped_frames
+            * max(0, (remainder - dropped_frames) // (nominal_rate * 60 - dropped_frames))
+        )
+        timecode_frames += dropped_frames * 9 * ten_minute_blocks + dropped_before_remainder
+        separator = ";"
+    frames_per_hour = nominal_rate * 3600
+    hours, remaining_frames = divmod(timecode_frames, frames_per_hour)
+    minutes, remaining_frames = divmod(remaining_frames, nominal_rate * 60)
+    whole_seconds, frame_number = divmod(remaining_frames, nominal_rate)
+    return (
+        f"{hours:02d}:{minutes:02d}:{whole_seconds:02d}"
+        f"{separator}{frame_number:02d}"
+    )
 
 
 def _segment(
@@ -135,6 +170,9 @@ def _timeline_ordered(segments: list[dict[str, Any]]) -> list[dict[str, Any]]:
             segment["scene_id"],
         ),
     )
+    for previous, current in zip(ordered, ordered[1:]):
+        if current["screen_time_start_seconds"] < previous["screen_time_end_seconds"]:
+            raise ValueError("Overlapping edit events cannot be split safely.")
     return [
         {**segment, "timeline_order": index}
         for index, segment in enumerate(ordered)
@@ -149,9 +187,15 @@ def _parse_edl(
     _validate_rate(frame_rate, timecode_mode)
     segments: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
+    declared_mode_seen = False
     for line_number, line in enumerate(source_text.splitlines(), start=1):
         stripped = line.strip()
+        if len(stripped) > 4_096:
+            raise ValueError(f"EDL line {line_number} exceeds the supported line length.")
         if stripped.upper().startswith("FCM:"):
+            if declared_mode_seen:
+                raise ValueError("The EDL contains more than one FCM timecode-mode declaration.")
+            declared_mode_seen = True
             declared_mode = stripped.split(":", maxsplit=1)[1].strip().upper()
             expected_mode = "DROP FRAME" if timecode_mode == "drop_frame" else "NON-DROP FRAME"
             if declared_mode != expected_mode:
@@ -159,11 +203,17 @@ def _parse_edl(
                     f"EDL timecode mode {declared_mode!r} conflicts with the selected {timecode_mode} mode."
                 )
             continue
-        if not stripped or stripped.startswith("*") or not stripped[0].isdigit():
+        if not stripped or stripped.startswith("*") or stripped.upper().startswith("TITLE:"):
             continue
+        if not stripped[0].isdigit():
+            raise ValueError(f"EDL line {line_number} has an unsupported header or event.")
         fields = stripped.split()
-        if len(fields) < 8:
+        if len(fields) < 8 or not fields[0].isdigit():
             raise ValueError(f"EDL line {line_number} is not a supported event.")
+        if fields[2].upper() != "V" or fields[3].upper() != "C":
+            raise ValueError(
+                f"EDL line {line_number} uses an unsupported track or transition; only video cuts are supported."
+            )
         event_id = fields[0]
         scene_id = f"edl-{event_id}"
         if scene_id in seen_ids:
@@ -200,19 +250,20 @@ def _parse_timecode_mapping(
     frame_rate: float,
     timecode_mode: TimecodeMode,
 ) -> list[dict[str, Any]]:
-    try:
-        document = json.loads(source_text)
-    except json.JSONDecodeError as error:
-        raise ValueError("The timecode mapping must be valid JSON.") from error
+    document = _parse_json_document(source_text, "The timecode mapping")
     if not isinstance(document, dict) or not isinstance(document.get("segments"), list):
         raise ValueError("The timecode mapping must contain a segments array.")
     segments: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
     for index, item in enumerate(document["segments"]):
         if not isinstance(item, dict):
             raise ValueError(f"Timecode mapping segment {index + 1} must be an object.")
         scene_id = item.get("scene_id", f"map-{index + 1:04}")
         if not isinstance(scene_id, str):
             raise ValueError(f"Timecode mapping segment {index + 1} has an invalid scene_id.")
+        if scene_id in seen_ids:
+            raise ValueError(f"Timecode mapping scene ID {scene_id!r} is duplicated.")
+        seen_ids.add(scene_id)
         if len(segments) >= _MAX_SPLIT_SEGMENTS:
             raise ValueError(f"Edit-list splitting is limited to {_MAX_SPLIT_SEGMENTS} scenes.")
         source_in = item.get("source_in")
@@ -265,7 +316,32 @@ def _rational_time_seconds(value: object, *, label: str) -> tuple[float, float]:
         or numeric_rate <= 0
     ):
         raise ValueError(f"OTIO {label} has an invalid rational time.")
-    return numeric_value / numeric_rate, numeric_rate
+    seconds = numeric_value / numeric_rate
+    if not math.isfinite(seconds):
+        raise ValueError(f"OTIO {label} exceeds the supported time range.")
+    return seconds, numeric_rate
+
+
+def _parse_json_document(source_text: str, label: str) -> Any:
+    def reject_constant(value: str) -> None:
+        raise ValueError(f"{label} contains an invalid numeric constant {value}.")
+
+    def reject_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        document: dict[str, object] = {}
+        for key, value in pairs:
+            if key in document:
+                raise ValueError(f"{label} contains a duplicate JSON key.")
+            document[key] = value
+        return document
+
+    try:
+        return json.loads(
+            source_text,
+            parse_constant=reject_constant,
+            object_pairs_hook=reject_duplicate_keys,
+        )
+    except (json.JSONDecodeError, RecursionError) as error:
+        raise ValueError(f"{label} must be valid JSON.") from error
 
 
 def _parse_otio(
@@ -273,10 +349,9 @@ def _parse_otio(
     requested_frame_rate: float | None,
     timecode_mode: TimecodeMode,
 ) -> list[dict[str, Any]]:
-    try:
-        timeline = json.loads(source_text)
-    except json.JSONDecodeError as error:
-        raise ValueError("The OTIO document must be valid JSON.") from error
+    if requested_frame_rate is not None:
+        _validate_rate(requested_frame_rate, timecode_mode)
+    timeline = _parse_json_document(source_text, "The OTIO document")
     if not isinstance(timeline, dict) or not isinstance(timeline.get("tracks"), dict):
         raise ValueError("OTIO JSON must contain a timeline tracks object.")
     children = timeline["tracks"].get("children")
@@ -295,6 +370,8 @@ def _parse_otio(
     track_children = video_tracks[0].get("children")
     if not isinstance(track_children, list):
         raise ValueError("OTIO video track must contain a children array.")
+    if len(track_children) > _MAX_OTIO_TRACK_ITEMS:
+        raise ValueError(f"OTIO video track is limited to {_MAX_OTIO_TRACK_ITEMS} items.")
 
     segments: list[dict[str, Any]] = []
     screen_cursor = 0.0
@@ -305,6 +382,8 @@ def _parse_otio(
         schema = item.get("OTIO_SCHEMA")
         if not isinstance(schema, str):
             raise ValueError("OTIO track items require a valid OTIO_SCHEMA.")
+        if re.fullmatch(r"(?:Clip|Gap)\.\d+", schema) is None:
+            raise ValueError("OTIO track item has an unsupported schema.")
         source_range = item.get("source_range")
         if schema.startswith("Gap."):
             if not isinstance(source_range, dict):
@@ -319,6 +398,9 @@ def _parse_otio(
             raise ValueError("OTIO transitions and unsupported track items cannot be split safely.")
         if not isinstance(source_range, dict):
             raise ValueError("OTIO clips require a source_range.")
+        effects = item.get("effects", [])
+        if not isinstance(effects, list) or effects:
+            raise ValueError("OTIO clip effects cannot be mapped safely.")
         source_start, source_rate = _rational_time_seconds(
             source_range.get("start_time"),
             label="clip start_time",
@@ -350,8 +432,16 @@ def _parse_otio(
                 source_end=source_start + duration,
                 frame_rate=source_rate,
                 timecode_mode=timecode_mode,
-                source_timecode_start=None,
-                source_timecode_end=None,
+                source_timecode_start=_format_timecode(
+                    source_start,
+                    source_rate,
+                    timecode_mode,
+                ),
+                source_timecode_end=_format_timecode(
+                    source_start + duration,
+                    source_rate,
+                    timecode_mode,
+                ),
             )
         )
         screen_cursor += duration

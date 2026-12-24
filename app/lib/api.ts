@@ -321,6 +321,8 @@ export type FilmSceneSplitRequest = {
   timecode_mode: "drop_frame" | "non_drop_frame";
 };
 
+export type FilmSceneFileSplitRequest = Omit<FilmSceneSplitRequest, "source_text">;
+
 export type FilmSceneSplitSegment = {
   scene_id: string;
   timeline_order: number;
@@ -795,6 +797,24 @@ export function splitFilmScenes(
   request: FilmSceneSplitRequest,
 ): Promise<FilmSceneSplitResponse> {
   return requestJson(`/projects/${projectId}/film-scenes/split`, "POST", request);
+}
+
+export async function uploadFilmSceneTimeline(
+  projectId: string,
+  file: File,
+  request: FilmSceneFileSplitRequest,
+): Promise<FilmSceneSplitResponse> {
+  if (isDemoMode()) return demoUnavailable();
+  const form = new FormData();
+  form.set("timeline_file", file, file.name);
+  form.set("source_format", request.source_format);
+  form.set("timecode_mode", request.timecode_mode);
+  if (request.frame_rate !== null) form.set("frame_rate", String(request.frame_rate));
+  const response = await fetch(
+    `${API_PREFIX}/projects/${encodeURIComponent(projectId)}/film-scenes/split-upload`,
+    { method: "POST", body: form, cache: "no-store" },
+  );
+  return parseResponse<FilmSceneSplitResponse>(response);
 }
 
 export function saveFilmScene(

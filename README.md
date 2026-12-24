@@ -118,13 +118,31 @@ docker compose --profile postgres up -d --wait postgres
 docker compose --profile postgres up --build
 ```
 
-The PostgreSQL service has no published host port and is intended for local or test deployments. Its password has no default; the profile will not initialize until you set one. The default stack continues to use SQLite and starts without PostgreSQL credentials.
+The PostgreSQL service has no published host port and is intended for local or test deployments. Its password has no default; the profile will not initialize until you set one. The default stack continues to use SQLite and starts without PostgreSQL credentials. Once the stack is healthy, check the applied database revision and model/schema parity with `docker compose exec api python -m alembic current` and `docker compose exec api python -m alembic check`.
 
-Uploaded files persist in the shared `private-assets` volume. The worker's OCR/transcription model downloads persist in `model-cache`. Back up the SQLite and private-assets volumes together when using the default database, or back up the PostgreSQL and private-assets volumes together when using the optional database profile. `API_PORT` and `WEB_PORT` can change the published host ports; worker logging can be set with `CELERY_LOG_LEVEL`.
+Uploaded files persist in the shared `private-assets` volume. The worker's OCR/transcription model downloads persist in `model-cache`. Back up the SQLite and private-assets volumes together when using the default database, or back up the PostgreSQL and private-assets volumes together when using the optional database profile. `API_PORT` and `WEB_PORT` can change the published host ports; `API_BIND_ADDRESS` and `WEB_BIND_ADDRESS` default to `127.0.0.1` so host services are not exposed as plain HTTP to the network. Worker logging can be set with `CELERY_LOG_LEVEL`.
 
 For local S3-compatible testing, set unique `MINIO_ROOT_USER` and `MINIO_ROOT_PASSWORD` values in `.env`, then start MinIO with `docker compose --profile minio up -d minio`. Create a bucket in the MinIO console at http://localhost:9001, then configure `STORAGE_BACKEND=s3`, `S3_BUCKET`, `S3_ENDPOINT_URL=http://minio:9000`, `S3_REGION`, and `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` (use the same local credentials). S3 uploads require `MALWARE_SCAN_ENABLED=true` and a reachable ClamAV service; set `CLAMAV_HOST` to its Compose-network hostname. Uploads are staged locally and are not written to the bucket unless scanning succeeds. S3 downloads use presigned URLs with a maximum 15-minute lifetime; provider-side encryption is requested with SSE-S3 by default or SSE-KMS when configured. The MinIO service is optional and is not enabled by the default stack.
 
 For production, terminate HTTPS at a trusted reverse proxy, set `ENVIRONMENT=production`, and use exact HTTPS `ALLOWED_ORIGINS`. Configure external PostgreSQL with certificate validation (for example, `sslmode=verify-full` and a trusted CA file); never disable TLS verification. The local Compose PostgreSQL and MinIO services are not production deployment templates. Keep object-storage and database credentials in deployment secret management, enable a reachable malware scanner, and verify provider-side encryption, access policies, lifecycle retention, and TLS in the target environment.
+
+### Windows: HTTPS and malware scanning
+
+The Compose stack serves HTTP internally; it does not issue or terminate TLS certificates. On a Windows host, install and configure a trusted reverse proxy such as IIS with URL Rewrite/ARR, bind the site to a valid TLS certificate, and proxy requests to `http://127.0.0.1:3000`. The API remains on `http://127.0.0.1:8000` for local health checks; do not publish it through the public proxy. The Compose host bindings default to loopback. Keep them there for a same-host proxy; if a proxy must run on another machine, bind only to a private interface and use Windows Firewall to permit only that proxy. Do not expose the HTTP ports directly to the internet.
+
+In the ignored root `.env`, set `ENVIRONMENT=production` and set `ALLOWED_ORIGINS` to the exact HTTPS origin, for example `["https://review.example.com"]`; retain the internal `ARTICOG_API_URL=http://api:8000` when using the Compose website. Configure certificate renewal and confirm the browser sees a trusted certificate and the session cookie is Secure. Never put private keys or production secrets in tracked files.
+
+For Docker Desktop on Windows, if an approved ClamAV daemon is reachable on the Windows host, the API and worker containers can reach it as `host.docker.internal`; for a separate private scanner host, set that host's private DNS name or address instead. Configure the ignored `.env` with:
+
+```text
+MALWARE_SCAN_ENABLED=true
+MALWARE_SCANNER=clamav
+CLAMAV_HOST=host.docker.internal
+CLAMAV_PORT=3310
+CLAMAV_TIMEOUT_SECONDS=30
+```
+
+The daemon must accept ClamAV's TCP INSTREAM protocol and its stream-size limit must cover configured upload limits. Configure the daemon to listen on an interface reachable from Docker Desktop, then restrict the Windows Firewall rule to the private Docker/host network; clamd's TCP protocol is not encrypted or authenticated, so never expose it publicly. After changing `.env`, recreate the API and worker with `docker compose up -d --force-recreate api worker`. Check connectivity from the API container with `docker compose exec api python -c "import os,socket; socket.create_connection((os.environ['CLAMAV_HOST'], int(os.environ['CLAMAV_PORT'])), timeout=3).close()"`. An unavailable scanner blocks uploads rather than treating them as clean; S3 uploads also require scanning to be enabled. For a remote or production deployment, use a scanner endpoint on a protected private network and verify its firewall, capacity, and operational monitoring.
 
 ## Troubleshooting sign-in
 

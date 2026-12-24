@@ -41,9 +41,9 @@ def _probe_video(path: Path, include_delivery_metadata: bool) -> dict:
                 "-v", "error",
                 "-show_entries",
                 "format=duration,format_name:"
-                "stream=codec_type,codec_name,width,height,display_aspect_ratio,"
+                "stream=index,codec_type,codec_name,width,height,display_aspect_ratio,"
                 "avg_frame_rate,r_frame_rate,color_space,color_transfer,color_primaries,"
-                "channels,channel_layout,start_time,closed_captions:stream_tags=language:"
+                "channels,channel_layout,start_time,duration,closed_captions:stream_tags=language:"
                 "stream_side_data=side_data_type",
                 "-of", "json",
                 str(path),
@@ -173,10 +173,32 @@ def _probe_video(path: Path, include_delivery_metadata: bool) -> dict:
                 for stream in subtitle_streams
                 if isinstance(stream.get("codec_name"), str)
             ],
+            "subtitle_streams": [
+                {
+                    "index": stream.get("index"),
+                    "codec_name": stream.get("codec_name"),
+                    "start_time": (
+                        float(stream["start_time"])
+                        if _is_number(stream.get("start_time"))
+                        else None
+                    ),
+                    "duration": (
+                        float(stream["duration"])
+                        if _is_number(stream.get("duration"))
+                        else None
+                    ),
+                }
+                for stream in subtitle_streams
+            ],
             "subtitle_start_offsets_ms": subtitle_start_offsets_ms,
             "subtitle_audio_start_offsets_ms": (
                 [round((value - audio_start_time) * 1000, 3) for value in subtitle_start_times]
                 if audio_start_time is not None
+                else None
+            ),
+            "audio_start_offset_seconds": (
+                audio_start_time - video_start_time
+                if audio_start_time is not None and video_start_time is not None
                 else None
             ),
             "caption_format": caption_format,

@@ -23,7 +23,8 @@ from app.api.deps import (
 )
 from app.core.config import get_settings
 from app.core.permissions import Permission, has_permission
-from app.db.models import Asset, ConsentRecord, FilmScene, ProjectReference
+from app.core.security import AuthenticatedUser
+from app.db.models import Asset, ConsentRecord, FilmScene, Project, ProjectReference
 from app.schemas.reviews import (
     AssetCategory,
     FilmConsentRead,
@@ -55,6 +56,7 @@ from app.services.uploads import delete_storage_file, store_upload
 router = APIRouter(tags=["film review"])
 FILM_CONSENT_TYPE = "film_processing_consent"
 SCENE_ID_PATTERN = re.compile(r"^[A-Za-z0-9._-]{1,120}$")
+MAX_FILM_TIMELINE_BYTES = 1_048_576
 FILM_GUIDANCE_PATH = Path(__file__).resolve().parents[2] / "config" / "film_review_guidance.json"
 
 
@@ -583,12 +585,135 @@ def preview_film_scene_split(
                 "message": "Written processing consent is required before splitting film edit data.",
             },
         )
+    return _film_scene_split_preview(
+        project_id=project_id,
+        project=project,
+        user=user,
+        session=session,
+        source_format=payload.source_format,
+        source_text=payload.source_text,
+        frame_rate=payload.frame_rate,
+        timecode_mode=payload.timecode_mode,
+    )
+
+
+@router.post(
+    "/projects/{project_id}/film-scenes/split-upload",
+    response_model=FilmSceneSplitResponse,
+)
+def preview_uploaded_film_scene_split(
+    project_id: UUID,
+    user: FilmSceneManageDep,
+    session: SessionDep,
+    timeline_file: UploadFile = File(...),
+    source_format: Literal["edl", "otio", "timecode_mapping"] = Form(...),
+    timecode_mode: Literal["drop_frame", "non_drop_frame"] = Form("non_drop_frame"),
+    frame_rate: float | None = Form(None),
+) -> FilmSceneSplitResponse:
+    project = _film_project(session, user.workspace_id, project_id)
+    consent = _consent_record(session, user.workspace_id, project.id)
+    if consent is None or not consent.granted or not isinstance(consent.details_json, dict):
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "FILM_CONSENT_REQUIRED",
+                "message": "Written processing consent is required before importing film edit data.",
+            },
+        )
+
+    extension = Path(timeline_file.filename or "").suffix.casefold()
+    accepted_extensions = (
+        {".edl"}
+        if source_format == "edl"
+        else {".otio", ".json"}
+        if source_format == "otio"
+        else {".json"}
+    )
+    if extension not in accepted_extensions:
+        raise HTTPException(
+            status_code=415,
+            detail={
+                "code": "FILM_TIMELINE_FORMAT_UNSUPPORTED",
+                "message": "Upload an .edl file for EDL or a .otio/.json file for a JSON timeline format.",
+            },
+        )
+    content = timeline_file.file.read(MAX_FILM_TIMELINE_BYTES + 1)
+    if len(content) > MAX_FILM_TIMELINE_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail={
+                "code": "FILM_TIMELINE_TOO_LARGE",
+                "message": "The timeline file exceeds the 1 MiB import limit.",
+            },
+        )
+    try:
+        source_text = content.decode("utf-8-sig")
+    except UnicodeDecodeError as error:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "FILM_TIMELINE_ENCODING_INVALID",
+                "message": "Timeline files must contain valid UTF-8 text.",
+            },
+        ) from error
+    return _film_scene_split_preview(
+        project_id=project_id,
+        project=project,
+        user=user,
+        session=session,
+        source_format=source_format,
+        source_text=source_text,
+        frame_rate=frame_rate,
+        timecode_mode=timecode_mode,
+    )
+
+
+def _film_scene_split_preview(
+    *,
+    project_id: UUID,
+    project: Project,
+    user: AuthenticatedUser,
+    session: SessionDep,
+    source_format: Literal["edl", "otio", "timecode_mapping"],
+    source_text: str,
+    frame_rate: float | None,
+    timecode_mode: Literal["drop_frame", "non_drop_frame"],
+) -> FilmSceneSplitResponse:
+    try:
+        encoded_size = len(source_text.encode("utf-8"))
+    except UnicodeEncodeError as error:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "FILM_TIMELINE_ENCODING_INVALID",
+                "message": "Timeline text contains invalid Unicode.",
+            },
+        ) from error
+    if encoded_size > MAX_FILM_TIMELINE_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail={
+                "code": "FILM_TIMELINE_TOO_LARGE",
+                "message": "The timeline input exceeds the 1 MiB import limit.",
+            },
+        )
+    if not source_text.strip() or any(
+        ord(character) < 32 and character not in "\r\n\t"
+        for character in source_text
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "FILM_TIMELINE_TEXT_INVALID",
+                "message": "Timeline input is empty or contains unsupported control characters.",
+            },
+        )
     try:
         segments = split_film_source(
-            payload.source_format,
-            payload.source_text,
-            frame_rate=payload.frame_rate,
-            timecode_mode=payload.timecode_mode,
+            source_format,
+            source_text,
+            frame_rate=frame_rate,
+            timecode_mode=timecode_mode,
         )
     except ValueError as error:
         raise HTTPException(
@@ -605,15 +730,15 @@ def preview_film_scene_split(
         "film_scenes",
         project.id,
         {
-            "source_format": payload.source_format,
+            "source_format": source_format,
             "segment_count": len(segments),
-            "timecode_mode": payload.timecode_mode,
+            "timecode_mode": timecode_mode,
         },
     )
     session.commit()
     return FilmSceneSplitResponse(
         project_id=project_id,
-        source_format=payload.source_format,
+        source_format=source_format,
         story_order_assigned=False,
         message=(
             "Segments preserve edit-list timeline order and source PTS. "
