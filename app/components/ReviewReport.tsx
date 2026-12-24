@@ -58,6 +58,7 @@ import { CREATIVE_DIRECTOR_RATING_OPTIONS } from "../reviews/rubrics";
 import { getVideoTypeLabel, type VideoTypeId } from "../reviews/types";
 import {
   deriveReviewStatus,
+  deriveModeSpecificReviewStatus,
   formatNotVerifiedChecks,
   type ReviewStatus,
 } from "../reviews/status";
@@ -251,6 +252,13 @@ function verdictTitle(
   | "Review incomplete"
   | "In Progress"
   | "Checks failed"
+  | "Triage only (not a release certificate)"
+  | "Delivery checks passed"
+  | "Delivery checks failed"
+  | "Delivery checks incomplete"
+  | "Final master: pass"
+  | "Final master: hold"
+  | "Final master: incomplete"
   | "Cancelled"
   | "Not started"
   | "Loading"
@@ -1192,11 +1200,14 @@ export default function ReviewReport({
             : creativeAssessment.score >= 70
               ? "Targeted revision"
               : "Deeper review";
-  const reviewState: ReviewStatus = job?.status === "completed" && !findingsLoaded
+  const reviewState: ReviewStatus = job?.status === "completed" &&
+    !findingsLoaded &&
+    (!job.review_mode || job.review_mode === "standard")
     ? "Loading"
     : deriveReviewStatus({
         jobStatus: job?.status ?? null,
         reviewMode: job?.review_mode,
+        deliveryQcState: job?.delivery_qc_state,
       requiresSafeZone: project?.video_type === "meta_ad",
       technicalStatus: job?.technical_status,
         mustFixCount: findingsLoaded ? counts.must_fix : null,
@@ -1221,11 +1232,27 @@ export default function ReviewReport({
       : job?.status === "incomplete"
         ? job.error_code === "COST_LIMIT_EXCEEDED"
           ? "The configured per-job cost limit was reached. Further paid calls were stopped; review is incomplete."
+          : job.review_mode === "quick_scan"
+            ? "Quick scan is triage only and is not a release certificate. Review the remaining checks before making a decision."
+          : job.review_mode === "delivery_qc"
+            ? "Delivery checks are incomplete or not verified against the pinned buyer profile."
+          : job.review_mode === "film"
+            ? "The final master has incomplete deterministic checks. Scene judgements still require human review."
           : "Paid-call usage could not be verified, so further paid calls were stopped and the review is incomplete."
       : job?.status === "cancelled"
         ? "Checks were cancelled and have not completed."
         : rightsFailed
           ? "A label or rights check failed or has not been cleared. Resolve it before human review."
+        : job?.review_mode === "quick_scan"
+          ? "Triage only (not a release certificate). Review all remaining checks before any release decision."
+        : job?.review_mode === "delivery_qc"
+          ? job.delivery_qc_state === "pass"
+            ? "Measured delivery checks passed against the pinned buyer profile. This is not approval."
+            : job.delivery_qc_state === "fail"
+              ? "One or more measured delivery checks failed against the pinned buyer profile. Resolve them before delivery."
+              : "Delivery checks are incomplete or not verified against the pinned buyer profile."
+        : job?.review_mode === "film"
+          ? `Final master: ${job.technical_status === "pass" ? "pass" : job.technical_status === "fail" || job.technical_status === "conditional" ? "hold" : "incomplete"}. Scene decisions are individual human judgements; no aggregate score or automated approval is produced.`
         : hasMustFix
           ? "Must-fix findings block a ready candidate, regardless of the creative score."
           : hasCreativeStopHold
@@ -1916,6 +1943,14 @@ export default function ReviewReport({
               }
             : null,
           job_status: job?.status ?? null,
+          review_mode: job?.review_mode ?? "standard",
+          review_mode_status:
+            deriveModeSpecificReviewStatus(
+              job?.review_mode,
+              job?.technical_status,
+              job?.delivery_qc_state,
+            ),
+          delivery_qc_state: job?.delivery_qc_state ?? null,
           approval: approval
             ? {
                 reviewer_id: approval.reviewer_id,
@@ -1923,7 +1958,11 @@ export default function ReviewReport({
                 asset_version: approval.asset_version,
               }
             : null,
-          checks: job?.check_results_json ?? [],
+          checks: (job?.check_results_json ?? []).filter(
+            (check) =>
+              job?.review_mode !== "film" ||
+              check.check_id !== "creative_effectiveness",
+          ),
           findings: findings.map((finding) => ({
             ...finding,
             finding_id: finding.id,
@@ -2042,6 +2081,9 @@ export default function ReviewReport({
     }
 
     const header = [
+      "review_mode",
+      "review_mode_status",
+      "delivery_qc_state",
       "finding_id",
       "category",
       "severity",
@@ -2065,6 +2107,13 @@ export default function ReviewReport({
         finding.review_status;
       const evidence = finding.evidence.length ? finding.evidence : [null];
       return evidence.map((item) => [
+        job?.review_mode ?? "standard",
+        deriveModeSpecificReviewStatus(
+          job?.review_mode,
+          job?.technical_status,
+          job?.delivery_qc_state,
+        ) ?? "",
+        job?.delivery_qc_state ?? "",
         finding.id,
         finding.category,
         finding.severity,
@@ -2210,6 +2259,21 @@ export default function ReviewReport({
       writeText(`Verdict: ${reportVerdictTitle}`);
       writeText(`Technical job status: ${job?.status ?? "Unavailable"}`);
       writeText(`Technical status: ${job?.technical_status ?? "incomplete"}`);
+      writeText(`Review mode: ${job?.review_mode ?? "standard"}`);
+      if (job?.review_mode && job.review_mode !== "standard") {
+        writeText(
+          `Mode-specific status: ${
+            deriveModeSpecificReviewStatus(
+              job.review_mode,
+              job.technical_status,
+              job.delivery_qc_state,
+            ) ?? "incomplete"
+          }`,
+        );
+      }
+      if (job?.review_mode === "delivery_qc") {
+        writeText(`Delivery QC state: ${job.delivery_qc_state ?? "incomplete"}`);
+      }
       writeText(`Audience risk: ${job?.audience_risk ?? "not_assessed"}`);
       writeText(verdictExplanation);
       writeText(
@@ -2279,11 +2343,13 @@ export default function ReviewReport({
       writeText(`Actual metered cost: ${formatCost(job?.cost_micros ?? null)}`);
       writeText(`Estimated cost: ${formatCost(job?.estimated_cost_micros ?? null)}`);
       writeText(`Per-job cost limit: ${formatCost(job?.cost_limit_micros ?? null)}`);
-      writeText(
-        creativeAssessment
-          ? `Creative coverage: ${creativeAssessment.coverage.percent.toFixed(1)}% (${creativeAssessment.coverage.scored_weight}/${creativeAssessment.coverage.applicable_weight} applicable weight).`
-          : "Creative coverage: unavailable.",
-      );
+      if (job?.review_mode !== "film") {
+        writeText(
+          creativeAssessment
+            ? `Creative coverage: ${creativeAssessment.coverage.percent.toFixed(1)}% (${creativeAssessment.coverage.scored_weight}/${creativeAssessment.coverage.applicable_weight} applicable weight).`
+            : "Creative coverage: unavailable.",
+        );
+      }
       writeText(
         "Cost estimates are planning guidance, not a provider quote. Coverage is the share of applicable rubric weight that was scored.",
       );
@@ -2347,6 +2413,7 @@ export default function ReviewReport({
         });
       }
 
+      if (job?.review_mode !== "film") {
       writeHeading("Creative effectiveness");
       if (!creativeAssessment) {
         writeText("No creative effectiveness assessment is available.");
@@ -2379,6 +2446,7 @@ export default function ReviewReport({
         });
       }
 
+      }
       writeHeading("Attention risk");
       if (attentionRiskNotes.length === 0) {
         writeText(attentionRiskCheck?.message ?? "No attention-risk notes are available.");
@@ -2550,6 +2618,8 @@ export default function ReviewReport({
           projectId={project.id}
           currentUserRole={currentUserRole}
           demoMode={demoMode}
+          reviewMode={job?.review_mode}
+          technicalStatus={job?.technical_status ?? "incomplete"}
         />
       )}
 
@@ -2563,7 +2633,9 @@ export default function ReviewReport({
               : verdictExplanation}
           </p>
           <p className="verdict-human-rule">
-            A score never approves a video. A person decides.
+            {job?.review_mode === "film"
+              ? "A person decides each scene and the final master; no aggregate score is calculated."
+              : "A score never approves a video. A person decides."}
           </p>
           {notVerifiedChecks.length > 0 && (
             <p className="not-verified-status" role="note">
@@ -2615,7 +2687,7 @@ export default function ReviewReport({
               <dd>{job?.audience_risk ?? "not_assessed"}</dd>
               <span>Based on recorded label, rights, claim, or sensitivity findings.</span>
             </div>
-            <div>
+            {job?.review_mode !== "film" && <div>
               <dt>Purpose-fit score</dt>
               <dd>
                 {creativeAssessment?.score === null || creativeAssessment?.score === undefined
@@ -2623,7 +2695,7 @@ export default function ReviewReport({
                   : `${creativeAssessment.score.toFixed(1)} / 100`}
               </dd>
               <span>A purpose-fit score, not approval.</span>
-            </div>
+            </div>}
             <div>
               <dt>How much was checked</dt>
               <dd>
@@ -3379,6 +3451,7 @@ export default function ReviewReport({
         )}
       </section>
 
+      {job?.review_mode !== "film" && (
       <section className="report-rubric creative-effectiveness" aria-label="Creative effectiveness">
         <div className="section-heading">
           <h3 className="section-title">Creative Effectiveness</h3>
@@ -3623,6 +3696,7 @@ export default function ReviewReport({
           </div>
         )}
       </section>
+      )}
 
       <section className="report-rights" aria-label="Label and rights checks">
         <div className="section-heading">
@@ -3908,11 +3982,14 @@ export default function ReviewReport({
                     Export comparison CSV
                   </button>
                 </div>
-                <p className="version-score-comparison">
-                  Creative score: {getCreativeScore(comparisonBefore.job) ?? "Not scored"} →{" "}
-                  {getCreativeScore(comparisonAfter.job) ?? "Not scored"}
-                  <span className="small muted"> · A score is not approval.</span>
-                </p>
+                {comparisonBefore.job?.review_mode !== "film" &&
+                  comparisonAfter.job?.review_mode !== "film" && (
+                    <p className="version-score-comparison">
+                      Creative score: {getCreativeScore(comparisonBefore.job) ?? "Not scored"} →{" "}
+                      {getCreativeScore(comparisonAfter.job) ?? "Not scored"}
+                      <span className="small muted"> · A score is not approval.</span>
+                    </p>
+                  )}
                 <div className="version-change-summary" aria-label="Finding changes between versions">
                   <div>
                     <strong>Resolved</strong>

@@ -66,7 +66,9 @@ export type ProjectListItem = {
   created_at: string;
   latest_job_id: string | null;
   latest_job_status: ReviewJobResponse["status"] | null;
+  latest_job_review_mode: ReviewMode | null;
   latest_job_technical_status: ReviewJobResponse["technical_status"];
+  latest_job_delivery_qc_state: "pass" | "fail" | "incomplete" | null;
   latest_job_has_must_fix: boolean;
   latest_job_must_fix_count: number | null;
   latest_job_ready_for_review: boolean;
@@ -189,6 +191,7 @@ export type ReviewJobResponse = {
   cost_limit_micros: number | null;
   check_results_json: TechnicalCheckResponse[];
   review_mode?: ReviewMode;
+  delivery_qc_state?: "pass" | "fail" | "incomplete" | null;
   delivery_profile_id?: string | null;
   delivery_profile_json?: DeliveryQCProfileResponse | null;
   reference_master_asset_id?: string | null;

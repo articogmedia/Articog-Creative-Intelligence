@@ -27,6 +27,10 @@ from app.schemas.reviews import (
 from app.services.approvals import invalidate_project_approval
 from app.services.audit import record_audit_event
 from app.services.finding_severity import severity_for_finding
+from app.services.readiness import (
+    delivery_qc_state_for_technical_status,
+    review_mode_status,
+)
 
 router = APIRouter(tags=["findings and evidence"])
 
@@ -171,6 +175,13 @@ def export_findings_json(
     payload = {
         "job_id": job.id,
         "job_status": job.status,
+        "review_mode": job.review_mode,
+        "review_mode_status": review_mode_status(job.review_mode, job.technical_status),
+        "delivery_qc_state": (
+            delivery_qc_state_for_technical_status(job.technical_status)
+            if job.review_mode == "delivery_qc"
+            else None
+        ),
         "findings": findings,
     }
     return Response(
@@ -200,6 +211,9 @@ def export_findings_csv(
     writer = csv.writer(output, lineterminator="\r\n")
     writer.writerow(
         [
+            "review_mode",
+            "review_mode_status",
+            "delivery_qc_state",
             "finding_id",
             "category",
             "severity",
@@ -226,6 +240,13 @@ def export_findings_csv(
             writer.writerow(
                 _safe_csv_cell(value)
                 for value in (
+                    job.review_mode,
+                    review_mode_status(job.review_mode, job.technical_status),
+                    (
+                        delivery_qc_state_for_technical_status(job.technical_status)
+                        if job.review_mode == "delivery_qc"
+                        else None
+                    ),
                     finding["finding_id"],
                     finding["category"],
                     finding["severity"],

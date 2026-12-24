@@ -4,6 +4,11 @@ from app.services.status_assessment import (
     derive_audience_risk,
     derive_technical_status,
 )
+from app.services.readiness import (
+    all_required_checks_complete,
+    delivery_qc_state_for_technical_status,
+    review_mode_status,
+)
 
 
 def complete_checks() -> list[dict[str, str]]:
@@ -111,6 +116,43 @@ class StatusAssessmentTests(unittest.TestCase):
             derive_audience_risk([{"code": "label_disclosure_note", "severity": "can_accept"}]),
             "low",
         )
+
+    def test_nonstandard_modes_have_mode_specific_end_states_and_never_become_ready(self) -> None:
+        complete = [
+            {
+                "check_id": check_id,
+                "status": "complete",
+                "measured_values": {"coverage": {"percent": 100, "scored_weight": 1}, "score": 100},
+            }
+            for check_id in (
+                "metadata",
+                "black_frames",
+                "frozen_frames",
+                "silence",
+                "loudness",
+                "visual_review",
+                "visual_country_details",
+                "order_of_events",
+                "speech_lip_sync",
+                "speech_transcription",
+                "attention_risk",
+                "creative_effectiveness",
+            )
+        ]
+        self.assertTrue(all_required_checks_complete(complete, review_mode="standard"))
+        for mode in ("quick_scan", "delivery_qc", "film"):
+            self.assertFalse(all_required_checks_complete(complete, review_mode=mode))
+
+        self.assertEqual(review_mode_status("quick_scan", "pass"), "Triage only (not a release certificate)")
+        self.assertEqual(review_mode_status("delivery_qc", "pass"), "Delivery checks passed")
+        self.assertEqual(review_mode_status("delivery_qc", "fail"), "Delivery checks failed")
+        self.assertEqual(review_mode_status("delivery_qc", "conditional"), "Delivery checks incomplete")
+        self.assertEqual(review_mode_status("film", "pass"), "Final master: pass")
+        self.assertEqual(review_mode_status("film", "conditional"), "Final master: hold")
+        self.assertEqual(review_mode_status("film", "fail"), "Final master: hold")
+        self.assertEqual(review_mode_status("film", "incomplete"), "Final master: incomplete")
+        self.assertIsNone(review_mode_status("standard", "pass"))
+        self.assertEqual(delivery_qc_state_for_technical_status("conditional"), "incomplete")
 
 
 if __name__ == "__main__":

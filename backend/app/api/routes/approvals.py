@@ -62,6 +62,7 @@ def _job_is_ready_for_approval(
     if not all_required_checks_complete(
         job.check_results_json,
         video_type=project.video_type,
+        review_mode=job.review_mode,
     ):
         return False
 

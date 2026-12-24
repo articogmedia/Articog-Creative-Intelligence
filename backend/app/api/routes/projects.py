@@ -24,6 +24,7 @@ from app.services.readiness import (
     LABEL_RIGHTS_CONSENT_TYPE,
     NON_ACTIONABLE_DECISIONS,
     all_required_checks_complete as _all_required_checks_complete,
+    delivery_qc_state_for_technical_status,
     label_rights_complete as _label_rights_complete,
     label_rights_has_failure as _label_rights_has_failure,
     not_verified_checks as _not_verified_checks,
@@ -148,8 +149,14 @@ def list_projects(
                 created_at=project.created_at,
                 latest_job_id=latest_job.id if latest_job is not None else None,
                 latest_job_status=latest_job.status if latest_job is not None else None,
+                latest_job_review_mode=latest_job.review_mode if latest_job is not None else None,
                 latest_job_technical_status=(
                     latest_job.technical_status if latest_job is not None else "incomplete"
+                ),
+                latest_job_delivery_qc_state=(
+                    delivery_qc_state_for_technical_status(latest_job.technical_status)
+                    if latest_job is not None and latest_job.review_mode == "delivery_qc"
+                    else None
                 ),
                 latest_job_has_must_fix=must_fix_count is not None and must_fix_count > 0,
                 latest_job_must_fix_count=must_fix_count,
@@ -163,6 +170,7 @@ def list_projects(
                     and _all_required_checks_complete(
                         check_results,
                         video_type=project.video_type,
+                        review_mode=latest_job.review_mode,
                     )
                     and label_rights_complete
                     and not label_rights_failed
@@ -187,6 +195,7 @@ def get_project_summary(workspace: WorkspaceDep, session: SessionDep) -> Project
             ReviewJob.project_id.label("project_id"),
             ReviewJob.id.label("id"),
             ReviewJob.status.label("status"),
+            ReviewJob.review_mode.label("review_mode"),
             ReviewJob.technical_status.label("technical_status"),
             ReviewJob.check_results_json.label("check_results_json"),
             func.row_number()
@@ -204,6 +213,7 @@ def get_project_summary(workspace: WorkspaceDep, session: SessionDep) -> Project
             ranked_jobs.c.project_id,
             ranked_jobs.c.id,
             ranked_jobs.c.status,
+            ranked_jobs.c.review_mode,
             ranked_jobs.c.technical_status,
             ranked_jobs.c.check_results_json,
         )
@@ -282,6 +292,7 @@ def get_project_summary(workspace: WorkspaceDep, session: SessionDep) -> Project
             latest_jobs.c.project_id,
             latest_jobs.c.id,
             latest_jobs.c.status,
+            latest_jobs.c.review_mode,
             latest_jobs.c.technical_status,
             latest_jobs.c.check_results_json,
             Project.video_type,
@@ -305,8 +316,9 @@ def get_project_summary(workspace: WorkspaceDep, session: SessionDep) -> Project
     }
     ready_for_review = sum(
         1
-        for project_id, job_id, job_status, technical_status, check_results, video_type, has_must_fix in latest_job_rows
+        for project_id, job_id, job_status, review_mode, technical_status, check_results, video_type, has_must_fix in latest_job_rows
         if job_status == "completed"
+        and review_mode == "standard"
         and technical_status in {"pass", "conditional"}
         and not has_must_fix
         and (
@@ -321,7 +333,11 @@ def get_project_summary(workspace: WorkspaceDep, session: SessionDep) -> Project
             or 0
         )
         == 0
-        and _all_required_checks_complete(check_results, video_type=video_type)
+        and _all_required_checks_complete(
+            check_results,
+            video_type=video_type,
+            review_mode=review_mode,
+        )
         and rights_complete_by_project.get(project_id, False)
         and not rights_failed_by_project.get(project_id, False)
     )

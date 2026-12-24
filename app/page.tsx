@@ -69,6 +69,8 @@ type Review = {
   videoTypeId: VideoTypeId;
   createdAt: string;
   latestJobId: string | null;
+  reviewMode: ProjectListItem["latest_job_review_mode"];
+  deliveryQcState: ProjectListItem["latest_job_delivery_qc_state"];
   technicalStatus: ProjectListItem["latest_job_technical_status"];
   status: ReviewStatus;
   mustFixCount: number | null;
@@ -192,6 +194,13 @@ function StatusBadge({ status }: { status: ReviewStatus }) {
     "Stop / hold": "failed",
     "Review incomplete": "technical",
     "Ready for human approval": "technical",
+    "Triage only (not a release certificate)": "technical",
+    "Delivery checks passed": "technical",
+    "Delivery checks failed": "failed",
+    "Delivery checks incomplete": "technical",
+    "Final master: pass": "technical",
+    "Final master: hold": "failed",
+    "Final master: incomplete": "technical",
     "In Progress": "in-progress",
     "Checks failed": "failed",
     Cancelled: "cancelled",
@@ -205,6 +214,8 @@ function StatusBadge({ status }: { status: ReviewStatus }) {
 function mapProjectStatus(project: ProjectListItem): ReviewStatus {
   return deriveReviewStatus({
     jobStatus: project.latest_job_status,
+    reviewMode: project.latest_job_review_mode,
+    deliveryQcState: project.latest_job_delivery_qc_state,
     technicalStatus: project.latest_job_technical_status,
     requiresSafeZone: project.video_type === "meta_ad",
     mustFixCount: project.latest_job_must_fix_count,
@@ -505,6 +516,8 @@ export default function Home() {
             videoTypeId: project.video_type,
             createdAt: project.created_at,
             latestJobId: project.latest_job_id,
+            reviewMode: project.latest_job_review_mode,
+            deliveryQcState: project.latest_job_delivery_qc_state,
             technicalStatus: project.latest_job_technical_status,
             status: mapProjectStatus(project),
             mustFixCount: project.latest_job_must_fix_count,
@@ -607,9 +620,16 @@ export default function Home() {
     const statusMatches =
       projectStatusFilter === "all" ||
       (projectStatusFilter === "fix" && review.status === "Fix first") ||
-      (projectStatusFilter === "hold" && review.status === "Stop / hold") ||
+      (projectStatusFilter === "hold" &&
+        ["Stop / hold", "Delivery checks failed", "Final master: hold"].includes(review.status)) ||
       (projectStatusFilter === "ready" && review.status === "Ready for human approval") ||
-      (projectStatusFilter === "incomplete" && review.status === "Review incomplete") ||
+      (projectStatusFilter === "incomplete" &&
+        [
+          "Review incomplete",
+          "Triage only (not a release certificate)",
+          "Delivery checks incomplete",
+          "Final master: incomplete",
+        ].includes(review.status)) ||
       (projectStatusFilter === "in_progress" && review.status === "In Progress");
     return searchMatches && typeMatches && statusMatches;
   });
@@ -766,6 +786,8 @@ export default function Home() {
     ? "Loading"
     : deriveReviewStatus({
         jobStatus: detailJob?.status ?? null,
+        reviewMode: detailJob?.review_mode,
+        deliveryQcState: detailJob?.delivery_qc_state,
         requiresSafeZone: selectedReview?.type === "meta_ad",
         technicalStatus:
           detailJob?.technical_status ?? selectedReview?.technicalStatus,
@@ -839,8 +861,15 @@ export default function Home() {
       dashboardStatusFilter === "all" ||
       (dashboardStatusFilter === "ready" && review.readyForReview) ||
       (dashboardStatusFilter === "must-fix" && (review.mustFixCount ?? 0) > 0) ||
-      (dashboardStatusFilter === "failed" && review.status === "Checks failed") ||
-      (dashboardStatusFilter === "incomplete" && review.status === "Review incomplete");
+      (dashboardStatusFilter === "failed" &&
+        ["Checks failed", "Stop / hold", "Delivery checks failed", "Final master: hold"].includes(review.status)) ||
+      (dashboardStatusFilter === "incomplete" &&
+        [
+          "Review incomplete",
+          "Triage only (not a release certificate)",
+          "Delivery checks incomplete",
+          "Final master: incomplete",
+        ].includes(review.status));
     const matchesType = reviewTypeFilter === "all" || review.type === reviewTypeFilter;
     const matchesSearch = review.name.toLocaleLowerCase().includes(reviewSearch.trim().toLocaleLowerCase());
     return matchesStatus && matchesType && matchesSearch;
@@ -876,7 +905,14 @@ export default function Home() {
     {
       label: "Checks incomplete",
       value: projectSummary
-        ? reviews.filter((review) => review.status === "Review incomplete").length
+        ? reviews.filter((review) =>
+            [
+              "Review incomplete",
+              "Triage only (not a release certificate)",
+              "Delivery checks incomplete",
+              "Final master: incomplete",
+            ].includes(review.status),
+          ).length
         : undefined,
       filter: "incomplete",
       note: "A missing required check blocks readiness",
@@ -958,9 +994,13 @@ export default function Home() {
           ? {
               ...review,
               latestJobId: job.id,
+              reviewMode: job.review_mode ?? "standard",
+              deliveryQcState: job.delivery_qc_state ?? null,
               technicalStatus: job.technical_status,
               status: deriveReviewStatus({
                 jobStatus: job.status,
+                reviewMode: job.review_mode ?? "standard",
+                deliveryQcState: job.delivery_qc_state,
                 requiresSafeZone: review.type === "meta_ad",
                 technicalStatus: job.technical_status,
                 mustFixCount: review.mustFixCount,

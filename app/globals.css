@@ -2266,6 +2266,27 @@ summary:focus-visible,
   font-size: 12px;
 }
 
+.film-scene-decision-summary {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin: 12px 0;
+}
+
+.film-scene-decision-summary > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 10px;
+}
+
+.film-scene-decision-summary p {
+  grid-column: 1 / -1;
+  margin: 0;
+}
+
 .version-preview-video {
   display: block;
   width: 100%;
@@ -3477,6 +3498,10 @@ summary:focus-visible,
   }
 
   .version-evidence-frame-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .film-scene-decision-summary {
     grid-template-columns: minmax(0, 1fr);
   }
 

@@ -21,11 +21,45 @@ NON_ACTIONABLE_DECISIONS = ("rejected", "intentional", "dismissed")
 LABEL_RIGHTS_CONSENT_TYPE = "label_rights_checklist"
 
 
+def delivery_qc_state_for_technical_status(technical_status: str) -> str:
+    if technical_status == "pass":
+        return "pass"
+    if technical_status == "fail":
+        return "fail"
+    return "incomplete"
+
+
+def review_mode_status(review_mode: str, technical_status: str) -> str | None:
+    if review_mode == "quick_scan":
+        return "Triage only (not a release certificate)"
+    if review_mode == "delivery_qc":
+        state = delivery_qc_state_for_technical_status(technical_status)
+        return {
+            "pass": "Delivery checks passed",
+            "fail": "Delivery checks failed",
+            "incomplete": "Delivery checks incomplete",
+        }[state]
+    if review_mode == "film":
+        final_master_status = (
+            "pass"
+            if technical_status == "pass"
+            else "hold"
+            if technical_status in {"conditional", "fail"}
+            else "incomplete"
+        )
+        return f"Final master: {final_master_status}"
+    return None
+
+
 def all_required_checks_complete(
     check_results: list[dict] | None,
     *,
     video_type: str | None = None,
+    review_mode: str = "standard",
 ) -> bool:
+    if review_mode != "standard":
+        return False
+
     statuses = {
         result.get("check_id"): result.get("status")
         for result in check_results or []

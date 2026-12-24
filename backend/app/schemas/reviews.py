@@ -467,7 +467,9 @@ class ProjectListItem(ApiSchema):
     created_at: datetime
     latest_job_id: UUID | None
     latest_job_status: JobStatus | None
+    latest_job_review_mode: Literal["standard", "quick_scan", "delivery_qc", "film"] | None = None
     latest_job_technical_status: TechnicalStatus = TechnicalStatus.INCOMPLETE
+    latest_job_delivery_qc_state: Literal["pass", "fail", "incomplete"] | None = None
     latest_job_has_must_fix: bool
     latest_job_must_fix_count: int | None = Field(ge=0)
     latest_job_ready_for_review: bool
@@ -879,7 +881,9 @@ class ClientReportExportLinks(ApiSchema):
 
 class ClientReportResponse(ApiSchema):
     job_status: JobStatus
-    review_mode: Literal["standard", "quick_scan", "delivery_qc"] = "standard"
+    review_mode: Literal["standard", "quick_scan", "delivery_qc", "film"] = "standard"
+    review_mode_status: str | None = None
+    delivery_qc_state: Literal["pass", "fail", "incomplete"] | None = None
     findings: list[ClientReportFinding]
     exports: ClientReportExportLinks
 
