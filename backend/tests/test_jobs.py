@@ -89,6 +89,8 @@ class ReviewJobProcessingTests(unittest.TestCase):
         source: Path | None,
         video_type: str = VideoType.META_AD.value,
         review_mode: str = "standard",
+        platform_placement: str = "Test placement",
+        creative_brief: str | None = None,
     ) -> tuple[str, Path]:
         storage_path = self.private_root / "workspace" / str(uuid4()) / "video.mp4"
         storage_path.parent.mkdir(parents=True, exist_ok=True)
@@ -102,10 +104,11 @@ class ReviewJobProcessingTests(unittest.TestCase):
                 video_type=video_type,
                 objective="Test objective",
                 audience="Test audience",
-                platform_placement="Test placement",
+                platform_placement=platform_placement,
                 territory="India",
                 language="English",
                 production_stage="rough_cut",
+                creative_brief=creative_brief,
             )
             session.add(project)
             session.flush()
@@ -160,6 +163,33 @@ class ReviewJobProcessingTests(unittest.TestCase):
             patch("app.services.media.ffmpeg.get_settings", return_value=self.settings),
         ):
             tasks.process_review_job.run(job_id)
+
+    def test_youtube_ad_job_persists_abcd_results_from_the_review_service(self) -> None:
+        job_id, _ = self._create_job(
+            source=self.videos["clean"],
+            video_type=VideoType.YOUTUBE_AD.value,
+            platform_placement="In-stream skippable",
+            creative_brief="Brand: Acme",
+        )
+        abcd_check = {
+            "check_id": "youtube_abcd",
+            "status": "incomplete",
+            "message": "ABCD incomplete.",
+            "measured_values": {"checks": []},
+            "error_code": "YOUTUBE_ABCD_INCOMPLETE",
+        }
+        with patch.object(
+            tasks,
+            "run_youtube_abcd_review",
+            new=AsyncMock(return_value=abcd_check),
+        ) as review:
+            self._run_task(job_id)
+        review.assert_awaited_once()
+        self.assertTrue(review.await_args.kwargs["allow_model"])
+        with self.session_factory() as session:
+            job = session.get(ReviewJob, job_id)
+            self.assertIsNotNone(job)
+            self.assertIn(abcd_check, job.check_results_json)
 
     def test_failed_attempt_can_retry_and_redelivery_does_not_duplicate_findings(self) -> None:
         job_id, storage_path = self._create_job(source=None)

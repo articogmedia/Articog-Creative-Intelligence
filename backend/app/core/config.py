@@ -43,7 +43,15 @@ class Settings(BaseSettings):
     )
     asset_signing_secret: str = ""
     private_storage_dir: str = "./private_assets"
-    storage_backend: str = Field(default="local", min_length=1)
+    storage_backend: Literal["local", "s3"] = Field(default="local")
+    s3_bucket: str = ""
+    s3_endpoint_url: str = ""
+    s3_region: str = "us-east-1"
+    s3_access_key_id: str = ""
+    s3_secret_access_key: str = ""
+    s3_session_token: str = ""
+    s3_server_side_encryption: Literal["AES256", "aws:kms"] = "AES256"
+    s3_kms_key_id: str = ""
     malware_scan_enabled: bool = False
     malware_scanner: str = Field(default="clamav", min_length=1)
     clamav_host: str = Field(default="127.0.0.1", min_length=1)

@@ -2201,6 +2201,92 @@ summary:focus-visible,
   padding: 12px;
 }
 
+.version-evidence-comparison {
+  display: grid;
+  gap: 12px;
+  margin: 18px 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 14px;
+}
+
+.version-evidence-comparison h4,
+.version-evidence-frame-card h5 {
+  margin: 0;
+}
+
+.version-evidence-finding-selector,
+.version-evidence-time-selector {
+  display: grid;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.version-evidence-finding-selector {
+  max-width: 640px;
+}
+
+.version-evidence-frame-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.version-evidence-frame-card {
+  display: grid;
+  align-content: start;
+  gap: 8px;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 12px;
+}
+
+.version-evidence-finding-title {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.version-evidence-frame {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 9;
+  object-fit: contain;
+  background: #000;
+}
+
+.version-evidence-frame-unavailable {
+  display: grid;
+  min-height: 120px;
+  place-items: center;
+  border: 1px dashed var(--line);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.film-scene-decision-summary {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin: 12px 0;
+}
+
+.film-scene-decision-summary > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 10px;
+}
+
+.film-scene-decision-summary p {
+  grid-column: 1 / -1;
+  margin: 0;
+}
+
 .version-preview-video {
   display: block;
   width: 100%;
@@ -3408,6 +3494,14 @@ summary:focus-visible,
   }
 
   .version-preview-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .version-evidence-frame-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .film-scene-decision-summary {
     grid-template-columns: minmax(0, 1fr);
   }
 

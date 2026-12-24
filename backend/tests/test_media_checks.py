@@ -60,6 +60,10 @@ class FFmpegTechnicalChecksTests(unittest.TestCase):
         )
         self.assertEqual(missing_audio.severity.value, "should_fix")
 
+    def test_youtube_ad_uses_pilot_media_checks_without_delivery_claims(self) -> None:
+        report = self._check(self.videos["clean"], "youtube_ad")
+        self.assertIn("metadata", {check.check_id for check in report.checks})
+
     def test_silent_audio_is_reported_with_measured_interval_and_ebur128_status(self) -> None:
         report = self._check(self.videos["silent"])
         silence = [finding for finding in report.findings if finding.code == "AUDIO_SILENCE_INTERVAL"]

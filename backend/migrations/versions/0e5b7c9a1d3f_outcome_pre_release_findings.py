@@ -4,6 +4,7 @@ from typing import Sequence, Union
 
 from alembic import op
 import sqlalchemy as sa
+from sqlalchemy import inspect
 
 
 revision: str = "0e5b7c9a1d3f"
@@ -13,15 +14,17 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
-    op.add_column(
-        "outcome_records",
-        sa.Column(
-            "pre_release_findings_json",
-            sa.JSON(),
-            server_default=sa.text("'[]'"),
-            nullable=False,
-        ),
-    )
+    columns = {column["name"] for column in inspect(op.get_bind()).get_columns("outcome_records")}
+    if "pre_release_findings_json" not in columns:
+        op.add_column(
+            "outcome_records",
+            sa.Column(
+                "pre_release_findings_json",
+                sa.JSON(),
+                server_default=sa.text("'[]'"),
+                nullable=False,
+            ),
+        )
 
 
 def downgrade() -> None:

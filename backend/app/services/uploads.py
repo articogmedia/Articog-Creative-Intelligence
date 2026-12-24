@@ -155,6 +155,8 @@ async def store_upload(
             )
         try:
             scanner = get_malware_scanner(settings)
+            if scanner is None and getattr(storage, "requires_malware_scan", False):
+                raise MalwareScannerUnavailable()
             if scanner is not None:
                 await asyncio.to_thread(scanner.scan, storage.local_path(storage_key))
         except MalwareDetectedError as error:
@@ -173,6 +175,7 @@ async def store_upload(
                     "message": "The upload was blocked because malware scanning is unavailable.",
                 },
             ) from error
+        await asyncio.to_thread(storage.commit_upload, storage_key)
         return storage_key, total_bytes, filename[:255], CANONICAL_MEDIA_TYPES[extension]
     except StorageError as error:
         storage.delete(storage_key)

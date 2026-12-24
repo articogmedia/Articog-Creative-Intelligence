@@ -20,8 +20,13 @@ import {
   type FilmSceneSplitSegment,
   type FilmScreenplayParseResponse,
   type FilmReviewGuidanceResponse,
+  type ReviewJobResponse,
   type UserRole,
 } from "../lib/api";
+import {
+  deriveFilmFinalMasterStatus,
+  summarizeFilmSceneDecisions,
+} from "../reviews/status";
 
 const EMPTY_SCENE: FilmSceneInput = {
   story_order: 0,
@@ -126,10 +131,14 @@ export default function FilmReviewPanel({
   projectId,
   currentUserRole,
   demoMode,
+  reviewMode,
+  technicalStatus,
 }: {
   projectId: string;
   currentUserRole: UserRole | null;
   demoMode: boolean;
+  reviewMode: ReviewJobResponse["review_mode"];
+  technicalStatus: ReviewJobResponse["technical_status"];
 }) {
   const [scenes, setScenes] = useState<FilmSceneResponse[]>([]);
   const [ledger, setLedger] = useState<FilmContinuityConflictResponse[]>([]);
@@ -417,6 +426,25 @@ export default function FilmReviewPanel({
     try {
       const { jsPDF } = await import("jspdf");
       const pdf = new jsPDF({ unit: "pt", format: "a4" });
+      if (reviewMode === "film") {
+        const decisionCounts = summarizeFilmSceneDecisions(
+          scenes.map((scene) => scene.decision),
+        );
+        pdf.setFontSize(16);
+        pdf.text("Film review summary", 44, 52);
+        pdf.setFontSize(11);
+        pdf.text(
+          `Final master: ${deriveFilmFinalMasterStatus(technicalStatus)}`,
+          44,
+          76,
+        );
+        pdf.text(
+          `Scenes — Keep: ${decisionCounts.keep}; Discuss: ${decisionCounts.discuss}; Fix: ${decisionCounts.fix}`,
+          44,
+          96,
+        );
+        pdf.addPage();
+      }
       scenes.forEach((scene, index) => {
         if (index > 0) pdf.addPage();
         pdf.setFontSize(16);
@@ -465,6 +493,9 @@ export default function FilmReviewPanel({
   if (demoMode || currentUserRole === "client") return null;
 
   const selected = scenes.find((scene) => scene.scene_id === selectedId) ?? null;
+  const sceneDecisionCounts = summarizeFilmSceneDecisions(
+    scenes.map((scene) => scene.decision),
+  );
   return (
     <section className="card film-review-panel" aria-labelledby="film-review-title">
       <div className="projects-toolbar">
@@ -483,6 +514,16 @@ export default function FilmReviewPanel({
             {exportingPdf ? "Creating PDF…" : "PDF"}
           </button>
         </div>
+      </div>
+      <div className="film-scene-decision-summary" aria-label="Scene decision summary">
+        <div><strong>Keep</strong><span>{sceneDecisionCounts.keep}</span></div>
+        <div><strong>Discuss</strong><span>{sceneDecisionCounts.discuss}</span></div>
+        <div><strong>Fix</strong><span>{sceneDecisionCounts.fix}</span></div>
+        {reviewMode === "film" && (
+          <p>
+            <strong>Final master:</strong> {deriveFilmFinalMasterStatus(technicalStatus)}
+          </p>
+        )}
       </div>
       {error && <p className="error-message" role="alert">{error}</p>}
       {canManage && (

@@ -25,6 +25,10 @@ from app.schemas.reviews import (
     ClientReportResponse,
 )
 from app.services.audit import record_audit_event
+from app.services.readiness import (
+    delivery_qc_state_for_technical_status,
+    review_mode_status,
+)
 
 router = APIRouter(tags=["client reports"])
 MAX_LINK_LIFETIME_HOURS = 30 * 24
@@ -144,16 +148,25 @@ def read_client_report(
         _render_finding(finding)
         for finding in report.findings
     )
-    mode_note = (
-        "<p><strong>Fast triage only; this is never a release certificate.</strong></p>"
-        if report.review_mode == "quick_scan"
-        else (
-            "<p><strong>Delivery QC only:</strong> buyer-specific delivery checks are "
-            "not approval. Unknown requirements are not verified; a person makes the final decision.</p>"
-            if report.review_mode == "delivery_qc"
-            else ""
+    mode_status = review_mode_status(job.review_mode, job.technical_status)
+    if report.review_mode == "quick_scan":
+        mode_note = (
+            f"<p><strong>{html.escape(mode_status or '')}</strong> "
+            "A person must review the video before any release decision.</p>"
         )
-    )
+    elif report.review_mode == "delivery_qc":
+        mode_note = (
+            f"<p><strong>{html.escape(mode_status or '')}</strong> "
+            "Buyer-specific measured delivery checks only; unknown requirements remain unverified. "
+            "This is not approval.</p>"
+        )
+    elif report.review_mode == "film":
+        mode_note = (
+            f"<p><strong>{html.escape(mode_status or '')}</strong> "
+            "Scene decisions are shown individually; no aggregate score or automated approval.</p>"
+        )
+    else:
+        mode_note = ""
     export_base = html.escape(
         f"{_proxy_prefix(request)}/api/v1/client-reports/{token}",
         quote=True,
@@ -217,6 +230,12 @@ def export_client_report_json(token: str, session: SessionDep) -> Response:
     payload = {
         "job_status": job.status,
         "review_mode": job.review_mode,
+        "review_mode_status": review_mode_status(job.review_mode, job.technical_status),
+        "delivery_qc_state": (
+            delivery_qc_state_for_technical_status(job.technical_status)
+            if job.review_mode == "delivery_qc"
+            else None
+        ),
         "findings": [
             finding.model_dump(mode="json")
             for finding in _client_findings(session, link.workspace_id, job.id)
@@ -237,6 +256,9 @@ def export_client_report_csv(token: str, session: SessionDep) -> Response:
     writer = csv.writer(output, lineterminator="\r\n")
     writer.writerow(
         [
+            "review_mode",
+            "review_mode_status",
+            "delivery_qc_state",
             "finding_id",
             "category",
             "severity",
@@ -257,6 +279,13 @@ def export_client_report_csv(token: str, session: SessionDep) -> Response:
             writer.writerow(
                 _safe_csv_cell(value)
                 for value in (
+                    job.review_mode,
+                    review_mode_status(job.review_mode, job.technical_status),
+                    (
+                        delivery_qc_state_for_technical_status(job.technical_status)
+                        if job.review_mode == "delivery_qc"
+                        else None
+                    ),
                     finding.finding_id,
                     finding.category,
                     finding.severity,
@@ -290,6 +319,12 @@ def _client_report_data(
     return ClientReportResponse(
         job_status=job.status,
         review_mode=job.review_mode,
+        review_mode_status=review_mode_status(job.review_mode, job.technical_status),
+        delivery_qc_state=(
+            delivery_qc_state_for_technical_status(job.technical_status)
+            if job.review_mode == "delivery_qc"
+            else None
+        ),
         findings=_client_findings(session, link.workspace_id, job.id),
         exports=ClientReportExportLinks(
             json=f"{export_base}/findings/export.json",

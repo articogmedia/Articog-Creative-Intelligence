@@ -23,6 +23,7 @@ from app.services.ai.providers import (
     ProviderImage,
     ProviderReference,
     ProviderVideo,
+    YouTubeABCDResponse,
 )
 from app.services.media.ffmpeg import extract_timestamped_frames, probe_video
 
@@ -153,6 +154,20 @@ class LocalAIProvider:
         except ValidationError as error:
             raise AIProviderInvalidResponse(
                 "The local AI endpoint response did not match the findings schema."
+            ) from error
+
+    async def generate_youtube_abcd(
+        self,
+        prompt: str,
+        images: Sequence[ProviderImage] = (),
+    ) -> YouTubeABCDResponse:
+        try:
+            return YouTubeABCDResponse.model_validate(
+                await self._complete(prompt, images)
+            )
+        except ValidationError as error:
+            raise AIProviderInvalidResponse(
+                "The local AI endpoint response did not match the YouTube ABCD schema."
             ) from error
 
     async def generate_creative_assessment(

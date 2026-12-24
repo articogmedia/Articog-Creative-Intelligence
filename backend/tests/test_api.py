@@ -1348,6 +1348,8 @@ class ReviewApiTests(unittest.TestCase):
         self.assertEqual(project_rows[queued_project["id"]]["latest_job_must_fix_count"], 0)
         self.assertIsNone(project_rows[no_job_project["id"]]["latest_job_must_fix_count"])
         self.assertTrue(project_rows[ready_project["id"]]["latest_job_ready_for_review"])
+        self.assertEqual(project_rows[ready_project["id"]]["latest_job_review_mode"], "standard")
+        self.assertIsNone(project_rows[ready_project["id"]]["latest_job_delivery_qc_state"])
         self.assertFalse(project_rows[incomplete_project["id"]]["latest_job_ready_for_review"])
         self.assertFalse(project_rows[missing_creative_project["id"]]["latest_job_ready_for_review"])
         self.assertFalse(project_rows[blocker_project["id"]]["latest_job_ready_for_review"])
@@ -1365,6 +1367,7 @@ class ReviewApiTests(unittest.TestCase):
             for row in self.client.get("/api/v1/projects", headers=self.auth).json()
         }
         self.assertFalse(quick_scan_rows[ready_project["id"]]["latest_job_ready_for_review"])
+        self.assertEqual(quick_scan_rows[ready_project["id"]]["latest_job_review_mode"], "quick_scan")
         approval_response = self.client.post(
             f"/api/v1/jobs/{ready_job_id}/approval",
             headers=self.auth,
@@ -2918,6 +2921,9 @@ class ReviewApiTests(unittest.TestCase):
         json_export = self.client.get(json_path, headers=self.auth)
         self.assertEqual(json_export.status_code, 200, json_export.text)
         self.assertIn("application/json", json_export.headers["content-type"])
+        self.assertEqual(json_export.json()["review_mode"], "standard")
+        self.assertIsNone(json_export.json()["review_mode_status"])
+        self.assertIsNone(json_export.json()["delivery_qc_state"])
         json_finding = next(
             item
             for item in json_export.json()["findings"]
@@ -2938,6 +2944,9 @@ class ReviewApiTests(unittest.TestCase):
         self.assertEqual(csv_export.status_code, 200, csv_export.text)
         self.assertIn("text/csv", csv_export.headers["content-type"])
         csv_rows = list(csv.DictReader(StringIO(csv_export.text)))
+        self.assertEqual(csv_rows[0]["review_mode"], "standard")
+        self.assertEqual(csv_rows[0]["review_mode_status"], "")
+        self.assertEqual(csv_rows[0]["delivery_qc_state"], "")
         csv_finding = next(
             row for row in csv_rows if row["finding_id"] == finding_read["id"]
         )
@@ -3059,6 +3068,9 @@ class ReviewApiTests(unittest.TestCase):
         self.assertEqual(report_data.headers["referrer-policy"], "no-referrer")
         data = report_data.json()
         self.assertEqual(len(data["findings"]), 1)
+        self.assertEqual(data["review_mode"], "standard")
+        self.assertIsNone(data["review_mode_status"])
+        self.assertIsNone(data["delivery_qc_state"])
         finding = data["findings"][0]
         self.assertEqual(finding["finding_id"], finding_id)
         self.assertEqual(finding["evidence"][0]["evidence_class"], "B")
@@ -3073,6 +3085,8 @@ class ReviewApiTests(unittest.TestCase):
 
         json_export = self.client.get(f"{report_path}/findings/export.json")
         self.assertEqual(json_export.status_code, 200, json_export.text)
+        self.assertEqual(json_export.json()["review_mode"], "standard")
+        self.assertIsNone(json_export.json()["review_mode_status"])
         self.assertEqual(len(json_export.json()["findings"]), 1)
         self.assertNotIn("human_decision", json_export.text)
         self.assertNotIn("Other job confidential finding", json_export.text)
@@ -3081,6 +3095,7 @@ class ReviewApiTests(unittest.TestCase):
         self.assertEqual(csv_export.status_code, 200, csv_export.text)
         csv_rows = list(csv.DictReader(StringIO(csv_export.text)))
         self.assertEqual(len(csv_rows), 1)
+        self.assertEqual(csv_rows[0]["review_mode"], "standard")
         self.assertEqual(csv_rows[0]["finding_id"], finding_id)
         self.assertEqual(csv_rows[0]["evidence_coverage_count"], "1")
         self.assertEqual(csv_rows[0]["description"], '\'=SUM(1,1)<script>alert("x")</script>')

@@ -13,6 +13,10 @@ from app.db.models import Asset, EvidenceRecord, Finding, Project, ReviewJob
 from app.db.session import SessionLocal
 from app.schemas.reviews import AssetCategory, JobStatus
 from app.services.ai.providers import FindingOutput
+from app.services.ai.youtube_abcd import (
+    incomplete_youtube_abcd_result,
+    run_youtube_abcd_review,
+)
 from app.services.ai.finding_verification import similar_issue_text
 from app.services.ai.creative_effectiveness import CreativeEffectivenessOutcome
 from app.services.ai.costs import (
@@ -382,6 +386,13 @@ def process_review_job(job_id: str) -> None:
                             "error_code": "VIDEO_METADATA_INCOMPLETE",
                         }
                     )
+                if project.video_type == "youtube_ad":
+                    job.check_results_json.append(
+                        incomplete_youtube_abcd_result(
+                            project.platform_placement,
+                            "video metadata is incomplete.",
+                        )
+                    )
                 job.status = JobStatus.FAILED.value
                 job.stage = "metadata_incomplete"
                 job.error_code = (
@@ -473,6 +484,36 @@ def process_review_job(job_id: str) -> None:
                         attention_risk_only=job.review_mode == "quick_scan",
                     )
                 )
+            additional_checks: list[dict[str, object]] = []
+            if project.video_type == "youtube_ad":
+                ocr_check = next(
+                    (
+                        check.as_check_result()
+                        for check in visual_review.checks
+                        if check.check_id == "on_screen_text"
+                    ),
+                    None,
+                )
+                transcript_outcome = full_video_assessment.reviewers.speech_transcription
+                transcript_check = (
+                    transcript_outcome.as_check_result()
+                    if transcript_outcome is not None
+                    else None
+                )
+                additional_checks.append(
+                    asyncio.run(
+                        run_youtube_abcd_review(
+                            video_path,
+                            float(report.metadata["duration_seconds"]),
+                            project,
+                            job,
+                            ocr_check=ocr_check,
+                            transcript_check=transcript_check,
+                            session=session,
+                            allow_model=job.review_mode != "quick_scan",
+                        )
+                    )
+                )
             _save_report(
                 session,
                 job,
@@ -482,6 +523,7 @@ def process_review_job(job_id: str) -> None:
                 full_video_assessment.creative_effectiveness,
                 full_video_assessment,
                 cost_tracker,
+                additional_checks,
             )
         except ReviewCancelled:
             session.refresh(job)
@@ -524,6 +566,7 @@ def _save_report(
     creative_effectiveness: CreativeEffectivenessOutcome,
     full_video_assessment: FullVideoAssessmentOutcome,
     cost_tracker: ReviewJobCostTracker | None = None,
+    additional_checks: list[dict[str, object]] | None = None,
 ) -> None:
     session.refresh(job)
     if job.status == JobStatus.CANCELLED.value:
@@ -533,6 +576,7 @@ def _save_report(
         + visual_review.as_check_results()
         + full_video_assessment.as_check_results()
         + [creative_effectiveness.as_check_result()]
+        + (additional_checks or [])
     )
     project = session.scalar(
         select(Project).where(

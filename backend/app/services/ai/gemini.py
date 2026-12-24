@@ -24,6 +24,7 @@ from app.services.ai.providers import (
     ProviderImage,
     ProviderReference,
     ProviderVideo,
+    YouTubeABCDResponse,
 )
 
 
@@ -230,6 +231,41 @@ _ATTENTION_RISK_RESPONSE_SCHEMA = {
     },
 }
 
+_YOUTUBE_ABCD_RESPONSE_SCHEMA = {
+    "type": "OBJECT",
+    "required": ["checks"],
+    "properties": {
+        "checks": {
+            "type": "ARRAY",
+            "minItems": 3,
+            "maxItems": 3,
+            "items": {
+                "type": "OBJECT",
+                "required": [
+                    "dimension",
+                    "status",
+                    "timestamp_seconds",
+                    "evidence_frame_seconds",
+                    "observation",
+                ],
+                "properties": {
+                    "dimension": {
+                        "type": "STRING",
+                        "enum": ["attract", "connect", "direct"],
+                    },
+                    "status": {
+                        "type": "STRING",
+                        "enum": ["pass", "fail", "not_verified"],
+                    },
+                    "timestamp_seconds": {"type": "NUMBER"},
+                    "evidence_frame_seconds": {"type": "NUMBER"},
+                    "observation": {"type": "STRING"},
+                },
+            },
+        }
+    },
+}
+
 
 UploadedGeminiVideo = ProviderVideo
 
@@ -325,6 +361,66 @@ class GeminiProvider:
         except (ValueError, KeyError, IndexError, TypeError) as error:
             raise AIProviderInvalidResponse(
                 "Gemini returned a response that did not match the findings schema."
+            ) from error
+
+    async def generate_youtube_abcd(
+        self,
+        prompt: str,
+        images: Sequence[ProviderImage] = (),
+    ) -> YouTubeABCDResponse:
+        settings = get_settings()
+        if not settings.gemini_api_key:
+            raise AIProviderUnavailable("Gemini is not configured; no ABCD checks were generated.")
+        parts: list[dict[str, object]] = [{"text": prompt}]
+        for image in images:
+            parts.extend(
+                [
+                    {"text": f"Supplied video frame at {image.timestamp_seconds:.3f} seconds."},
+                    {
+                        "inline_data": {
+                            "mime_type": image.mime_type,
+                            "data": base64.b64encode(image.data).decode("ascii"),
+                        }
+                    },
+                ]
+            )
+        request_body = {
+            "contents": [{"parts": parts}],
+            "generationConfig": {
+                "responseMimeType": "application/json",
+                "responseSchema": _YOUTUBE_ABCD_RESPONSE_SCHEMA,
+            },
+        }
+        url = (
+            "https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{settings.gemini_model}:generateContent"
+        )
+        try:
+            before_paid_call()
+            async with httpx.AsyncClient(timeout=settings.gemini_timeout_seconds) as client:
+                response = await client.post(
+                    url,
+                    headers={"x-goog-api-key": settings.gemini_api_key},
+                    json=request_body,
+                )
+        except httpx.TimeoutException as error:
+            raise AIProviderTimeout("Gemini ABCD review timed out.") from error
+        except httpx.RequestError as error:
+            raise AIProviderUnavailable("Gemini could not be reached for ABCD review.") from error
+        if response.status_code == 429:
+            raise AIProviderRateLimited(response.headers.get("Retry-After"))
+        if response.status_code >= 500:
+            raise AIProviderUnavailable("Gemini is temporarily unavailable.")
+        if response.is_error:
+            raise AIProviderError(f"Gemini rejected the ABCD request (HTTP {response.status_code}).")
+        try:
+            response_body = _response_json(response)
+            record_paid_usage(response_body.get("usageMetadata"))
+            text = response_body["candidates"][0]["content"]["parts"][0]["text"]
+            return YouTubeABCDResponse.model_validate(json.loads(text))
+        except (ValueError, KeyError, IndexError, TypeError) as error:
+            raise AIProviderInvalidResponse(
+                "Gemini returned a response that did not match the YouTube ABCD schema."
             ) from error
 
     async def generate_creative_assessment(

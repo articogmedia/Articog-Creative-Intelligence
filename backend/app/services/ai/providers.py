@@ -72,6 +72,22 @@ class AttentionRiskBatch(BaseModel):
     notes: list[AttentionRiskNote] = Field(min_length=5, max_length=10)
 
 
+class YouTubeABCDItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    dimension: Literal["attract", "connect", "direct"]
+    status: Literal["pass", "fail", "not_verified"]
+    timestamp_seconds: float = Field(ge=0, allow_inf_nan=False)
+    evidence_frame_seconds: float = Field(ge=0, allow_inf_nan=False)
+    observation: str = Field(min_length=1, max_length=1200)
+
+
+class YouTubeABCDResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    checks: list[YouTubeABCDItem] = Field(min_length=3, max_length=3)
+
+
 @dataclass(frozen=True)
 class ProviderImage:
     timestamp_seconds: float
@@ -173,6 +189,13 @@ class AIProvider(Protocol):
     ) -> AttentionRiskBatch:
         """Return qualitative attention-risk notes from the complete video."""
 
+    async def generate_youtube_abcd(
+        self,
+        prompt: str,
+        images: Sequence[ProviderImage] = (),
+    ) -> YouTubeABCDResponse:
+        """Return schema-validated model-dependent YouTube ABCD observations."""
+
 
 class LocalAIProviderStub:
     """Local adapter placeholder; local media checks remain available without AI inference."""
@@ -246,6 +269,14 @@ class LocalAIProviderStub:
         video_path: Path,
     ) -> AttentionRiskBatch:
         del prompt, video_path
+        self._not_implemented()
+
+    async def generate_youtube_abcd(
+        self,
+        prompt: str,
+        images: Sequence[ProviderImage] = (),
+    ) -> YouTubeABCDResponse:
+        del prompt, images
         self._not_implemented()
 
 
