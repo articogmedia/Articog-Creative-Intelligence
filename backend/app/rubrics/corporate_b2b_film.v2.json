@@ -1,0 +1,50 @@
+{
+  "rubric_id": "corporate_b2b_film",
+  "version": 2,
+  "criteria": [
+    {
+      "id": "fact_accuracy",
+      "label": "Fact accuracy",
+      "question": "Do statements about the company, people, facilities, performance, and claims match approved source material, with no unsupported figures?",
+      "weight": 25
+    },
+    {
+      "id": "proposition",
+      "label": "proposition",
+      "question": "Does the film state a specific value for a defined business audience and show how the company's product or service delivers it?",
+      "weight": 20
+    },
+    {
+      "id": "trust_proof",
+      "label": "trust/proof",
+      "question": "Are each statistic, customer outcome, credential, and facility claim backed by approved evidence and accurately attributed?",
+      "weight": 20
+    },
+    {
+      "id": "narrative",
+      "label": "narrative",
+      "question": "Does the edit connect a business problem to the company's response and a credible outcome in a sequence with no unexplained jumps?",
+      "weight": 15
+    },
+    {
+      "id": "craft",
+      "label": "craft",
+      "question": "Are interviews, facility and product shots, graphics, and sound clear and consistent, without distracting technical defects?",
+      "weight": 10
+    },
+    {
+      "id": "next_step",
+      "label": "next step",
+      "question": "Does the closing frame or spoken line give the intended business viewer one clear next action and the correct contact or destination?",
+      "weight": 10
+    }
+  ],
+  "stop_hold_rules": [],
+  "evidence_requirements": [
+    "approved company facts, people, facilities and claims"
+  ],
+  "profile_guidance": [
+    "Healthcare, finance, education and property need sector-specific substantiation and legal review.",
+    "No invented patient/customer results, facilities, prices, qualifications or guarantees."
+  ]
+}

@@ -1,0 +1,50 @@
+{
+  "rubric_id": "recruitment_real_estate",
+  "version": 2,
+  "criteria": [
+    {
+      "id": "accuracy",
+      "label": "Accuracy",
+      "question": "Do role or property details, compensation or price, qualifications or features, availability, and required disclosures match verified source information?",
+      "weight": 25
+    },
+    {
+      "id": "audience_relevance",
+      "label": "audience relevance",
+      "question": "Do the opening and examples address the intended candidate's or buyer's concrete needs using details relevant to that audience?",
+      "weight": 20
+    },
+    {
+      "id": "proof_visual_truth",
+      "label": "proof/visual truth",
+      "question": "Do visuals show the actual role or property and verified facilities or features without altered or staged details that could mislead?",
+      "weight": 20
+    },
+    {
+      "id": "proposition",
+      "label": "proposition",
+      "question": "Does the film state a specific reason to choose this role or property and support it with visible or verified evidence?",
+      "weight": 15
+    },
+    {
+      "id": "call_to_action",
+      "label": "CTA",
+      "question": "Does the closing screen specify one clear action, such as applying or enquiring, with the correct contact or destination?",
+      "weight": 10
+    },
+    {
+      "id": "craft",
+      "label": "craft",
+      "question": "Are shots steady and well-framed, dialogue and music intelligible and balanced, and graphics or captions legible throughout?",
+      "weight": 10
+    }
+  ],
+  "stop_hold_rules": [],
+  "evidence_requirements": [
+    "verified role/property details and disclosures"
+  ],
+  "profile_guidance": [
+    "Healthcare, finance, education and property need sector-specific substantiation and legal review.",
+    "No invented patient/customer results, facilities, prices, qualifications or guarantees."
+  ]
+}
