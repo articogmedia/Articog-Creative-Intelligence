@@ -20,10 +20,13 @@ from app.services.ai.finding_verification import (
     mark_verification_incomplete,
 )
 from app.services.ai.costs import (
+    FILM_PASS_CHUNK_SIZE,
+    FILM_PASS_OVERLAP,
     CostLimitExceeded,
     CostMeteringUnavailable,
     before_paid_call,
     current_ai_model,
+    film_pass_chunk_sizes,
     cost_block_reason,
     mark_current_ai_call_cached,
     track_ai_call,
@@ -47,8 +50,6 @@ from app.services.media.ffmpeg import extract_timestamped_frames
 
 FILM_STORY_PROMPT_VERSION = 1
 FILM_SHOT_PROMPT_VERSION = 1
-FILM_PASS_CHUNK_SIZE = 10
-FILM_PASS_OVERLAP = 1
 _FILM_STORY_PROMPT_TEMPLATE = (
     "Film story pass v1: only review narrative setup, payoff, and continuity."
 )
@@ -74,14 +75,25 @@ def film_scene_content_hash(data: dict[str, Any]) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def _overlapping_chunks(scene_ids: Sequence[str], size: int = 10, overlap: int = 1) -> list[list[str]]:
+def _overlapping_chunks(
+    scene_ids: Sequence[str],
+    size: int = FILM_PASS_CHUNK_SIZE,
+    overlap: int = FILM_PASS_OVERLAP,
+) -> list[list[str]]:
     if size < 1 or overlap < 0 or overlap >= size:
         raise ValueError("Chunk size must be positive and overlap must be smaller than the chunk.")
     if not scene_ids:
         return []
+    if size == FILM_PASS_CHUNK_SIZE and overlap == FILM_PASS_OVERLAP:
+        chunk_sizes = film_pass_chunk_sizes(len(scene_ids))
+        start = 0
+        chunks = []
+        for chunk_size in chunk_sizes:
+            chunks.append(list(scene_ids[start : start + chunk_size]))
+            start += size - overlap
+        return chunks
     step = size - overlap
-    chunks = [list(scene_ids[start : start + size]) for start in range(0, len(scene_ids), step)]
-    return chunks
+    return [list(scene_ids[start : start + size]) for start in range(0, len(scene_ids), step)]
 
 
 def _chunks_for_changed_scenes(

@@ -67,6 +67,7 @@ class ReviewJobProcessingTests(unittest.TestCase):
             media_timeout_seconds=30,
             gemini_api_key="",
             gemini_job_cost_limit_usd=2.0,
+            effective_gemini_film_cost_limit_usd=2.0,
             model_for_review_mode=lambda review_mode: "test-model",
         )
         cls.engine = create_engine(f"sqlite:///{(cls.root / 'jobs.db').as_posix()}")
@@ -250,7 +251,7 @@ class ReviewJobProcessingTests(unittest.TestCase):
             )
             self.assertEqual(repeated_count, finding_count)
 
-    def test_film_worker_preserves_cost_and_reports_unconfigured_passes_incomplete(self) -> None:
+    def test_film_worker_stays_incomplete_when_cost_limit_is_reached(self) -> None:
         job_id, _ = self._create_job(
             source=self.videos["clean"],
             video_type="feature_film",
@@ -260,6 +261,7 @@ class ReviewJobProcessingTests(unittest.TestCase):
             job = session.get(ReviewJob, job_id)
             self.assertIsNotNone(job)
             job.cost_micros = 123
+            job.cost_limit_micros = 123
             session.add(
                 FilmScene(
                     workspace_id=job.workspace_id,
@@ -365,14 +367,14 @@ class ReviewJobProcessingTests(unittest.TestCase):
             self.assertEqual(job.status, JobStatus.INCOMPLETE.value)
             self.assertEqual(job.technical_status, "incomplete")
             self.assertEqual(job.cost_micros, 123)
-            self.assertEqual(job.error_code, "FILM_REVIEW_PASSES_INCOMPLETE")
+            self.assertEqual(job.error_code, "COST_LIMIT_EXCEEDED")
             self.assertEqual(
                 [check["status"] for check in job.check_results_json],
                 ["incomplete"] * 11,
             )
             self.assertEqual(
                 job.check_results_json[9]["error_code"],
-                "GEMINI_NOT_CONFIGURED",
+                "COST_LIMIT_EXCEEDED",
             )
 
     def test_quick_scan_skips_visual_checks_and_records_remaining_checks_incomplete(self) -> None:

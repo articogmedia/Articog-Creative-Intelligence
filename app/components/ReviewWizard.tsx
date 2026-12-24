@@ -944,8 +944,6 @@ export default function ReviewWizard({
               <strong>
                 {demoMode
                   ? "Demo placeholder"
-                  : data.reviewMode === "film"
-                    ? "$0 AI cost · no paid calls"
                   : estimateState === "ready" && reviewEstimate
                     ? `${new Intl.NumberFormat(undefined, {
                         style: "currency",
@@ -958,8 +956,11 @@ export default function ReviewWizard({
               <p>
                 {demoMode
                   ? "No processing will run and no cost will be incurred in demo mode."
-                  : data.reviewMode === "film"
-                    ? "The current film story and shot passes are not run automatically; film checks remain incomplete for human review."
+                  : data.reviewMode === "film" && estimateState === "ready" && reviewEstimate
+                    ? `Film estimate counts story and original-frame passes for the current scene chunks. Must-fix verification calls may add cost. Film per-job limit: ${new Intl.NumberFormat(undefined, {
+                        style: "currency",
+                        currency: reviewEstimate.cost_currency,
+                      }).format(reviewEstimate.cost_limit_micros / 1_000_000)}.`
                   : estimateState === "ready" && reviewEstimate
                     ? `Estimate based on the selected video and configured model prices. Per-job cap: ${new Intl.NumberFormat(undefined, {
                         style: "currency",
@@ -1189,7 +1190,9 @@ export default function ReviewWizard({
                   </div>
                 )}
                 <p className="small muted">
-                  The earlier cost estimate is for a standard review. Quick scan makes only one AI pass.
+                  {data.reviewMode === "film"
+                    ? "Film estimates use the current scene count; blocker-verification calls may add cost, and the film limit stops further paid calls."
+                    : "The estimate reflects the selected review mode and configured model prices."}
                 </p>
               </fieldset>
             )}

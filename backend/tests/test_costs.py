@@ -24,6 +24,7 @@ from app.services.ai.costs import (
 
 def _settings() -> Settings:
     return Settings(
+        _env_file=None,
         gemini_model="test-model",
         gemini_detailed_model="test-model",
         gemini_model_prices_json=(
@@ -49,6 +50,7 @@ class ReviewCostTests(unittest.TestCase):
 
     def test_estimates_use_mode_specific_model_prices_and_fallback(self) -> None:
         settings = Settings(
+            _env_file=None,
             gemini_model="quick-model",
             gemini_detailed_model="detailed-model",
             gemini_model_prices_json=(
@@ -61,10 +63,16 @@ class ReviewCostTests(unittest.TestCase):
 
         quick_scan = estimate_review_cost(10, settings, review_mode="quick_scan")
         detailed = estimate_review_cost(10, settings, review_mode="standard")
-        film = estimate_review_cost(10, settings, review_mode="film")
+        film = estimate_review_cost(
+            10,
+            settings,
+            review_mode="film",
+            film_scene_count=1,
+        )
         fallback = estimate_review_cost(
             10,
             Settings(
+                _env_file=None,
                 gemini_model="quick-model",
                 gemini_model_prices_json=(
                     '{"quick-model":{"input_usd_per_million_tokens":1,'
@@ -72,11 +80,43 @@ class ReviewCostTests(unittest.TestCase):
                 ),
             ),
             review_mode="film",
+            film_scene_count=1,
         )
 
         self.assertGreater(detailed.estimated_cost_micros, quick_scan.estimated_cost_micros)
-        self.assertEqual(film.estimated_cost_micros, detailed.estimated_cost_micros)
-        self.assertEqual(fallback.estimated_cost_micros, quick_scan.estimated_cost_micros)
+        self.assertGreater(film.estimated_cost_micros, fallback.estimated_cost_micros)
+
+    def test_film_estimate_uses_scene_chunks_and_film_limit(self) -> None:
+        settings = Settings(
+            _env_file=None,
+            gemini_model="quick-model",
+            gemini_detailed_model="detailed-model",
+            gemini_model_prices_json=(
+                '{"detailed-model":{"input_usd_per_million_tokens":1,'
+                '"output_usd_per_million_tokens":1}}'
+            ),
+            gemini_job_cost_limit_usd=2,
+            gemini_film_cost_limit_usd=0.5,
+        )
+
+        one_scene = estimate_review_cost(7200, settings, review_mode="film", film_scene_count=1)
+        ten_scenes = estimate_review_cost(7200, settings, review_mode="film", film_scene_count=10)
+        no_scenes = estimate_review_cost(7200, settings, review_mode="film", film_scene_count=0)
+
+        self.assertEqual(one_scene.cost_limit_micros, 500_000)
+        self.assertEqual(ten_scenes.cost_limit_micros, 500_000)
+        self.assertGreater(ten_scenes.estimated_cost_micros, one_scene.estimated_cost_micros)
+        self.assertEqual(no_scenes.estimated_cost_micros, 0)
+        self.assertEqual(no_scenes.cost_limit_micros, 500_000)
+
+    def test_empty_film_limit_falls_back_to_short_video_limit_without_dotenv(self) -> None:
+        settings = Settings(
+            _env_file=None,
+            gemini_job_cost_limit_usd=1.25,
+            gemini_film_cost_limit_usd="",
+        )
+
+        self.assertEqual(settings.effective_gemini_film_cost_limit_usd, 1.25)
 
     def test_usage_is_metered_and_blocks_paid_calls_after_limit(self) -> None:
         settings = _settings()
@@ -108,7 +148,7 @@ class ReviewCostTests(unittest.TestCase):
                 measured_cost_micros({"promptTokenCount": 10, "candidatesTokenCount": 10})
 
     def test_missing_prices_block_paid_calls_and_explain_unpriced_checks(self) -> None:
-        settings = Settings(gemini_model_prices_json="")
+        settings = Settings(_env_file=None, gemini_model_prices_json="")
         job = SimpleNamespace(id="job-id", cost_micros=0, cost_currency=None)
         tracker = ReviewJobCostTracker(Mock(), job, limit_micros=0)
         tracker_token = set_cost_tracker(tracker)
@@ -205,6 +245,7 @@ class ReviewCostTests(unittest.TestCase):
 
     def test_metering_and_saved_usage_use_the_active_model(self) -> None:
         settings = Settings(
+            _env_file=None,
             gemini_model="quick-model",
             gemini_detailed_model="detailed-model",
             gemini_model_prices_json=(

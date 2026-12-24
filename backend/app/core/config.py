@@ -4,7 +4,7 @@ from pathlib import Path
 import re
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -87,6 +87,11 @@ class Settings(BaseSettings):
         validation_alias="GEMINI_MODEL_PRICES_JSON",
     )
     gemini_job_cost_limit_usd: float = Field(default=2.0, gt=0)
+    gemini_film_cost_limit_usd: float | None = Field(
+        default=None,
+        gt=0,
+        validation_alias="GEMINI_FILM_COST_LIMIT_USD",
+    )
     review_estimate_fixed_seconds: int = Field(default=75, ge=0)
     review_estimate_seconds_per_video_minute: int = Field(default=35, ge=0)
     gemini_timeout_seconds: float = 30.0
@@ -95,9 +100,20 @@ class Settings(BaseSettings):
     gemini_creative_timeout_seconds: float = 300.0
     gemini_max_retries: int = 0
 
+    @field_validator("gemini_film_cost_limit_usd", mode="before")
+    @classmethod
+    def empty_film_cost_limit_uses_default(cls, value: Any) -> Any:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
     @property
     def ai_model_label(self) -> str:
         return self.model_for_review_mode("standard")
+
+    @property
+    def effective_gemini_film_cost_limit_usd(self) -> float:
+        return self.gemini_film_cost_limit_usd or self.gemini_job_cost_limit_usd
 
     def model_for_review_mode(self, review_mode: str) -> str:
         if self.ai_provider == "local":

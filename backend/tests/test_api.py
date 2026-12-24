@@ -16,10 +16,14 @@ os.environ["DATABASE_URL"] = f"sqlite:///{(Path(test_root.name) / 'test.db').as_
 os.environ["PRIVATE_STORAGE_DIR"] = str(Path(test_root.name) / "private")
 os.environ["REDIS_URL"] = ""
 os.environ["GEMINI_API_KEY"] = ""
+os.environ["GEMINI_MODEL"] = "gemini-3.8-flash"
+os.environ["GEMINI_DETAILED_MODEL"] = ""
 os.environ["GEMINI_MODEL_PRICES_JSON"] = (
     '{"gemini-3.8-flash":{"input_usd_per_million_tokens":0.1,'
     '"output_usd_per_million_tokens":0.4}}'
 )
+os.environ["GEMINI_JOB_COST_LIMIT_USD"] = "2.00"
+os.environ["GEMINI_FILM_COST_LIMIT_USD"] = "0.50"
 os.environ["ASSET_SIGNING_SECRET"] = "test-only-signing-secret-that-is-long-enough"
 
 from app.core.config import Settings, get_settings
@@ -36,6 +40,7 @@ from app.db.models import (
     Asset,
     ConsentRecord,
     EvidenceRecord,
+    FilmScene,
     Finding,
     OutcomeRecord,
     ReviewerDecision,
@@ -738,8 +743,25 @@ class ReviewApiTests(unittest.TestCase):
                 metadata_json={"duration_seconds": 7200},
             )
             session.add(asset)
+            session.add(
+                FilmScene(
+                    workspace_id="workspace-a",
+                    project_id=project_id,
+                    scene_id="scene-01",
+                    story_order=0,
+                    content_hash="a" * 64,
+                    data_json={"summary": "A character enters."},
+                )
+            )
             session.commit()
             asset_id = asset.id
+        estimate_response = self.client.get(
+            "/api/v1/jobs/estimate?video_type=feature_film&duration_seconds=7200"
+            "&review_mode=film&film_scene_count=1",
+        )
+        self.assertEqual(estimate_response.status_code, 200, estimate_response.text)
+        self.assertGreater(estimate_response.json()["estimated_cost_micros"], 0)
+        self.assertEqual(estimate_response.json()["cost_limit_micros"], 500_000)
         with patch("app.api.routes.jobs.enqueue_review", return_value="film-task-id"):
             started = self.client.post(
                 f"/api/v1/projects/{project_id}/jobs",
@@ -748,7 +770,7 @@ class ReviewApiTests(unittest.TestCase):
             )
         self.assertEqual(started.status_code, 202, started.text)
         self.assertGreater(started.json()["estimated_cost_micros"], 0)
-        self.assertGreater(started.json()["cost_limit_micros"], 0)
+        self.assertEqual(started.json()["cost_limit_micros"], 500_000)
 
     def test_rubric_endpoint_requires_authentication_and_returns_versioned_profiles(self) -> None:
         unauthenticated = TestClient(app)
