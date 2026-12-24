@@ -56,6 +56,7 @@ from app.services.ai.providers import (
     ProviderImage,
     ProviderReference,
 )
+from app.services.ai.costs import reset_current_model, set_current_model
 from app.services.ai.gemini import GeminiProvider
 from app.services.auth import hash_password
 from app.services.rubrics import get_rubric_profile
@@ -746,8 +747,8 @@ class ReviewApiTests(unittest.TestCase):
                 json={"main_asset_id": asset_id, "review_mode": "film"},
             )
         self.assertEqual(started.status_code, 202, started.text)
-        self.assertEqual(started.json()["estimated_cost_micros"], 0)
-        self.assertEqual(started.json()["cost_limit_micros"], 0)
+        self.assertGreater(started.json()["estimated_cost_micros"], 0)
+        self.assertGreater(started.json()["cost_limit_micros"], 0)
 
     def test_rubric_endpoint_requires_authentication_and_returns_versioned_profiles(self) -> None:
         unauthenticated = TestClient(app)
@@ -3650,6 +3651,32 @@ class GeminiAdapterTests(unittest.IsolatedAsyncioTestCase):
             gemini_file_processing_timeout_seconds=1,
             gemini_creative_timeout_seconds=1,
             max_video_bytes=1000,
+        )
+
+    @patch("app.services.ai.gemini.before_paid_call")
+    @patch("app.services.ai.gemini.get_settings")
+    @patch("app.services.ai.gemini.httpx.AsyncClient")
+    async def test_active_model_is_used_for_gemini_request(
+        self,
+        client_factory,
+        settings_factory,
+        _before_paid_call,
+    ) -> None:
+        settings_factory.return_value = self.settings()
+        client = self.Client(self.Response(200, {"candidates": []}))
+        client_factory.return_value = client
+        model_token = set_current_model("detailed-test-model")
+
+        try:
+            with self.assertRaises(AIProviderInvalidResponse):
+                await GeminiProvider().generate_findings("test prompt")
+        finally:
+            reset_current_model(model_token)
+
+        self.assertEqual(
+            client.calls[0][0][0],
+            "https://generativelanguage.googleapis.com/v1beta/models/"
+            "detailed-test-model:generateContent",
         )
 
     @patch("app.services.ai.gemini.get_settings")

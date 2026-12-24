@@ -1,5 +1,6 @@
 import logging
 from copy import deepcopy
+from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Header, HTTPException, Query, Response, status
@@ -159,10 +160,11 @@ def estimate_review_job(
     workspace: ReviewStartDep,
     video_type: VideoType = Query(),
     duration_seconds: float = Query(gt=0, le=86_400),
+    review_mode: Literal["standard", "quick_scan", "delivery_qc", "film"] = Query("standard"),
 ) -> ReviewEstimateRead:
     del workspace, video_type
     try:
-        estimate = estimate_review_cost(duration_seconds)
+        estimate = estimate_review_cost(duration_seconds, review_mode=review_mode)
     except PricingNotConfigured as error:
         raise HTTPException(
             status_code=503,
@@ -339,11 +341,14 @@ def start_review_job(
     if not isinstance(duration_seconds, (int, float)) or isinstance(duration_seconds, bool):
         raise HTTPException(status_code=409, detail={"code": "VIDEO_METADATA_UNAVAILABLE"})
     pricing_not_configured = False
-    if payload.review_mode in {"delivery_qc", "film"}:
+    if payload.review_mode == "delivery_qc":
         estimate = None
     else:
         try:
-            estimate = estimate_review_cost(float(duration_seconds))
+            estimate = estimate_review_cost(
+                float(duration_seconds),
+                review_mode=payload.review_mode,
+            )
         except PricingNotConfigured:
             estimate = None
             pricing_not_configured = True

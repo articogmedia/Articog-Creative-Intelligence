@@ -67,6 +67,7 @@ class ReviewJobProcessingTests(unittest.TestCase):
             media_timeout_seconds=30,
             gemini_api_key="",
             gemini_job_cost_limit_usd=2.0,
+            model_for_review_mode=lambda review_mode: "test-model",
         )
         cls.engine = create_engine(f"sqlite:///{(cls.root / 'jobs.db').as_posix()}")
         cls.session_factory = sessionmaker(bind=cls.engine, expire_on_commit=False)

@@ -22,6 +22,7 @@ from app.services.ai.cache import (
 )
 from app.services.ai.costs import (
     before_paid_call,
+    current_ai_model,
     cost_block_reason,
     mark_current_ai_call_cached,
     track_ai_call,
@@ -423,7 +424,7 @@ async def _run_model_checks(
             ocr_blocks,
             speech_segments,
         )
-        model = settings.ai_model_label
+        model = current_ai_model(settings)
         cache_key = {
             "workspace_id": job.workspace_id,
             "operation": "youtube_abcd",

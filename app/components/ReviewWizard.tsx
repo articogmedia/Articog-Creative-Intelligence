@@ -386,19 +386,6 @@ export default function ReviewWizard({
         active = false;
       };
     }
-    if (selectedVideoType === "Feature Film") {
-      setReviewEstimate({
-        estimated_cost_micros: 0,
-        cost_limit_micros: 0,
-        estimated_duration_seconds: 0,
-        cost_currency: "USD",
-      });
-      setEstimateState("ready");
-      return () => {
-        active = false;
-      };
-    }
-
     setEstimateState("loading");
     objectUrl = URL.createObjectURL(selectedVideo);
     const video = document.createElement("video");
@@ -412,7 +399,7 @@ export default function ReviewWizard({
         return;
       }
       const videoType = getVideoTypeId(selectedVideoType);
-      void getReviewEstimate(videoType, video.duration)
+      void getReviewEstimate(videoType, video.duration, data.reviewMode)
         .then((estimate) => {
           if (active) {
             setReviewEstimate(estimate);
@@ -442,7 +429,7 @@ export default function ReviewWizard({
       video.load();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [data.videoType, demoMode, selectedVideo]);
+  }, [data.reviewMode, data.videoType, demoMode, selectedVideo]);
 
   function updateField<K extends keyof ReviewFormData>(field: K, value: ReviewFormData[K]) {
     onDataChange({ ...data, [field]: value });

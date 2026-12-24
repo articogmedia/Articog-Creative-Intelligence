@@ -28,6 +28,7 @@ from app.services.ai.costs import (
     CostLimitExceeded,
     CostMeteringUnavailable,
     cost_block_reason,
+    current_ai_model,
     track_ai_call,
 )
 from app.services.ai.providers import (
@@ -466,7 +467,7 @@ async def run_visual_review(
             )
             with track_ai_call(
                 focus.check_id,
-                getattr(settings, "ai_model_label", settings.gemini_model),
+                current_ai_model(settings),
                 _VISUAL_PROMPT_VERSION,
             ):
                 batch = await provider.generate_findings(prompt, images, provider_references)
@@ -484,7 +485,7 @@ async def run_visual_review(
                 frames,
                 focus.code_prefix,
                 focus.check_id,
-                getattr(settings, "ai_model_label", settings.gemini_model),
+                current_ai_model(settings),
             )
             blocked_reason = cost_block_reason()
             if blocked_reason is not None:

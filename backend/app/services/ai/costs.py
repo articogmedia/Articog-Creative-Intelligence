@@ -130,8 +130,25 @@ _CURRENT_TRACKER: ContextVar[ReviewJobCostTracker | None] = ContextVar(
     "articog_review_cost_tracker",
     default=None,
 )
+_CURRENT_MODEL: ContextVar[str | None] = ContextVar("articog_review_model", default=None)
 _CURRENT_AI_CHECK: ContextVar[str | None] = ContextVar("articog_ai_check", default=None)
 _CURRENT_AI_CALL: ContextVar[_AICallAudit | None] = ContextVar("articog_ai_call", default=None)
+
+
+def set_current_model(model: str) -> Token:
+    return _CURRENT_MODEL.set(model)
+
+
+def reset_current_model(token: Token) -> None:
+    _CURRENT_MODEL.reset(token)
+
+
+def current_ai_model(settings: Settings | None = None) -> str:
+    model = _CURRENT_MODEL.get()
+    if model is not None:
+        return model
+    settings = settings or get_settings()
+    return getattr(settings, "ai_model_label", getattr(settings, "gemini_model", "unknown"))
 
 
 def set_cost_tracker(tracker: ReviewJobCostTracker) -> Token:
@@ -240,11 +257,12 @@ def record_paid_usage(usage: object) -> None:
         tracker.record_usage(usage)
 
 
-def _model_prices(settings: Settings | None = None) -> ModelPrices:
+def _model_prices(settings: Settings | None = None, model: str | None = None) -> ModelPrices:
     settings = settings or get_settings()
+    selected_model = model or current_ai_model(settings)
     if not settings.gemini_model_prices_json.strip():
         raise PricingNotConfigured(
-            f"Pricing not configured for {settings.gemini_model}."
+            f"Pricing not configured for {selected_model}."
         )
     try:
         price_table: Any = json.loads(settings.gemini_model_prices_json)
@@ -252,26 +270,31 @@ def _model_prices(settings: Settings | None = None) -> ModelPrices:
         raise CostConfigurationError("GEMINI_MODEL_PRICES_JSON must be valid JSON.") from error
     if not isinstance(price_table, dict):
         raise CostConfigurationError("GEMINI_MODEL_PRICES_JSON must map model names to prices.")
-    model_price = price_table.get(settings.gemini_model)
+    model_price = price_table.get(selected_model)
     if not isinstance(model_price, dict):
-        raise PricingNotConfigured(f"Pricing not configured for {settings.gemini_model}.")
+        raise PricingNotConfigured(f"Pricing not configured for {selected_model}.")
     try:
         input_price = Decimal(str(model_price["input_usd_per_million_tokens"]))
         output_price = Decimal(str(model_price["output_usd_per_million_tokens"]))
     except (KeyError, InvalidOperation, TypeError) as error:
         raise CostConfigurationError(
-            f"Prices for {settings.gemini_model} require input and output USD per million tokens."
+            f"Prices for {selected_model} require input and output USD per million tokens."
         ) from error
     if not input_price.is_finite() or not output_price.is_finite() or min(input_price, output_price) < 0:
         raise CostConfigurationError("Configured model prices must be finite and non-negative.")
     return ModelPrices(input_price, output_price)
 
 
-def estimate_review_cost(duration_seconds: float, settings: Settings | None = None) -> ReviewCostEstimate:
+def estimate_review_cost(
+    duration_seconds: float,
+    settings: Settings | None = None,
+    *,
+    review_mode: str = "standard",
+) -> ReviewCostEstimate:
     settings = settings or get_settings()
     if not math.isfinite(duration_seconds) or duration_seconds <= 0:
         raise ValueError("Video duration must be a positive finite number.")
-    if getattr(settings, "ai_provider", "gemini") == "local":
+    if review_mode == "delivery_qc" or getattr(settings, "ai_provider", "gemini") == "local":
         return ReviewCostEstimate(
             estimated_cost_micros=0,
             cost_limit_micros=0,
@@ -283,7 +306,7 @@ def estimate_review_cost(duration_seconds: float, settings: Settings | None = No
                 )
             ),
         )
-    prices = _model_prices(settings)
+    prices = _model_prices(settings, model=settings.model_for_review_mode(review_mode))
     frame_count = min(MAX_REVIEW_FRAMES, max(1, math.ceil(duration_seconds / 10)))
     input_tokens = (
         VIDEO_REVIEW_CALLS * (math.ceil(duration_seconds * VIDEO_TOKENS_PER_SECOND) + VIDEO_PROMPT_TOKENS_PER_CALL)

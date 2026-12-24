@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from app.core.config import Settings, get_settings
-from app.services.ai.costs import before_paid_call, record_paid_usage
+from app.services.ai.costs import before_paid_call, current_ai_model, record_paid_usage
 from app.services.ai.providers import (
     AIProviderError,
     AIProviderInvalidResponse,
@@ -324,7 +324,7 @@ class GeminiProvider:
             )
         url = (
             "https://generativelanguage.googleapis.com/v1beta/models/"
-            f"{settings.gemini_model}:generateContent"
+            f"{current_ai_model(settings)}:generateContent"
         )
         request_body = {
             "contents": [{"parts": parts}],
@@ -393,7 +393,7 @@ class GeminiProvider:
         }
         url = (
             "https://generativelanguage.googleapis.com/v1beta/models/"
-            f"{settings.gemini_model}:generateContent"
+            f"{current_ai_model(settings)}:generateContent"
         )
         try:
             before_paid_call()
@@ -607,7 +607,7 @@ class GeminiProvider:
             before_paid_call()
             async with httpx.AsyncClient(timeout=timeout_seconds) as client:
                 response = await client.post(
-                    f"{_GEMINI_API_BASE}/v1beta/models/{settings.gemini_model}:generateContent",
+                    f"{_GEMINI_API_BASE}/v1beta/models/{current_ai_model(settings)}:generateContent",
                     headers={"x-goog-api-key": settings.gemini_api_key},
                     json={
                         "contents": [
