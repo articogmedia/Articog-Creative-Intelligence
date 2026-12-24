@@ -852,11 +852,13 @@ export function startReviewJob(
 export function getReviewEstimate(
   videoType: VideoTypeId,
   durationSeconds: number,
+  reviewMode: ReviewMode = "standard",
 ): Promise<ReviewEstimateResponse> {
   if (isDemoMode()) return demoUnavailable();
   const query = new URLSearchParams({
     video_type: videoType,
     duration_seconds: String(durationSeconds),
+    review_mode: reviewMode,
   });
   return requestJson(`/jobs/estimate?${query.toString()}`, "GET");
 }

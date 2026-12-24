@@ -10,8 +10,11 @@ from app.services.ai.costs import (
     ReviewJobCostTracker,
     before_paid_call,
     cost_block_reason,
+    current_ai_model,
     mark_current_ai_call_cached,
+    reset_current_model,
     reset_cost_tracker,
+    set_current_model,
     set_cost_tracker,
     track_ai_call,
     estimate_review_cost,
@@ -19,9 +22,10 @@ from app.services.ai.costs import (
 )
 
 
-def _settings() -> SimpleNamespace:
-    return SimpleNamespace(
+def _settings() -> Settings:
+    return Settings(
         gemini_model="test-model",
+        gemini_detailed_model="test-model",
         gemini_model_prices_json=(
             '{"test-model":{"input_usd_per_million_tokens":1,'
             '"output_usd_per_million_tokens":2}}'
@@ -42,6 +46,37 @@ class ReviewCostTests(unittest.TestCase):
         self.assertEqual(short.cost_limit_micros, 10_000)
         self.assertEqual(short.estimated_duration_seconds, 25)
         self.assertEqual(long.estimated_duration_seconds, 50)
+
+    def test_estimates_use_mode_specific_model_prices_and_fallback(self) -> None:
+        settings = Settings(
+            gemini_model="quick-model",
+            gemini_detailed_model="detailed-model",
+            gemini_model_prices_json=(
+                '{"quick-model":{"input_usd_per_million_tokens":1,'
+                '"output_usd_per_million_tokens":2},'
+                '"detailed-model":{"input_usd_per_million_tokens":10,'
+                '"output_usd_per_million_tokens":20}}'
+            ),
+        )
+
+        quick_scan = estimate_review_cost(10, settings, review_mode="quick_scan")
+        detailed = estimate_review_cost(10, settings, review_mode="standard")
+        film = estimate_review_cost(10, settings, review_mode="film")
+        fallback = estimate_review_cost(
+            10,
+            Settings(
+                gemini_model="quick-model",
+                gemini_model_prices_json=(
+                    '{"quick-model":{"input_usd_per_million_tokens":1,'
+                    '"output_usd_per_million_tokens":2}}'
+                ),
+            ),
+            review_mode="film",
+        )
+
+        self.assertGreater(detailed.estimated_cost_micros, quick_scan.estimated_cost_micros)
+        self.assertEqual(film.estimated_cost_micros, detailed.estimated_cost_micros)
+        self.assertEqual(fallback.estimated_cost_micros, quick_scan.estimated_cost_micros)
 
     def test_usage_is_metered_and_blocks_paid_calls_after_limit(self) -> None:
         settings = _settings()
@@ -167,6 +202,40 @@ class ReviewCostTests(unittest.TestCase):
             },
         )
         self.assertEqual(job.cost_micros, 3)
+
+    def test_metering_and_saved_usage_use_the_active_model(self) -> None:
+        settings = Settings(
+            gemini_model="quick-model",
+            gemini_detailed_model="detailed-model",
+            gemini_model_prices_json=(
+                '{"quick-model":{"input_usd_per_million_tokens":1,'
+                '"output_usd_per_million_tokens":2},'
+                '"detailed-model":{"input_usd_per_million_tokens":10,'
+                '"output_usd_per_million_tokens":20}}'
+            ),
+        )
+        job = SimpleNamespace(
+            id="job-id",
+            cost_micros=0,
+            cost_currency=None,
+            ai_usage_json=[],
+        )
+        session = Mock()
+        session.get.return_value = job
+        tracker = ReviewJobCostTracker(session, job, limit_micros=100_000)
+        tracker_token = set_cost_tracker(tracker)
+        model_token = set_current_model(settings.model_for_review_mode("standard"))
+
+        try:
+            with patch("app.services.ai.costs.get_settings", return_value=settings):
+                with track_ai_call("detailed_check", current_ai_model(settings), 1):
+                    tracker.record_usage({"promptTokenCount": 1, "candidatesTokenCount": 1})
+        finally:
+            reset_current_model(model_token)
+            reset_cost_tracker(tracker_token)
+
+        self.assertEqual(job.ai_usage_json[0]["model"], "detailed-model")
+        self.assertEqual(job.cost_micros, 30)
 
 
 if __name__ == "__main__":

@@ -22,7 +22,9 @@ from app.services.ai.creative_effectiveness import CreativeEffectivenessOutcome
 from app.services.ai.costs import (
     ReviewJobCostTracker,
     cost_block_reason,
+    reset_current_model,
     reset_cost_tracker,
+    set_current_model,
     set_cost_tracker,
 )
 from app.services.ai.full_video_review import (
@@ -117,7 +119,11 @@ def process_review_job(job_id: str) -> None:
             return
         cost_tracker: ReviewJobCostTracker | None = None
         cost_context_token = None
+        model_context_token = None
         try:
+            model_context_token = set_current_model(
+                get_settings().model_for_review_mode(job.review_mode)
+            )
             project = session.scalar(
                 select(Project).where(
                     Project.id == job.project_id,
@@ -542,6 +548,8 @@ def process_review_job(job_id: str) -> None:
         finally:
             if cost_context_token is not None:
                 reset_cost_tracker(cost_context_token)
+            if model_context_token is not None:
+                reset_current_model(model_context_token)
 
 
 def _private_asset_path(storage_key: str) -> Path:

@@ -78,6 +78,10 @@ class Settings(BaseSettings):
     )
     gemini_api_key: str = ""
     gemini_model: str = "gemini-3.8-flash"
+    gemini_detailed_model: str = Field(
+        default="",
+        validation_alias="GEMINI_DETAILED_MODEL",
+    )
     gemini_model_prices_json: str = Field(
         default="",
         validation_alias="GEMINI_MODEL_PRICES_JSON",
@@ -93,7 +97,14 @@ class Settings(BaseSettings):
 
     @property
     def ai_model_label(self) -> str:
-        return self.local_ai_model if self.ai_provider == "local" else self.gemini_model
+        return self.model_for_review_mode("standard")
+
+    def model_for_review_mode(self, review_mode: str) -> str:
+        if self.ai_provider == "local":
+            return self.local_ai_model
+        if review_mode == "quick_scan":
+            return self.gemini_model
+        return self.gemini_detailed_model.strip() or self.gemini_model
 
     @property
     def safe_zone_by_placement(self) -> dict[str, SafeZoneMargins]:

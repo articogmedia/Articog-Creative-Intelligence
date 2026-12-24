@@ -32,6 +32,7 @@ from app.services.ai.cache import AIResponseCacheStore, content_hash, prompt_has
 from app.services.ai.costs import (
     ai_check_context,
     cost_block_reason,
+    current_ai_model,
     current_ai_check_id,
     mark_current_ai_call_cached,
     track_ai_call,
@@ -407,7 +408,7 @@ async def run_full_video_assessments(
                     provider,
                     AIResponseCacheStore(cache_session),
                     workspace_id,
-                    getattr(settings, "ai_model_label", settings.gemini_model),
+                    current_ai_model(settings),
                     rubric_version or 1,
                 )
         except AIProviderError as error:

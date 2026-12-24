@@ -23,6 +23,7 @@ from app.services.ai.costs import (
     CostLimitExceeded,
     CostMeteringUnavailable,
     before_paid_call,
+    current_ai_model,
     cost_block_reason,
     mark_current_ai_call_cached,
     track_ai_call,
@@ -849,7 +850,7 @@ async def run_film_review_passes(
             findings=[],
         )
 
-    model_label = getattr(settings, "ai_model_label", getattr(settings, "gemini_model", "unknown"))
+    model_label = current_ai_model(settings)
     context_hash = _project_context_hash(project)
     source_video_hash = ""
     source_hash_error = False
