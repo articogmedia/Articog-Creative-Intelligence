@@ -370,7 +370,7 @@ class ReviewJobProcessingTests(unittest.TestCase):
             self.assertEqual(job.error_code, "COST_LIMIT_EXCEEDED")
             self.assertEqual(
                 [check["status"] for check in job.check_results_json],
-                ["incomplete"] * 11,
+                ["incomplete"] * 12,
             )
             self.assertEqual(
                 job.check_results_json[9]["error_code"],

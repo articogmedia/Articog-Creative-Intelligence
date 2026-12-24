@@ -17,6 +17,7 @@ from app.schemas.reviews import (
 )
 from app.services.ai.costs import CostMeteringUnavailable
 from app.services.ai.providers import (
+    AIProviderInvalidResponse,
     AIProviderTimeout,
     FindingBatch,
     FindingOutput,
@@ -30,6 +31,7 @@ from app.services.film_review import (
     plan_film_passes,
     process_film_story_pass,
     run_film_review_passes,
+    _validate_film_visual_continuity_findings,
     _verify_film_blockers,
 )
 from app.services.film_daily_footage import compare_film_takes
@@ -335,7 +337,7 @@ class FilmReviewServiceTests(unittest.TestCase):
 
         self.assertEqual(
             [check["status"] for check in outcome.checks],
-            ["incomplete", "incomplete"],
+            ["incomplete", "incomplete", "incomplete"],
         )
         self.assertEqual(
             {check["error_code"] for check in outcome.checks},
@@ -385,7 +387,7 @@ class FilmReviewServiceTests(unittest.TestCase):
 
         self.assertEqual(
             [check["status"] for check in outcome.checks],
-            ["incomplete", "incomplete"],
+            ["incomplete", "incomplete", "incomplete"],
         )
         self.assertEqual(
             {check["error_code"] for check in outcome.checks},
@@ -469,12 +471,18 @@ class FilmReviewServiceTests(unittest.TestCase):
                     )
                 )
 
-        self.assertEqual([check["status"] for check in outcome.checks], ["complete", "complete"])
+        self.assertEqual(
+            [check["status"] for check in outcome.checks],
+            ["complete", "complete", "incomplete"],
+        )
         self.assertEqual([finding.code for finding in outcome.findings], ["FILM_STORY_FIXTURE", "FILM_SHOT_FIXTURE"])
         self.assertTrue(all(finding.human_verification_required for finding in outcome.findings))
         self.assertTrue(all(finding.verification_status == "incomplete" for finding in outcome.findings))
         self.assertEqual(len(provider.calls), 2)
-        self.assertEqual([check["status"] for check in cached_outcome.checks], ["complete", "complete"])
+        self.assertEqual(
+            [check["status"] for check in cached_outcome.checks],
+            ["complete", "complete", "incomplete"],
+        )
         self.assertEqual(len(provider.calls), 2)
         self.assertIsNotNone(scene.story_pass_hash)
         self.assertIsNotNone(scene.shot_pass_hash)
@@ -547,14 +555,65 @@ class FilmReviewServiceTests(unittest.TestCase):
                     )
                 )
 
-        self.assertEqual([check["status"] for check in first.checks], ["complete", "complete"])
-        self.assertEqual([check["status"] for check in cached.checks], ["complete", "complete"])
-        self.assertEqual([check["status"] for check in changed.checks], ["complete", "complete"])
+        self.assertEqual(
+            [check["status"] for check in first.checks],
+            ["complete", "complete", "incomplete"],
+        )
+        self.assertEqual(
+            [check["status"] for check in cached.checks],
+            ["complete", "complete", "incomplete"],
+        )
+        self.assertEqual(
+            [check["status"] for check in changed.checks],
+            ["complete", "complete", "incomplete"],
+        )
         self.assertEqual(len(provider.calls), 6)
         self.assertEqual(
             [call[1] for call in provider.calls],
             [0, 0, 10, 3, 0, 10],
         )
+        self.assertIn("Adjacent story-scene pairs to compare", provider.calls[2][0])
+
+    def test_visual_continuity_findings_must_cite_two_adjacent_story_scenes(self) -> None:
+        finding = FindingOutput(
+            code="FILM_SHOT_VISUAL_CONTINUITY_COSTUME",
+            severity=FindingSeverity.SHOULD_FIX,
+            title="Possible costume mismatch",
+            description="The visible costume appears different between adjacent scenes.",
+            suggested_fix="Ask a script supervisor to compare the scenes.",
+            confidence=0.6,
+            evidence=[
+                Evidence(
+                    start_seconds=1,
+                    end_seconds=1,
+                    evidence_type="film_original_frame",
+                    evidence_class=EvidenceClass.MODEL_OBSERVATION,
+                    quote_or_observation="scene-01: jacket is dark.",
+                ),
+                Evidence(
+                    start_seconds=2,
+                    end_seconds=2,
+                    evidence_type="film_original_frame",
+                    evidence_class=EvidenceClass.MODEL_OBSERVATION,
+                    quote_or_observation="scene-02: jacket is light.",
+                ),
+            ],
+        )
+        evidence_references = {(1.0, 1.0): "scene-01", (2.0, 2.0): "scene-02"}
+
+        validated = _validate_film_visual_continuity_findings(
+            [finding],
+            evidence_references=evidence_references,
+            adjacent_scene_pairs=[("scene-01", "scene-02")],
+        )
+
+        self.assertEqual(validated, [finding])
+        with self.assertRaises(AIProviderInvalidResponse):
+            _validate_film_visual_continuity_findings(
+                [finding],
+                evidence_references=evidence_references,
+                adjacent_scene_pairs=[("scene-01", "scene-03")],
+            )
 
     def test_suspected_must_fix_blocker_gets_second_pass_and_fails_closed(self) -> None:
         _, _, job, session = self._film_fixture()

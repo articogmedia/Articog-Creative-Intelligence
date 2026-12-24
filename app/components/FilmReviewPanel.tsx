@@ -10,6 +10,7 @@ import {
   parseFilmScreenplay,
   saveFilmScene,
   splitFilmScenes,
+  uploadFilmSceneTimeline,
   uploadFilmTake,
   updateFilmSceneDecision,
   type FilmContinuityConflictResponse,
@@ -161,6 +162,7 @@ export default function FilmReviewPanel({
   const [timecodeMode, setTimecodeMode] = useState<"drop_frame" | "non_drop_frame">("non_drop_frame");
   const [splitFormat, setSplitFormat] = useState<FilmSceneSplitRequest["source_format"]>("edl");
   const [splitText, setSplitText] = useState("");
+  const [timelineFile, setTimelineFile] = useState<File | null>(null);
   const [splitFrameRate, setSplitFrameRate] = useState("24");
   const [splitTimecodeMode, setSplitTimecodeMode] = useState<"drop_frame" | "non_drop_frame">("non_drop_frame");
   const [splitPreview, setSplitPreview] = useState<FilmSceneSplitSegment[]>([]);
@@ -314,12 +316,14 @@ export default function FilmReviewPanel({
     }
     setSaving(true);
     try {
-      const preview = await splitFilmScenes(projectId, {
+      const request = {
         source_format: splitFormat,
-        source_text: splitText,
         frame_rate: requestedFrameRate,
         timecode_mode: splitTimecodeMode,
-      });
+      };
+      const preview = timelineFile
+        ? await uploadFilmSceneTimeline(projectId, timelineFile, request)
+        : await splitFilmScenes(projectId, { ...request, source_text: splitText });
       setSplitPreview(preview.segments);
     } catch {
       setError("The edit list could not be split. Check its format and timecode settings.");
@@ -601,6 +605,8 @@ export default function FilmReviewPanel({
               onChange={(event) => {
                 const format = event.target.value as FilmSceneSplitRequest["source_format"];
                 setSplitFormat(format);
+                setTimelineFile(null);
+                setSplitPreview([]);
                 if (format === "otio") setSplitFrameRate("");
                 else if (!splitFrameRate.trim()) setSplitFrameRate("24");
               }}
@@ -621,19 +627,54 @@ export default function FilmReviewPanel({
               <option value="drop_frame">Drop-frame</option>
             </select>
           </label>
+          <label className="field" htmlFor="film-split-file">
+            <span>Upload EDL, OTIO or JSON file (1 MiB maximum)</span>
+            <input
+              key={splitFormat}
+              id="film-split-file"
+              className="input"
+              type="file"
+              accept={
+                splitFormat === "edl"
+                  ? ".edl"
+                  : splitFormat === "otio"
+                    ? ".otio,.json"
+                    : ".json"
+              }
+              onChange={(event) => {
+                const file = event.target.files?.[0] ?? null;
+                if (file && file.size > 1_048_576) {
+                  setTimelineFile(null);
+                  setSplitPreview([]);
+                  setError("Timeline files must be 1 MiB or smaller.");
+                  return;
+                }
+                setTimelineFile(file);
+                setSplitPreview([]);
+                setError("");
+              }}
+            />
+          </label>
           <label className="field" htmlFor="film-split-text">
-            <span>EDL or JSON mapping</span>
+            <span>Or paste EDL or JSON mapping text</span>
             <textarea id="film-split-text" className="textarea" value={splitText} onChange={(event) => setSplitText(event.target.value)} />
           </label>
-          <button type="button" className="btn ghost" disabled={saving || !splitText.trim()} onClick={() => void previewSceneSplit()}>
-            {saving ? "Splitting…" : "Preview segments"}
+          <button
+            type="button"
+            className="btn ghost"
+            disabled={saving || (!timelineFile && !splitText.trim())}
+            onClick={() => void previewSceneSplit()}
+          >
+            {saving ? "Validating…" : "Preview timeline"}
           </button>
           {splitPreview.length > 0 && (
             <ol aria-label="Edit-list segment preview">
               {splitPreview.map((segment) => (
                 <li key={`${segment.scene_id}-${segment.timeline_order}`}>
                   <span>
-                    {segment.scene_id}: source {segment.source_pts_start_seconds.toFixed(3)}–{segment.source_pts_end_seconds.toFixed(3)}s;
+                    {segment.scene_id}: source {segment.source_timecode_start ?? "unmapped"}–
+                    {segment.source_timecode_end ?? "unmapped"} ({segment.timecode_mode}),
+                    {segment.source_pts_start_seconds.toFixed(3)}–{segment.source_pts_end_seconds.toFixed(3)}s;
                     timeline {segment.screen_time_start_seconds.toFixed(3)}–{segment.screen_time_end_seconds.toFixed(3)}s.
                   </span>
                   <button type="button" className="btn ghost" onClick={() => selectSplitSegment(segment)}>

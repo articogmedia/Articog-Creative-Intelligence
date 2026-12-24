@@ -175,7 +175,7 @@ def process_review_job(job_id: str) -> None:
                 update_stage("film_deterministic_checks", 20)
                 deterministic_film_checks = [
                     *run_film_edit_checks(video_path),
-                    *run_film_master_checks(video_path),
+                    *run_film_master_checks(video_path, project.language),
                 ]
                 update_stage("film_review_passes", 30)
                 session.refresh(job)

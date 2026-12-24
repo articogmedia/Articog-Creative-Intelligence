@@ -632,6 +632,97 @@ class ReviewApiTests(unittest.TestCase):
             },
         )
         self.assertEqual(consent.status_code, 200, consent.text)
+        upload_endpoint = f"/api/v1/projects/{project_id}/film-scenes/split-upload"
+        uploaded_edl = self.client.post(
+            upload_endpoint,
+            data={
+                "source_format": "edl",
+                "frame_rate": "29.97",
+                "timecode_mode": "drop_frame",
+            },
+            files={
+                "timeline_file": (
+                    "fixture.edl",
+                    (
+                        b"FCM: DROP FRAME\n"
+                        b"001 AX V C 00:01:00;02 00:01:01;02 "
+                        b"00:00:00;00 00:00:01;00\n"
+                    ),
+                    "text/plain",
+                )
+            },
+        )
+        self.assertEqual(uploaded_edl.status_code, 200, uploaded_edl.text)
+        self.assertEqual(uploaded_edl.json()["segments"][0]["source_timecode_start"], "00:01:00;02")
+        self.assertEqual(uploaded_edl.json()["segments"][0]["timecode_mode"], "drop_frame")
+
+        uploaded_otio = self.client.post(
+            upload_endpoint,
+            data={"source_format": "otio", "timecode_mode": "non_drop_frame"},
+            files={
+                "timeline_file": (
+                    "fixture.otio",
+                    json.dumps(
+                        {
+                            "OTIO_SCHEMA": "Timeline.1",
+                            "tracks": {
+                                "children": [
+                                    {
+                                        "OTIO_SCHEMA": "Track.1",
+                                        "kind": "Video",
+                                        "children": [
+                                            {
+                                                "OTIO_SCHEMA": "Clip.2",
+                                                "name": "Opening",
+                                                "source_range": {
+                                                    "start_time": {"value": 24, "rate": 24},
+                                                    "duration": {"value": 24, "rate": 24},
+                                                },
+                                            }
+                                        ],
+                                    }
+                                ]
+                            },
+                        }
+                    ).encode("utf-8"),
+                    "application/json",
+                )
+            },
+        )
+        self.assertEqual(uploaded_otio.status_code, 200, uploaded_otio.text)
+        self.assertEqual(uploaded_otio.json()["segments"][0]["source_timecode_start"], "00:00:01:00")
+
+        rejected_extension = self.client.post(
+            upload_endpoint,
+            data={"source_format": "edl", "frame_rate": "24"},
+            files={"timeline_file": ("timeline.txt", b"001 AX V C", "text/plain")},
+        )
+        self.assertEqual(rejected_extension.status_code, 415)
+        invalid_encoding = self.client.post(
+            upload_endpoint,
+            data={"source_format": "edl", "frame_rate": "24"},
+            files={"timeline_file": ("timeline.edl", b"\xff", "text/plain")},
+        )
+        self.assertEqual(invalid_encoding.status_code, 422)
+        malformed_edl = self.client.post(
+            upload_endpoint,
+            data={"source_format": "edl", "frame_rate": "24"},
+            files={"timeline_file": ("timeline.edl", b"not an EDL record", "text/plain")},
+        )
+        self.assertEqual(malformed_edl.status_code, 422)
+        oversized_file = self.client.post(
+            upload_endpoint,
+            data={"source_format": "edl", "frame_rate": "24"},
+            files={
+                "timeline_file": (
+                    "timeline.edl",
+                    b"x" * (1_048_576 + 1),
+                    "text/plain",
+                )
+            },
+        )
+        self.assertEqual(oversized_file.status_code, 413)
+
         response = self.client.post(endpoint, json=payload)
 
         self.assertEqual(response.status_code, 200, response.text)
