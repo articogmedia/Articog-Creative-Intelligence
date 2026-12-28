@@ -610,9 +610,9 @@ summary:focus-visible,
 }
 
 .dashboard-main .metric-card {
-  min-height: 76px;
-  gap: var(--space-8);
-  padding: var(--space-8) var(--card-padding);
+  min-height: 68px;
+  gap: var(--space-4);
+  padding: var(--space-4) var(--card-padding);
 }
 
 .dashboard-main .metric-heading {
@@ -847,8 +847,8 @@ summary:focus-visible,
 
 .do-next-card {
   display: grid;
-  gap: var(--space-16);
-  padding: var(--space-16);
+  gap: var(--space-8);
+  padding: var(--space-12);
 }
 
 .do-next-card.has-fixes {
@@ -869,7 +869,7 @@ summary:focus-visible,
 }
 
 .do-next-header .section-title {
-  margin: 0 0 var(--space-8);
+  margin: 0 0 var(--space-4);
 }
 
 .do-next-project {
@@ -891,7 +891,7 @@ summary:focus-visible,
 
 .do-next-findings {
   display: grid;
-  gap: var(--space-8);
+  gap: var(--space-4);
   margin: 0;
   padding: 0;
   list-style: none;
@@ -902,7 +902,7 @@ summary:focus-visible,
   grid-template-columns: minmax(100px, 0.2fr) minmax(0, 1fr);
   gap: var(--space-12);
   border-top: 1px solid rgba(255, 255, 255, 0.12);
-  padding-top: var(--space-12);
+  padding-top: var(--space-8);
   font-size: var(--font-size-14);
 }
 

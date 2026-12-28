@@ -1230,9 +1230,8 @@ export default function Home() {
               ) : (
                 <>
                   <p className="do-next-message">
-                    {nextStepFindings.length} open must-fix{" "}
-                    {nextStepFindings.length === 1 ? "finding" : "findings"}.
-                    {nextStepFindings.length > 2 ? " Start with these two:" : ""}
+                    {nextStepFindings.length} serious problem
+                    {nextStepFindings.length === 1 ? "" : "s"} to fix.
                   </p>
                   <ol className="do-next-findings">
                     {nextStepFindings.slice(0, 2).map((finding) => {
