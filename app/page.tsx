@@ -189,6 +189,14 @@ function StatusBadge({ status }: { status: ReviewStatus }) {
   );
 }
 
+function getFindingStartSeconds(finding: FindingResponse): number | null {
+  const startSeconds = finding.evidence
+    .map((evidence) => evidence.start_seconds)
+    .filter((seconds) => Number.isFinite(seconds))
+    .sort((a, b) => a - b)[0];
+  return startSeconds ?? null;
+}
+
 function mapProjectStatus(project: ProjectListItem): ReviewStatus {
   return deriveReviewStatus({
     jobStatus: project.latest_job_status,
@@ -401,6 +409,11 @@ export default function Home() {
   const [projectsError, setProjectsError] = useState("");
   const [projectSummary, setProjectSummary] = useState<ProjectSummaryResponse | null>(null);
   const [loadAttempt, setLoadAttempt] = useState(0);
+  const [nextStepFindings, setNextStepFindings] = useState<FindingResponse[]>([]);
+  const [nextStepFindingsState, setNextStepFindingsState] = useState<
+    "idle" | "loading" | "loaded" | "error"
+  >("idle");
+  const [nextStepFindingsError, setNextStepFindingsError] = useState("");
   const [dashboardStatusFilter, setDashboardStatusFilter] = useState<DashboardStatusFilter>("all");
   const [reviewTypeFilter, setReviewTypeFilter] = useState<ReviewTypeFilter>("all");
   const [reviewSearch, setReviewSearch] = useState("");
@@ -766,6 +779,66 @@ export default function Home() {
     const matchesSearch = review.name.toLocaleLowerCase().includes(reviewSearch.trim().toLocaleLowerCase());
     return matchesStatus && matchesType && matchesSearch;
   });
+  const nextStepReview =
+    reviews
+      .filter((review) => review.latestJobId && (review.mustFixCount ?? 0) > 0)
+      .sort(
+        (a, b) =>
+          (b.mustFixCount ?? 0) - (a.mustFixCount ?? 0) ||
+          b.createdAt.localeCompare(a.createdAt),
+      )[0] ?? null;
+
+  useEffect(() => {
+    if (page !== "Dashboard" || !projectsLoaded || projectsError) return;
+    if (!nextStepReview?.latestJobId) {
+      setNextStepFindings([]);
+      setNextStepFindingsError("");
+      setNextStepFindingsState("loaded");
+      return;
+    }
+
+    let active = true;
+    setNextStepFindings([]);
+    setNextStepFindingsError("");
+    setNextStepFindingsState("loading");
+    getFindings(nextStepReview.latestJobId)
+      .then(({ findings }) => {
+        if (!active) return;
+        const openMustFixFindings = findings
+          .filter(
+            (finding) =>
+              finding.severity === "must_fix" &&
+              !["rejected", "intentional"].includes(finding.review_status),
+          )
+          .sort((a, b) => {
+            const aStart = getFindingStartSeconds(a) ?? Number.POSITIVE_INFINITY;
+            const bStart = getFindingStartSeconds(b) ?? Number.POSITIVE_INFINITY;
+            return aStart - bStart || a.title.localeCompare(b.title);
+          });
+        setNextStepFindings(openMustFixFindings);
+        setNextStepFindingsState("loaded");
+      })
+      .catch((error: unknown) => {
+        if (!active) return;
+        setNextStepFindingsError(
+          error instanceof Error
+            ? error.message
+            : "Could not load must-fix findings. Open the report to review them.",
+        );
+        setNextStepFindingsState("error");
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [
+    page,
+    projectsLoaded,
+    projectsError,
+    nextStepReview?.id,
+    nextStepReview?.latestJobId,
+  ]);
+
   const dashboardSummaryItems: {
     label: string;
     value: number | undefined;
@@ -1093,6 +1166,92 @@ export default function Home() {
                 </button>
               </div>
             )}
+            <section
+              className={`card do-next-card${
+                projectsLoaded &&
+                !projectsError &&
+                nextStepFindingsState === "loaded" &&
+                nextStepFindings.length > 0
+                  ? " has-fixes"
+                  : ""
+              }`}
+              aria-labelledby="do-next-title"
+            >
+              <div className="do-next-header">
+                <div>
+                  <h2 className="section-title" id="do-next-title">Do this next</h2>
+                  {projectsLoaded && !projectsError && nextStepReview && (
+                    <h3 className="do-next-project">{nextStepReview.name}</h3>
+                  )}
+                </div>
+                {projectsLoaded && nextStepReview && !projectsError && (
+                  <div className="do-next-actions">
+                    <StatusBadge status={nextStepReview.status} />
+                    <button
+                      type="button"
+                      className="btn ghost"
+                      onClick={() => openReview(nextStepReview.id)}
+                    >
+                      Open report
+                    </button>
+                  </div>
+                )}
+              </div>
+              {projectsError ? (
+                <p className="do-next-message" role="status">
+                  Could not find what to do next because reviews could not be loaded. Retry above to try again.
+                </p>
+              ) : !projectsLoaded ? (
+                <p className="do-next-message" role="status">Loading reviews to find what needs attention.</p>
+              ) : !nextStepReview ? (
+                projectSummary === null ? (
+                  <p className="do-next-message" role="status">
+                    The must-fix summary is unavailable. Retry loading reviews to check what needs attention.
+                  </p>
+                ) : projectSummary.must_fix_findings > 0 ? (
+                  <p className="do-next-message" role="status">
+                    The workspace reports must-fix findings, but no project has enough data to identify the video. Retry loading reviews.
+                  </p>
+                ) : (
+                  <p className="do-next-message" role="status">Nothing needs fixing right now.</p>
+                )
+              ) : nextStepFindingsState === "loading" || nextStepFindingsState === "idle" ? (
+                <p className="do-next-message" role="status">
+                  Loading must-fix findings for this video.
+                </p>
+              ) : nextStepFindingsState === "error" ? (
+                <p className="do-next-message error-message" role="alert">
+                  {nextStepFindingsError} Open the report to review the current findings.
+                </p>
+              ) : nextStepFindings.length === 0 ? (
+                <p className="do-next-message" role="status">
+                  The project summary lists must-fix findings, but no open must-fix details were returned. Open the report to confirm what needs fixing.
+                </p>
+              ) : (
+                <>
+                  <p className="do-next-message">
+                    {nextStepFindings.length} open must-fix{" "}
+                    {nextStepFindings.length === 1 ? "finding" : "findings"}.
+                    {nextStepFindings.length > 2 ? " Start with these two:" : ""}
+                  </p>
+                  <ol className="do-next-findings">
+                    {nextStepFindings.slice(0, 2).map((finding) => {
+                      const startSeconds = getFindingStartSeconds(finding);
+                      return (
+                        <li key={finding.id}>
+                          <span className="do-next-time">
+                            {startSeconds === null
+                              ? "Time unavailable"
+                              : `${startSeconds.toFixed(2)}s`}
+                          </span>
+                          <strong>{finding.title}</strong>
+                        </li>
+                      );
+                    })}
+                  </ol>
+                </>
+              )}
+            </section>
             <section className="grid stats" aria-label="Review summary">
               {dashboardSummaryItems.map((item) => (
                 <MetricCard
@@ -1113,8 +1272,7 @@ export default function Home() {
               ))}
             </section>
 
-            <div className="grid split">
-              <section className="card recent-reviews-card" aria-label="Recent reviews">
+            <section className="card recent-reviews-card" aria-label="Recent reviews">
                 <div className="section-heading">
                   <div>
                     <h2 className="section-title">Recent reviews</h2>
@@ -1164,13 +1322,7 @@ export default function Home() {
                   <div className="empty-state review-empty-state">
                     <FolderOpen size={18} aria-hidden="true" />
                     <h3>No reviews yet</h3>
-                    <p className="small muted">Create a review to see its status and activity here.</p>
-                    <ol>
-                      <li>Upload a video.</li>
-                      <li>We check it.</li>
-                      <li>Fix problems.</li>
-                      <li>A person approves.</li>
-                    </ol>
+                    <p className="small muted">Select New review above to add your first video.</p>
                   </div>
                 ) : filteredDashboardReviews.length === 0 ? (
                   <EmptyState
@@ -1183,44 +1335,20 @@ export default function Home() {
                     onOpen={openReview}
                   />
                 )}
-              </section>
-
-              <section className="card pipeline-card" aria-label="How it works">
-                <h2 className="section-title">How it works</h2>
-                <ol className="pipeline-list">
-                  {[
-                    {
-                      title: "Upload a video",
-                      description: "Add your video and choose its type.",
-                    },
-                    {
-                      title: "We check it",
-                      description:
-                        "File: size, picture and sound. Mistakes: faces, products and text. Purpose: does it meet its goal?",
-                    },
-                    {
-                      title: "Fix problems",
-                      description: "See what is wrong, when, and how to fix it.",
-                    },
-                    {
-                      title: "A person approves",
-                      description: "A score never approves a video.",
-                    },
-                  ].map(({ title, description }, index) => (
-                    <li className="pipeline-stage" key={title}>
-                      <span className="pipeline-number">{index + 1}</span>
-                      <div className="pipeline-copy">
-                        <strong className="pipeline-title">{title}</strong>
-                        <p className="small muted">{description}</p>
-                      </div>
+            </section>
+            <section className="card how-it-works-card" aria-label="How it works">
+              <h2 className="section-title">How it works</h2>
+              <ol className="how-it-works-steps">
+                {["Upload a video", "We check it", "Fix problems", "A person approves"].map(
+                  (step, index) => (
+                    <li key={step}>
+                      <span className="how-it-works-number">{index + 1}</span>
+                      <strong>{step}</strong>
                     </li>
-                  ))}
-                </ol>
-                <p className="pipeline-note small muted">
-                  Checks depend on video type and review settings. The report shows which checks ran or were incomplete.
-                </p>
-              </section>
-            </div>
+                  ),
+                )}
+              </ol>
+            </section>
             {currentUser?.role === "admin" && <AdminAuditLog />}
             <p className="footer-note">
               Articog creative intelligence · Internal preview · A person makes the final decision.
