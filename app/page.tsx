@@ -24,6 +24,13 @@ import RubricEditor from "./components/RubricEditor";
 import DeliveryProfileEditor from "./components/DeliveryProfileEditor";
 import TimelineMarkerTrack from "./components/TimelineMarkerTrack";
 import {
+  Button,
+  Card,
+  EmptyState as SharedEmptyState,
+  FormField,
+  StatusBadge as UiStatusBadge,
+} from "./components/ui";
+import {
   getCurrentUser,
   getUserRoleLabel,
   getFindings,
@@ -163,29 +170,20 @@ const navigation: {
 const SELECTED_PROJECT_STORAGE_KEY = "articog.selectedProject";
 
 function StatusBadge({ status }: { status: ReviewStatus }) {
-  const statusClass = {
-    "Fix first": "fix",
-    "Stop / hold": "failed",
-    "Review incomplete": "technical",
-    "Ready for human approval": "technical",
-    "Triage only (not a release certificate)": "technical",
-    "Delivery checks passed": "technical",
-    "Delivery checks failed": "failed",
-    "Delivery checks incomplete": "technical",
-    "Final master: pass": "technical",
-    "Final master: hold": "failed",
-    "Final master: incomplete": "technical",
-    "In Progress": "in-progress",
-    "Checks failed": "failed",
-    Cancelled: "cancelled",
-    "Not started": "not-started",
-    Loading: "loading",
-  }[status];
+  const tone = ["Fix first", "Stop / hold", "Delivery checks failed", "Final master: hold", "Checks failed"]
+    .includes(status)
+    ? "must-fix"
+    : status.toLowerCase().includes("incomplete") ||
+        ["In Progress", "Not started", "Loading", "Cancelled", "Triage only (not a release certificate)"].includes(status)
+      ? "incomplete"
+      : "neutral";
 
   return (
-    <span className={`status ${statusClass}${status === "Review incomplete" ? " review-incomplete" : ""}`}>
-      {status}
-    </span>
+    <UiStatusBadge
+      label={status}
+      tone={tone}
+      className={`status${status === "Review incomplete" ? " review-incomplete" : ""}`}
+    />
   );
 }
 
@@ -223,13 +221,7 @@ function mapProjectStatus(project: ProjectListItem): ReviewStatus {
 }
 
 function EmptyState({ title, description }: { title: string; description: string }) {
-  return (
-    <div className="empty-state">
-      <FolderOpen size={18} aria-hidden="true" />
-      <h3>{title}</h3>
-      <p className="small muted">{description}</p>
-    </div>
-  );
+  return <SharedEmptyState title={title} description={description} />;
 }
 
 function MetricCard({
@@ -355,18 +347,17 @@ function ProjectList({
 }) {
   if (reviews.length === 0) {
     return (
-      <div className="empty-state project-empty-state">
-        <FolderOpen size={18} aria-hidden="true" />
-        <h3>No projects match these filters</h3>
-        <p className="small muted">Clear the filters above to see more projects.</p>
-      </div>
+      <SharedEmptyState
+        title="No projects match these filters"
+        description="Clear the filters above to see more projects."
+      />
     );
   }
 
   return (
     <div className="project-card-grid" aria-label="Projects">
       {reviews.map((review) => (
-        <article className="project-card" key={review.id}>
+        <Card as="article" className="project-card" key={review.id}>
           <button
             type="button"
             className="project-card-trigger"
@@ -413,7 +404,7 @@ function ProjectList({
           <span className="btn ghost project-open-button" aria-hidden="true">
             Open project <ChevronRight size={14} aria-hidden="true" />
           </span>
-        </article>
+        </Card>
       ))}
     </div>
   );
@@ -1133,9 +1124,9 @@ export default function Home() {
                 Check your videos for problems before you publish them.
               </p>
             </div>
-            <button className="btn heading-action" onClick={() => startNewReview()}>
+            <Button className="btn heading-action" onClick={() => startNewReview()}>
               <Plus size={15} aria-hidden="true" /> New review
-            </button>
+            </Button>
           </div>
         ) : (
           <div className="heading-row">
@@ -1163,9 +1154,9 @@ export default function Home() {
               )}
             </div>
             {page === "Projects" && (
-              <button className="btn heading-action" onClick={() => startNewReview()}>
+              <Button className="btn heading-action" onClick={() => startNewReview()}>
                 New review
-              </button>
+              </Button>
             )}
           </div>
         ))}
@@ -1184,8 +1175,9 @@ export default function Home() {
                 </button>
               </div>
             )}
-            <section
-              className={`card do-next-card${
+            <Card
+              as="section"
+              className={`do-next-card${
                 projectsLoaded &&
                 !projectsError &&
                 nextStepFindingsState === "loaded" &&
@@ -1205,13 +1197,14 @@ export default function Home() {
                 {projectsLoaded && nextStepReview && !projectsError && (
                   <div className="do-next-actions">
                     <StatusBadge status={nextStepReview.status} />
-                    <button
+                    <Button
+                      variant="secondary"
                       type="button"
                       className="btn ghost"
                       onClick={() => openReview(nextStepReview.id)}
                     >
                       Open report
-                    </button>
+                    </Button>
                   </div>
                 )}
               </div>
@@ -1273,7 +1266,7 @@ export default function Home() {
                   </ol>
                 </>
               )}
-            </section>
+            </Card>
             <section className="grid stats" aria-label="Review summary">
               {dashboardSummaryItems.map((item) => (
                 <MetricCard
@@ -1295,15 +1288,15 @@ export default function Home() {
               ))}
             </section>
 
-            <section className="card recent-reviews-card" aria-label="Recent reviews">
+            <Card as="section" className="recent-reviews-card" aria-label="Recent reviews">
                 <div className="section-heading">
                   <div>
                     <h2 className="section-title">Recent reviews</h2>
                     <p className="small muted section-caption">Latest activity in your workspace</p>
                   </div>
-                  <button className="btn ghost view-all-button" onClick={() => navigateTo("Projects")}>
+                  <Button variant="secondary" className="btn ghost view-all-button" onClick={() => navigateTo("Projects")}>
                     View all <ChevronRight size={14} aria-hidden="true" />
-                  </button>
+                  </Button>
                 </div>
                 {projectsLoaded && !projectsError && reviews.length > 0 && (
                   <div className="dashboard-filters">
@@ -1355,12 +1348,11 @@ export default function Home() {
                       </div>
                     ))}
                   </div>
-                ) : reviews.length === 0 ? (
-                  <div className="empty-state review-empty-state">
-                    <FolderOpen size={18} aria-hidden="true" />
-                    <h3>No reviews yet</h3>
-                    <p className="small muted">Select New review above to add your first video.</p>
-                  </div>
+                )                 : reviews.length === 0 ? (
+                  <SharedEmptyState
+                    title="No reviews yet"
+                    description="Select New review above to add your first video."
+                  />
                 ) : filteredDashboardReviews.length === 0 ? (
                   <EmptyState
                     title="No reviews match these filters"
@@ -1372,9 +1364,9 @@ export default function Home() {
                     onOpen={openReview}
                   />
                 )}
-            </section>
+            </Card>
             {projectsLoaded && !projectsError && reviews.length === 0 && (
-              <section className="card how-it-works-card" aria-label="How it works">
+              <Card as="section" className="how-it-works-card" aria-label="How it works">
                 <h2 className="section-title">How it works</h2>
                 <ol className="how-it-works-steps">
                   {["Upload a video", "We check it", "Fix problems", "A person approves"].map(
@@ -1393,7 +1385,7 @@ export default function Home() {
                     ),
                   )}
                 </ol>
-              </section>
+              </Card>
             )}
             {currentUser?.role === "admin" && <AdminAuditLog />}
             <p className="footer-note">
@@ -1641,53 +1633,58 @@ export default function Home() {
         {page === "Projects" && (
           <section className="projects-section" aria-label="Projects">
             <div className="projects-toolbar">
-              <label className="projects-search">
-                <span>Search projects</span>
-                <input
-                  className="input"
-                  type="search"
-                  value={projectSearch}
-                  placeholder="Search by project name"
-                  onChange={(event) => setProjectSearch(event.target.value)}
-                />
-              </label>
-              <label>
-                <span>Type</span>
-                <select
-                  className="select"
-                  value={projectTypeFilter}
-                  onChange={(event) => {
-                    const value = event.target.value;
-                    setProjectTypeFilter(
-                      isVideoTypeLabel(value) ? value : "all",
-                    );
-                  }}
-                >
-                  <option value="all">All types</option>
-                  {VIDEO_TYPES.map((type) => (
-                    <option key={type.id} value={type.label}>{type.label}</option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                <span>Status</span>
-                <select
-                  className="select"
-                  value={projectStatusFilter}
-                  onChange={(event) =>
-                    setProjectStatusFilter(event.target.value as ProjectStatusFilter)
-                  }
-                >
-                  <option value="all">All statuses</option>
-                  <option value="fix">Fix first</option>
-                  <option value="hold">Hold</option>
-                  <option value="ready">Ready for a person</option>
-                  <option value="incomplete">Incomplete</option>
-                  <option value="in_progress">In progress</option>
-                </select>
-              </label>
+              <FormField id="projects-search" label="Search projects" className="projects-search">
+                {(fieldProps) => (
+                  <input
+                    {...fieldProps}
+                    className="input"
+                    type="search"
+                    value={projectSearch}
+                    placeholder="Search by project name"
+                    onChange={(event) => setProjectSearch(event.target.value)}
+                  />
+                )}
+              </FormField>
+              <FormField id="projects-type" label="Type">
+                {(fieldProps) => (
+                  <select
+                    {...fieldProps}
+                    className="select"
+                    value={projectTypeFilter}
+                    onChange={(event) => {
+                      const value = event.target.value;
+                      setProjectTypeFilter(isVideoTypeLabel(value) ? value : "all");
+                    }}
+                  >
+                    <option value="all">All types</option>
+                    {VIDEO_TYPES.map((type) => (
+                      <option key={type.id} value={type.label}>{type.label}</option>
+                    ))}
+                  </select>
+                )}
+              </FormField>
+              <FormField id="projects-status" label="Status">
+                {(fieldProps) => (
+                  <select
+                    {...fieldProps}
+                    className="select"
+                    value={projectStatusFilter}
+                    onChange={(event) =>
+                      setProjectStatusFilter(event.target.value as ProjectStatusFilter)
+                    }
+                  >
+                    <option value="all">All statuses</option>
+                    <option value="fix">Fix first</option>
+                    <option value="hold">Hold</option>
+                    <option value="ready">Ready for a person</option>
+                    <option value="incomplete">Incomplete</option>
+                    <option value="in_progress">In progress</option>
+                  </select>
+                )}
+              </FormField>
               {(projectSearch || projectTypeFilter !== "all" || projectStatusFilter !== "all") && (
-                <button
+                <Button
+                  variant="secondary"
                   type="button"
                   className="btn ghost"
                   onClick={() => {
@@ -1697,7 +1694,7 @@ export default function Home() {
                   }}
                 >
                   Clear filters
-                </button>
+                </Button>
               )}
             </div>
             {projectsError ? (
@@ -1714,11 +1711,10 @@ export default function Home() {
             ) : !projectsLoaded ? (
             <p className="small muted" role="status">Loading projects. Please wait.</p>
             ) : reviews.length === 0 ? (
-              <div className="empty-state project-empty-state">
-                <FolderOpen size={18} aria-hidden="true" />
-                <h3>No projects yet</h3>
-                <p className="small muted">Start a review to create your first project.</p>
-              </div>
+              <SharedEmptyState
+                title="No projects yet"
+                description="Start a review to create your first project."
+              />
             ) : (
               <ProjectList
                 reviews={filteredProjects}

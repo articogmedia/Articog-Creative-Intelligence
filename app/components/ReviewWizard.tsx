@@ -29,6 +29,7 @@ import {
 } from "../reviews/types";
 import { parseFilmSceneCount } from "../reviews/estimate";
 import { getReviewRubric } from "../reviews/rubrics";
+import { Button, Card, FormField, StatusBadge } from "./ui";
 
 type ReviewWizardProps = {
   step: number;
@@ -703,9 +704,9 @@ export default function ReviewWizard({
             </span>
           ))}
         </div>
-        <p className="small muted required-fields-note">An asterisk (*) marks a required field.</p>
+        <p className="small muted required-fields-note">Required fields are labeled.</p>
       </div>
-      <section className="card wizard-card" aria-labelledby="wizard-title">
+      <Card as="section" className="card wizard-card" aria-labelledby="wizard-title">
         {step === 1 && (
           <>
             <h2 className="section-title" id="wizard-title">Choose type and goal</h2>
@@ -775,17 +776,19 @@ export default function ReviewWizard({
             {fieldError("videoType") && (
               <p className="field-error" role="alert">{fieldError("videoType")}</p>
             )}
-            <div className="field wizard-goal-field">
-              <label htmlFor="objective">
-                Goal for this video <span className="required-mark">*</span>
-              </label>
-              {data.videoType && OBJECTIVES[data.videoType] ? (
+            <FormField
+              id="objective"
+              label="Goal for this video"
+              className="field wizard-goal-field"
+              description="This helps the review focus on the outcome that matters for this video."
+              error={fieldError("objective")}
+              required
+            >
+              {(fieldProps) => data.videoType && OBJECTIVES[data.videoType] ? (
                 <select
-                  id="objective"
+                  {...fieldProps}
                   className="select"
                   value={data.objective}
-                  aria-invalid={Boolean(fieldError("objective"))}
-                  aria-describedby="objective-help"
                   onChange={(event) => updateField("objective", event.target.value)}
                 >
                   <option value="">Select a goal</option>
@@ -795,23 +798,15 @@ export default function ReviewWizard({
                 </select>
               ) : (
                 <input
-                  id="objective"
+                  {...fieldProps}
                   className="input"
                   value={data.objective}
                   maxLength={500}
                   placeholder="Describe the goal for this video"
-                  aria-invalid={Boolean(fieldError("objective"))}
-                  aria-describedby="objective-help"
                   onChange={(event) => updateField("objective", event.target.value)}
                 />
               )}
-              <p id="objective-help" className="field-help">
-                This helps the review focus on the outcome that matters for this video.
-              </p>
-              {fieldError("objective") && (
-                <p className="field-error" role="alert">{fieldError("objective")}</p>
-              )}
-            </div>
+            </FormField>
           </>
         )}
 
@@ -1323,7 +1318,7 @@ export default function ReviewWizard({
                   Demo mode: nothing is uploaded or reviewed. The selected files stay in this browser session.
                 </p>
                 <div className="demo-sample-result" role="status">
-                  <span className="status-badge status-fix-first">Sample result</span>
+                  <StatusBadge label="Sample result" tone="neutral" />
                   <strong>Fix first</strong>
                   <p>
                     This invented sample shows how a review result looks. It is not a real review,
@@ -1400,39 +1395,47 @@ export default function ReviewWizard({
         {validationMessage && <p className="wizard-validation" role="alert">{validationMessage}</p>}
 
         <div className="wizard-actions">
-          <button type="button" className="btn ghost" disabled={step === 1 || confirmed || submitting || Boolean(submissionError)}
+          <Button variant="secondary" type="button" className="btn ghost" disabled={step === 1 || confirmed || submitting || Boolean(submissionError)}
             onClick={() => { setValidationMessage(""); onStepChange(Math.max(1, step - 1)); }}>
             Back
-          </button>
+          </Button>
           <div className="wizard-action-right">
-            <button type="button" className="btn ghost" disabled={confirmed || submitting} onClick={cancelFlow}>
+            <Button variant="secondary" type="button" className="btn ghost" disabled={confirmed || submitting} onClick={cancelFlow}>
               Cancel
-            </button>
+            </Button>
             {step < 4 ? (
-              <button type="button" className="btn" disabled={submitting} onClick={continueStep}>
+              <Button type="button" className="btn" disabled={submitting} onClick={continueStep}>
                 Continue
-              </button>
+              </Button>
             ) : confirmed || demoMode ? (
-              <button type="button" className="btn" onClick={onComplete}>
+              <Button type="button" className="btn" onClick={onComplete}>
                 Return to dashboard
-              </button>
+              </Button>
             ) : partialSubmission?.jobId ? (
-              <button type="button" className="btn" disabled={submitting} onClick={retryJob}>
-                {submitting ? "Retrying…" : "Retry review"}
-              </button>
+              <Button
+                type="button"
+                className="btn"
+                loading={submitting}
+                loadingLabel="Retrying…"
+                onClick={retryJob}
+              >
+                Retry review
+              </Button>
             ) : (
-              <button
+              <Button
                 type="button"
                 className="btn"
                 disabled={!confirmationChecked || missingFields.length > 0 || submitting}
+                loading={submitting}
+                loadingLabel={submissionError ? "Retrying…" : "Starting…"}
                 onClick={confirmSetup}
               >
-                {submitting ? "Starting…" : submissionError ? "Retry review" : "Start review"}
-              </button>
+                {submissionError ? "Retry review" : "Start review"}
+              </Button>
             )}
           </div>
         </div>
-      </section>
+      </Card>
     </>
   );
 }

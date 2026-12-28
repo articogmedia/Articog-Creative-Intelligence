@@ -1,4 +1,5 @@
 import type { FindingResponse } from "../lib/api";
+import { StatusBadge, type StatusTone } from "./ui";
 
 type ReviewFindingCardsProps = {
   findings: FindingResponse[];
@@ -22,6 +23,13 @@ function findingTime(finding: FindingResponse): string {
 function formatSeverityLabel(severity: FindingResponse["severity"]): string {
   const label = severity.replaceAll("_", " ");
   return label.charAt(0).toUpperCase() + label.slice(1);
+}
+
+function severityTone(severity: FindingResponse["severity"]): StatusTone {
+  if (severity === "must_fix") return "must-fix";
+  if (severity === "should_fix") return "should-fix";
+  if (severity === "can_accept") return "can-accept";
+  return "incomplete";
 }
 
 export default function ReviewFindingCards({
@@ -51,7 +59,7 @@ export default function ReviewFindingCards({
               <li key={finding.id}>
                 <button
                   type="button"
-                  className="report-finding-card"
+                  className={`report-finding-card${finding.severity === "must_fix" ? " report-finding-card--must-fix" : ""}`}
                   aria-pressed={selectedFindingId === finding.id}
                   onClick={() => {
                     if (start !== null) onSeek(start);
@@ -59,9 +67,11 @@ export default function ReviewFindingCards({
                   }}
                   aria-label={`Jump to ${findingTime(finding)}: ${finding.title}, ${formatSeverityLabel(finding.severity)}`}
                 >
-                  <span className={`finding-severity ${finding.severity}`}>
-                    {formatSeverityLabel(finding.severity)}
-                  </span>
+                  <StatusBadge
+                    className={`finding-severity ${finding.severity}`}
+                    label={formatSeverityLabel(finding.severity)}
+                    tone={severityTone(finding.severity)}
+                  />
                   <span className="report-finding-time">{findingTime(finding)}</span>
                   <strong>{finding.title}</strong>
                   <span className="report-finding-description">

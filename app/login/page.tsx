@@ -3,6 +3,7 @@
 import Image from "next/image";
 import { FormEvent, useEffect, useState } from "react";
 import { isDemoMode, loginDemoUser, loginUser, ReviewApiError } from "../lib/api";
+import { Button, Card, FormField } from "../components/ui";
 
 export default function LoginPage() {
   const [email, setEmail] = useState("");
@@ -65,7 +66,7 @@ export default function LoginPage() {
 
   return (
     <main className="login-page">
-      <section className="login-card" aria-labelledby="login-title">
+      <Card as="section" className="login-card" aria-labelledby="login-title">
         <Image
           className="login-logo"
           src="/articog-logo-white.png"
@@ -77,50 +78,50 @@ export default function LoginPage() {
         <h1 id="login-title">Sign in</h1>
         <p className="small muted">Use the sign-in details provided by your workspace administrator.</p>
         <form className="login-form" onSubmit={submit}>
-          <label htmlFor="login-email">
-            Email
-            <input
-              id="login-email"
-              className="input"
-              type="email"
-              autoComplete="username"
-              value={email}
-              onChange={(event) => setEmail(event.target.value)}
-              required
-            />
-          </label>
-          <label htmlFor="login-password">
-            Password
-            <input
-              id="login-password"
-              className="input"
-              type="password"
-              autoComplete="current-password"
-              value={password}
-              onChange={(event) => setPassword(event.target.value)}
-              required
-            />
-          </label>
+          <FormField id="login-email" label="Email" required>
+            {(fieldProps) => (
+              <input
+                {...fieldProps}
+                className="input"
+                type="email"
+                autoComplete="username"
+                value={email}
+                onChange={(event) => setEmail(event.target.value)}
+              />
+            )}
+          </FormField>
+          <FormField id="login-password" label="Password" required>
+            {(fieldProps) => (
+              <input
+                {...fieldProps}
+                className="input"
+                type="password"
+                autoComplete="current-password"
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+              />
+            )}
+          </FormField>
           {error && (
             <p className="error-message" role="alert" aria-live="assertive">
               {error}
             </p>
           )}
-          <button
+          <Button
             className="btn login-submit"
             type="submit"
-            disabled={submitting}
-            aria-busy={submitting}
+            loading={submitting}
+            loadingLabel="Signing in…"
           >
-            {submitting ? "Signing in…" : "Sign in"}
-          </button>
+            Sign in
+          </Button>
         </form>
         {demoMode && (
           <p className="small muted login-demo-note">
             Demo workspace: sample data only. Nothing is uploaded or saved.
           </p>
         )}
-      </section>
+      </Card>
     </main>
   );
 }

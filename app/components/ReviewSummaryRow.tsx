@@ -1,3 +1,5 @@
+import { Card } from "./ui";
+
 type ReviewSummaryRowProps = {
   mustFix: number;
   shouldFix: number;
@@ -24,7 +26,7 @@ export default function ReviewSummaryRow({
   const counts = { mustFix, shouldFix, canAccept };
 
   return (
-    <section className="report-summary" aria-label="Review summary">
+    <Card as="section" className="report-summary" aria-label="Review summary">
       {SUMMARY_ITEMS.map(({ key, label }) => (
         <div className={`report-summary-item ${key}`} key={key}>
           <span>{label}</span>
@@ -44,6 +46,6 @@ export default function ReviewSummaryRow({
       {warnings.map((warning) => (
         <p className="report-summary-warning" role="note" key={warning}>{warning}</p>
       ))}
-    </section>
+    </Card>
   );
 }

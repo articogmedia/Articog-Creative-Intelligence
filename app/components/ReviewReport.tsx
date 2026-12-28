@@ -6,7 +6,6 @@ import {
   useRef,
   useState,
   type ChangeEvent,
-  type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from "react";
 import Image from "next/image";
@@ -16,6 +15,7 @@ import ReviewFindingCards from "./ReviewFindingCards";
 import ReviewReportHeader from "./ReviewReportHeader";
 import ReviewSummaryRow from "./ReviewSummaryRow";
 import TimelineMarkerTrack from "./TimelineMarkerTrack";
+import { Tabs } from "./ui";
 import {
   getProject,
   deleteProjectAssets,
@@ -720,24 +720,6 @@ export default function ReviewReport({
   const [selectedFindingId, setSelectedFindingId] = useState<string | null>(null);
   const [passedChecksExpanded, setPassedChecksExpanded] = useState(false);
   const [demoMode, setDemoMode] = useState(false);
-  function handleReportTabKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>, currentTab: ReportTab) {
-    const currentIndex = REPORT_TABS.findIndex((tab) => tab.id === currentTab);
-    const targetIndex =
-      event.key === "ArrowRight"
-        ? (currentIndex + 1) % REPORT_TABS.length
-        : event.key === "ArrowLeft"
-          ? (currentIndex - 1 + REPORT_TABS.length) % REPORT_TABS.length
-          : event.key === "Home"
-            ? 0
-            : event.key === "End"
-              ? REPORT_TABS.length - 1
-              : null;
-    if (targetIndex === null) return;
-    event.preventDefault();
-    const nextTab = REPORT_TABS[targetIndex].id;
-    setActiveReportTab(nextTab);
-    document.getElementById(`report-tab-${nextTab}`)?.focus();
-  }
   const [project, setProject] = useState<ProjectResponse | null>(null);
   const [projectState, setProjectState] = useState<"loading" | "loaded" | "error">("loading");
   const [projectError, setProjectError] = useState("");
@@ -2679,23 +2661,14 @@ export default function ReviewReport({
         }
         warnings={summaryWarnings}
       />
-      <nav className="report-tabs" role="tablist" aria-label="Report details">
-        {REPORT_TABS.map((tab) => (
-          <button
-            id={`report-tab-${tab.id}`}
-            key={tab.id}
-            type="button"
-            role="tab"
-            aria-selected={activeReportTab === tab.id}
-            aria-controls={`report-panel-${tab.id}`}
-            tabIndex={activeReportTab === tab.id ? 0 : -1}
-            onClick={() => setActiveReportTab(tab.id)}
-            onKeyDown={(event) => handleReportTabKeyDown(event, tab.id)}
-          >
-            {tab.label}
-          </button>
-        ))}
-      </nav>
+      <Tabs
+        id="report"
+        label="Report details"
+        items={REPORT_TABS.map((tab) => ({ ...tab, content: null }))}
+        selectedId={activeReportTab}
+        onChange={setActiveReportTab}
+        renderPanels={false}
+      />
       <div
         className="report-tab-panel"
         id="report-panel-findings"
