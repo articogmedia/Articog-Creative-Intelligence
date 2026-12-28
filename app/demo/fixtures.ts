@@ -85,6 +85,22 @@ const criteriaMeta = [
   },
 ];
 
+const demoSuggestedFixes: Record<string, string> = {
+  hook: "Start with the repair problem or outcome in the first three seconds.",
+  offer_and_benefit: "State the service offer and one concrete benefit in plain language.",
+  proof: "Add one accurate, supportable repair result or diagnostic detail.",
+  call_to_action: "Show one clear booking action with enough size and contrast to read.",
+  early_branding: "Introduce a distinctive brand cue before the closing card.",
+  pace: "Trim the opening pause and keep each shot moving the service story forward.",
+  sound_on_and_sound_off: "Add clear on-screen captions so the message works without sound.",
+  emotion: "Build to one clear emotional beat and let the performance support it.",
+  story: "Give the film a clear beginning, change and resolution.",
+  brand_fit: "Use brand-specific details and voice throughout the story.",
+  craft: "Refine framing, transitions and sound so they support the film's central idea.",
+  one_memorable_idea: "Shape the film around one visual or verbal idea viewers can recall.",
+  ending: "Make the brand's arrival feel earned by the story.",
+};
+
 const metaObjectiveWeights: Record<string, Record<string, number>> = {
   leads: {
     hook: 25,
@@ -266,7 +282,7 @@ function creativeValues(score: number, brandFilm = false): Record<string, unknow
         assessment_status: markedByDirector ? "awaiting_creative_director" : "scored",
         assessed_by: markedByDirector ? null : "ai",
         evidence: markedByDirector ? [] : [moment],
-        suggested_fix: markedByDirector ? null : "Clarify the proof point and make the next step easier to notice.",
+        suggested_fix: demoSuggestedFixes[criterionId],
         question: markedByDirector ? "Discuss this criterion with the creative director." : null,
         moments: markedByDirector ? [moment] : [],
         assessment_error: null,

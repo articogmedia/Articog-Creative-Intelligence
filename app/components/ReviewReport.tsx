@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
   type ChangeEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from "react";
 import Image from "next/image";
@@ -86,7 +87,6 @@ type FindingRegenerationDraft = {
   aiGeneratedShot: boolean;
   prompt: string;
 };
-type CheckDisplayState = "Checked" | "Failed" | "Incomplete" | "In progress" | "Not checked";
 type LanguageReviewItem = { index: number; text: string; timeLabel: string };
 type YouTubeABCDCheck = {
   dimension: "A" | "B" | "C" | "D";
@@ -263,15 +263,6 @@ function verdictTitle(
   if (reviewState === "Fix first") return "Fix first";
   if (reviewState === "Stop / hold") return "Stop / hold";
   return reviewState;
-}
-
-function technicalChecklistResult(
-  job: ReviewJobResponse | null,
-  checkId: string,
-): "Pass" | "Needs attention" | "Not checked" {
-  const check = job?.check_results_json.find((item) => item.check_id === checkId);
-  if (!check) return "Not checked";
-  return check.status === "complete" ? "Pass" : "Needs attention";
 }
 
 function parseCreativeMoments(value: unknown): CreativeMoment[] {
@@ -526,6 +517,22 @@ function displayError(error: unknown, fallback: string): string {
   return error instanceof Error && error.message !== "Failed to fetch" ? error.message : fallback;
 }
 
+type ReportTab = "findings" | "score" | "checks" | "labels" | "project" | "versions";
+
+const REPORT_TABS: { id: ReportTab; label: string }[] = [
+  { id: "findings", label: "Findings" },
+  { id: "score", label: "Score" },
+  { id: "checks", label: "Checks" },
+  { id: "labels", label: "Labels & rights" },
+  { id: "project", label: "Project details" },
+  { id: "versions", label: "Versions" },
+];
+
+function sentenceCaseLabel(value: string): string {
+  const label = value.replaceAll("_", " ");
+  return label.charAt(0).toUpperCase() + label.slice(1);
+}
+
 function allRequiredChecksComplete(job: ReviewJobResponse | null): boolean {
   if (!job || job.status !== "completed") return false;
   return REQUIRED_CHECKS.every((checkId) =>
@@ -624,23 +631,7 @@ function findingStart(finding: FindingResponse): number | null {
 }
 
 function formatCheckLabel(checkId: string): string {
-  const label = checkId.replaceAll("_", " ").replace(/\bocr\b/gi, "OCR");
-  return label.charAt(0).toUpperCase() + label.slice(1);
-}
-
-function checkStateClass(state: CheckDisplayState): string {
-  return state.toLowerCase().replaceAll(" ", "-");
-}
-
-function getAnalysisState(job: ReviewJobResponse | null, checkIds: string[]): CheckDisplayState {
-  if (!job) return "Not checked";
-  if (job.status === "queued" || job.status === "running") return "In progress";
-  if (job.status === "failed") return "Failed";
-  if (job.status !== "completed") return "Incomplete";
-  const results = checkIds.map((checkId) => getCheck(job, checkId));
-  if (results.every((result) => result?.status === "complete")) return "Checked";
-  if (results.every((result) => !result)) return "Not checked";
-  return "Incomplete";
+  return sentenceCaseLabel(checkId.replaceAll("_", " ").replace(/\bocr\b/gi, "OCR"));
 }
 
 function csvEscape(value: unknown): string {
@@ -724,10 +715,28 @@ export default function ReviewReport({
   onProjectAssetsDeleted: () => void;
   onRetryFindings: () => void;
 }) {
-  const [activeReportTab, setActiveReportTab] = useState<"checked" | "project" | "versions">("checked");
+  const [activeReportTab, setActiveReportTab] = useState<ReportTab>("findings");
   const [findingPresentation, setFindingPresentation] = useState<"summary" | "manage">("summary");
   const [selectedFindingId, setSelectedFindingId] = useState<string | null>(null);
   const [demoMode, setDemoMode] = useState(false);
+  function handleReportTabKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>, currentTab: ReportTab) {
+    const currentIndex = REPORT_TABS.findIndex((tab) => tab.id === currentTab);
+    const targetIndex =
+      event.key === "ArrowRight"
+        ? (currentIndex + 1) % REPORT_TABS.length
+        : event.key === "ArrowLeft"
+          ? (currentIndex - 1 + REPORT_TABS.length) % REPORT_TABS.length
+          : event.key === "Home"
+            ? 0
+            : event.key === "End"
+              ? REPORT_TABS.length - 1
+              : null;
+    if (targetIndex === null) return;
+    event.preventDefault();
+    const nextTab = REPORT_TABS[targetIndex].id;
+    setActiveReportTab(nextTab);
+    document.getElementById(`report-tab-${nextTab}`)?.focus();
+  }
   const [project, setProject] = useState<ProjectResponse | null>(null);
   const [projectState, setProjectState] = useState<"loading" | "loaded" | "error">("loading");
   const [projectError, setProjectError] = useState("");
@@ -1123,14 +1132,6 @@ export default function ReviewReport({
     should_fix: findings.filter((finding) => finding.severity === "should_fix").length,
     can_accept: findings.filter((finding) => finding.severity === "can_accept").length,
   };
-  const technicalState = getAnalysisState(job, REQUIRED_CHECKS);
-  const visualState = getAnalysisState(job, ["visual_review"]);
-  const attentionRiskState = getAnalysisState(job, ["attention_risk"]);
-  const fullVideoState = getAnalysisState(job, [
-    "order_of_events",
-    "speech_lip_sync",
-    "attention_risk",
-  ]);
   const requiredAiReviewIds = [
     "visual_country_details",
     "order_of_events",
@@ -1143,7 +1144,6 @@ export default function ReviewReport({
   const incompleteAiReviewCheck = requiredAiReviewIds
     .map((checkId) => getCheck(job, checkId))
     .find((check) => check?.status !== "complete");
-  const creativeState = getAnalysisState(job, ["creative_effectiveness"]);
   const technicalChecksComplete = allRequiredChecksComplete(job);
   const visualCheck = job ? getCheck(job, "visual_review") : null;
   const notVerifiedChecks = (job?.check_results_json ?? [])
@@ -1237,11 +1237,40 @@ export default function ReviewReport({
                   : reportVerdictTitle === "Not started"
                     ? "Start the review checks before deciding whether to publish."
                     : "Review the results and ask a person to decide before publishing.";
-  const technicalChecklist = REQUIRED_CHECKS.map((checkId) => ({
-    checkId,
-    label: TECHNICAL_CHECK_LABELS[checkId] ?? checkId,
-    result: technicalChecklistResult(job, checkId),
-  }));
+  const recordedCheckIds = new Set((job?.check_results_json ?? []).map((check) => check.check_id));
+  const missingTechnicalChecks = job
+    ? REQUIRED_CHECKS
+        .filter((checkId) => !recordedCheckIds.has(checkId))
+        .map((checkId) => ({
+          checkId,
+          label: TECHNICAL_CHECK_LABELS[checkId] ?? checkId,
+          result: "Not checked",
+          message: "This check did not run.",
+        }))
+    : [];
+  const reportCheckResults = [
+    ...(job?.check_results_json ?? []).map((check) => ({
+      checkId: check.check_id,
+      label: formatCheckLabel(check.check_id),
+      result: notVerifiedChecks.includes(check.check_id)
+        ? "Not verified"
+        : check.status === "complete"
+          ? "Passed"
+          : "Incomplete",
+      message: check.message,
+    })),
+    ...missingTechnicalChecks,
+    ...(job && !recordedCheckIds.has("attention_risk")
+      ? [{
+          checkId: "attention_risk",
+          label: "Estimated attention risk",
+          result: "Not checked",
+          message: "This check did not run.",
+        }]
+      : []),
+  ];
+  const passedCheckResults = reportCheckResults.filter((check) => check.result === "Passed");
+  const attentionCheckResults = reportCheckResults.filter((check) => check.result !== "Passed");
   const verdictExplanation = job?.status === "failed"
       ? "Checks failed. Resolve the error and run them again."
       : job?.status === "incomplete"
@@ -2614,6 +2643,31 @@ export default function ReviewReport({
         }
         warnings={summaryWarnings}
       />
+      <nav className="report-tabs" role="tablist" aria-label="Report details">
+        {REPORT_TABS.map((tab) => (
+          <button
+            id={`report-tab-${tab.id}`}
+            key={tab.id}
+            type="button"
+            role="tab"
+            aria-selected={activeReportTab === tab.id}
+            aria-controls={`report-panel-${tab.id}`}
+            tabIndex={activeReportTab === tab.id ? 0 : -1}
+            onClick={() => setActiveReportTab(tab.id)}
+            onKeyDown={(event) => handleReportTabKeyDown(event, tab.id)}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </nav>
+      <div
+        className="report-tab-panel"
+        id="report-panel-findings"
+        role="tabpanel"
+        aria-labelledby="report-tab-findings"
+        tabIndex={0}
+        hidden={activeReportTab !== "findings"}
+      >
       <div className="report-main-grid">
         <aside className="report-player-column" aria-label="Video and timeline">
           {playerPanel}
@@ -2640,7 +2694,7 @@ export default function ReviewReport({
                     id: finding.id,
                     time: start,
                     tone: finding.severity,
-                    label: `${finding.severity.replaceAll("_", " ")} · ${start.toFixed(2)}s`,
+                    label: `${sentenceCaseLabel(finding.severity)} · ${start.toFixed(2)}s`,
                     detail: finding.title,
                     onSelect: () => {
                       onSeek(start);
@@ -2661,57 +2715,34 @@ export default function ReviewReport({
             onSeek={onSeek}
             onFindingSelected={setSelectedFindingId}
             onManage={() => {
-              setActiveReportTab("checked");
+              setActiveReportTab("checks");
               setFindingPresentation("manage");
             }}
           />
         ) : (
           <section className="finding-management-notice" aria-live="polite">
-            <p>Finding decisions are open under “What was checked” below.</p>
-            <button type="button" className="btn ghost" onClick={() => setFindingPresentation("summary")}>
+            <p>Finding decisions are open under Checks.</p>
+            <button
+              type="button"
+              className="btn ghost"
+              onClick={() => {
+                setFindingPresentation("summary");
+                setActiveReportTab("findings");
+              }}
+            >
               Return to finding summary
             </button>
           </section>
         )}
       </div>
-      <nav className="report-tabs" role="tablist" aria-label="Report details">
-        <button
-          id="report-tab-checked"
-          type="button"
-          role="tab"
-          aria-selected={activeReportTab === "checked"}
-          aria-controls="report-panel-checked"
-          onClick={() => setActiveReportTab("checked")}
-        >
-          What was checked
-        </button>
-        <button
-          id="report-tab-project"
-          type="button"
-          role="tab"
-          aria-selected={activeReportTab === "project"}
-          aria-controls="report-panel-project"
-          onClick={() => setActiveReportTab("project")}
-        >
-          Project details
-        </button>
-        <button
-          id="report-tab-versions"
-          type="button"
-          role="tab"
-          aria-selected={activeReportTab === "versions"}
-          aria-controls="report-panel-versions"
-          onClick={() => setActiveReportTab("versions")}
-        >
-          Versions
-        </button>
-      </nav>
+      </div>
       <div
         className="report-tab-panel"
-        id="report-panel-checked"
+        id="report-panel-checks"
         role="tabpanel"
-        aria-labelledby="report-tab-checked"
-        hidden={activeReportTab !== "checked"}
+        aria-labelledby="report-tab-checks"
+        tabIndex={0}
+        hidden={activeReportTab !== "checks"}
       >
           {project?.video_type === "feature_film" && (
             <FilmReviewPanel
@@ -2771,58 +2802,17 @@ export default function ReviewReport({
             </div>
           </section>
 
-          <section className="report-honesty" aria-label="What was and was not checked">
-        <div className="section-heading">
-          <h3 className="section-title">Check results</h3>
-        </div>
-        <div className="honesty-grid">
-          <div>
-            <h4>Checked</h4>
-            <ul>
-              {job?.check_results_json
-                .filter((check) => check.status === "complete")
-                .map((check) => (
-                  <li key={check.check_id}>
-                    {formatCheckLabel(check.check_id)}
-                  </li>
-                )) ?? []}
-              {!job?.check_results_json.some((check) => check.status === "complete") && (
-                <li>No completed checks are available.</li>
-              )}
-            </ul>
-          </div>
-          <div>
-            <h4>Not checked or incomplete</h4>
-            <ul>
-              {job?.check_results_json
-                .filter((check) => check.status !== "complete")
-                .map((check) => (
-                  <li key={check.check_id}>
-                    {formatCheckLabel(check.check_id)}
-                  </li>
-                )) ?? []}
-              {!attentionRiskCheck && (
-                <li>Estimated attention risk (not run)</li>
-              )}
-              {!job?.check_results_json.some((check) => check.status !== "complete") && (
-                attentionRiskCheck && <li>No incomplete checks are recorded.</li>
-              )}
-            </ul>
-          </div>
-          <div>
-            <h4>Cannot judge</h4>
-            <p>
-              This tool does not make legal determinations, verify external claim truth,
-              confirm rights, or approve a video. A person decides.
-            </p>
-          </div>
-        </div>
-      </section>
-
       {findingPresentation === "manage" && <section className="report-findings" aria-label="Findings">
         <div className="section-heading">
-          <h3 className="section-title">Findings</h3>
-          <button type="button" className="btn ghost" onClick={() => setFindingPresentation("summary")}>
+          <h3 className="section-title">Finding decisions</h3>
+          <button
+            type="button"
+            className="btn ghost"
+            onClick={() => {
+              setFindingPresentation("summary");
+              setActiveReportTab("findings");
+            }}
+          >
             Return to finding summary
           </button>
         </div>
@@ -2972,7 +2962,7 @@ export default function ReviewReport({
                               </td>
                               <td>
                                 <span className={`finding-severity ${finding.severity}`}>
-                                  {finding.severity.replaceAll("_", " ")}
+                                  {sentenceCaseLabel(finding.severity)}
                                 </span>
                               </td>
                               <td className="finding-problem">
@@ -3249,74 +3239,48 @@ export default function ReviewReport({
             </p>
           </div>
         )}
-        <h3 className="section-title">Analysis coverage</h3>
-        <div className="technical-file-checklist">
-          <h4>Technical file checklist</h4>
-          <p className="small muted">
-            Pass means the check completed. Needs attention means it failed or was incomplete.
-            Not checked means it did not run.
-          </p>
-          <table>
-            <thead>
-              <tr>
-                <th>Check</th>
-                <th>Result</th>
-              </tr>
-            </thead>
-            <tbody>
-              {technicalChecklist.map(({ checkId, label, result }) => (
-                <tr key={checkId}>
-                  <td>{label}</td>
-                  <td>
-                    <span className={`technical-check-result ${result.toLowerCase().replaceAll(" ", "-")}`}>
-                      {result}
-                    </span>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-        <div className="check-card-grid">
-          {[
-            {
-              title: "Technical quality",
-              state: technicalState,
-              detail: `${job?.check_results_json.filter((check) => REQUIRED_CHECKS.includes(check.check_id) && check.status === "complete").length ?? 0} of ${REQUIRED_CHECKS.length} technical checks complete.`,
-            },
-            {
-              title: "Visual consistency",
-              state: visualState,
-              detail: visualCheck?.message ?? "Visual frame review is not available.",
-            },
-            {
-              title: "Full-video review",
-              state: fullVideoState,
-              detail:
-                getCheck(job, "order_of_events")?.message ??
-                "Order-of-events review has not run.",
-            },
-            {
-              title: "Estimated attention risk",
-              state: attentionRiskState,
-              detail: attentionRiskNotes.length
-                ? "Time-coded notes are shown in the report."
-                : attentionRiskCheck?.status === "complete"
-                  ? "The check ran but returned no notes."
-                  : attentionRiskCheck?.message ?? "This check has not run. Review the report when it is available.",
-            },
-            {
-              title: "Creative effectiveness",
-              state: creativeState,
-              detail: creativeCheck?.message ?? "Complete-video creative assessment has not run.",
-            },
-          ].map(({ title, state, detail }) => (
-            <article className="report-check-card" key={title}>
-              <h4>{title}</h4>
-              <span className={`check-state ${checkStateClass(state)}`}>{state}</span>
-              <p>{detail}</p>
-            </article>
-          ))}
+        <h3 className="section-title">Check results</h3>
+        <div className="check-results-overview" aria-label="Check results">
+          {!job ? (
+            <p className="small muted" role="status">Check results will appear when the review loads.</p>
+          ) : (
+            <>
+              {passedCheckResults.length > 0 && (
+                <details className="passed-checks">
+                  <summary>
+                    <span>Passed checks ({passedCheckResults.length})</span>
+                    <span className="passed-checks-action">View details</span>
+                  </summary>
+                  <ul className="check-detail-list">
+                    {passedCheckResults.map((check) => (
+                      <li key={check.checkId}>
+                        <strong>{check.label}</strong>
+                        <span className="check-state checked">{check.result}</span>
+                        <p>{check.message}</p>
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              )}
+              {attentionCheckResults.length > 0 ? (
+                <ul className="check-detail-list">
+                  {attentionCheckResults.map((check) => (
+                    <li key={check.checkId}>
+                      <strong>{check.label}</strong>
+                      <span className={`check-state ${
+                        check.result === "Not checked" ? "not-checked" : "incomplete"
+                      }`}>
+                        {check.result}
+                      </span>
+                      <p>{check.message}</p>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="small muted">All recorded checks have passed.</p>
+              )}
+            </>
+          )}
         </div>
         {project?.video_type === "youtube_ad" && (
           <section className="report-rubric" aria-label="YouTube ABCD review">
@@ -3363,14 +3327,12 @@ export default function ReviewReport({
             )}
           </section>
         )}
-        {job?.check_results_json.length ? (
-          <>
-            {job.check_results_json
-              .filter((check) =>
-                check.measured_values.human_verification_required === true &&
-                ["speech_transcription", "on_screen_text"].includes(check.check_id),
-              )
-              .map((check) => (
+        {(job?.check_results_json ?? [])
+          .filter((check) =>
+            check.measured_values.human_verification_required === true &&
+            ["speech_transcription", "on_screen_text"].includes(check.check_id),
+          )
+          .map((check) => (
                 <div className="report-rubric" key={`language-${check.check_id}`}>
                   <h4>Human language verification</h4>
                   <p className="small muted">
@@ -3408,34 +3370,12 @@ export default function ReviewReport({
                   {languageVerificationError && <p className="small muted">{languageVerificationError}</p>}
                   {languageVerificationMessage && <p className="small muted">{languageVerificationMessage}</p>}
                 </div>
-              ))}
-            <ul className="check-detail-list">
-              {job.check_results_json.map((check) => (
-                <li key={check.check_id}>
-                  <strong>{formatCheckLabel(check.check_id)}</strong>
-                  <span className={`check-state ${check.status === "complete" ? "checked" : "incomplete"}`}>
-                    {check.status === "complete" ? "Checked" : "Incomplete"}
-                  </span>
-                  <p>{check.message}</p>
-                </li>
-              ))}
-            </ul>
-          </>
-        ) : (
-          <p className="small muted">
-            {job?.status === "queued" || job?.status === "running"
-              ? "Technical checks are still running."
-              : job?.status === "failed"
-                ? "Technical checks failed. See the job error for details."
-                : "Technical checks have not run."}
-          </p>
-        )}
+          ))}
       </section>
 
       {attentionRiskNotes.length > 0 && <section className="report-rubric attention-risk-panel" aria-label="Estimated attention risk">
         <div className="attention-risk-heading">
           <h3 className="section-title">Attention risk (estimated)</h3>
-          <span className={`check-state ${checkStateClass(attentionRiskState)}`}>{attentionRiskState}</span>
         </div>
         <p className="small muted">
           Qualitative, time-coded notes on hook timing, information density, repetitive beats, payoff, and share/rewatch potential. This is not a virality score, probability, or view prediction.
@@ -3444,9 +3384,9 @@ export default function ReviewReport({
           {attentionRiskNotes.map((note, index) => (
             <li className="attention-risk-note" key={`${note.dimension}-${note.start_seconds}-${index}`}>
               <div className="attention-risk-heading">
-                <h4>{note.dimension === "share_rewatch" ? "Share / rewatch" : note.dimension.replaceAll("_", " ")}</h4>
+                <h4>{note.dimension === "share_rewatch" ? "Share / rewatch" : sentenceCaseLabel(note.dimension)}</h4>
                 <span className={`attention-risk-assessment ${note.assessment}`}>
-                  {note.assessment.replaceAll("_", " ")}
+                  {sentenceCaseLabel(note.assessment)}
                 </span>
               </div>
               <button
@@ -3464,11 +3404,24 @@ export default function ReviewReport({
       </section>
       }
 
+      </div>
+      <div
+        className="report-tab-panel"
+        id="report-panel-score"
+        role="tabpanel"
+        aria-labelledby="report-tab-score"
+        tabIndex={0}
+        hidden={activeReportTab !== "score"}
+      >
+      {job?.review_mode === "film" && (
+        <p className="small muted">
+          Film reviews do not use an aggregate score. Review scene decisions in Checks.
+        </p>
+      )}
       {job?.review_mode !== "film" && (
       <section className="report-rubric creative-effectiveness" aria-label="Creative effectiveness">
         <div className="section-heading">
           <h3 className="section-title">Creative effectiveness</h3>
-          <span className={`check-state ${checkStateClass(creativeState)}`}>{creativeState}</span>
         </div>
         <p className="small muted">
           {videoType === "meta_ad"
@@ -3711,6 +3664,15 @@ export default function ReviewReport({
       </section>
       )}
 
+      </div>
+      <div
+        className="report-tab-panel"
+        id="report-panel-labels"
+        role="tabpanel"
+        aria-labelledby="report-tab-labels"
+        tabIndex={0}
+        hidden={activeReportTab !== "labels"}
+      >
       <section className="report-rights" aria-label="Label and rights checks">
         <div className="section-heading">
           <h3 className="section-title">Label and rights checks</h3>
@@ -3839,6 +3801,7 @@ export default function ReviewReport({
         id="report-panel-project"
         role="tabpanel"
         aria-labelledby="report-tab-project"
+        tabIndex={0}
         hidden={activeReportTab !== "project"}
       >
           {projectDetails}
@@ -3848,6 +3811,7 @@ export default function ReviewReport({
         id="report-panel-versions"
         role="tabpanel"
         aria-labelledby="report-tab-versions"
+        tabIndex={0}
         hidden={activeReportTab !== "versions"}
       >
       <section className="report-versions" aria-label="Version history">
@@ -4232,7 +4196,7 @@ export default function ReviewReport({
                             return (
                               <li key={finding.id} className="version-finding-item">
                                 <span className={`finding-severity ${finding.severity}`}>
-                                  {finding.severity.replaceAll("_", " ")}
+                                  {sentenceCaseLabel(finding.severity)}
                                 </span>
                                 <span className="version-finding-title">{finding.title}</span>
                                 <span className="small muted">{finding.review_status}</span>

@@ -19,6 +19,11 @@ function findingTime(finding: FindingResponse): string {
     : "Time unavailable";
 }
 
+function formatSeverityLabel(severity: FindingResponse["severity"]): string {
+  const label = severity.replaceAll("_", " ");
+  return label.charAt(0).toUpperCase() + label.slice(1);
+}
+
 export default function ReviewFindingCards({
   findings,
   selectedFindingId,
@@ -52,10 +57,10 @@ export default function ReviewFindingCards({
                     if (start !== null) onSeek(start);
                     onFindingSelected(finding.id);
                   }}
-                  aria-label={`Jump to ${findingTime(finding)}: ${finding.title}, ${finding.severity.replaceAll("_", " ")}`}
+                  aria-label={`Jump to ${findingTime(finding)}: ${finding.title}, ${formatSeverityLabel(finding.severity)}`}
                 >
                   <span className={`finding-severity ${finding.severity}`}>
-                    {finding.severity.replaceAll("_", " ")}
+                    {formatSeverityLabel(finding.severity)}
                   </span>
                   <span className="report-finding-time">{findingTime(finding)}</span>
                   <strong>{finding.title}</strong>

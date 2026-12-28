@@ -99,6 +99,7 @@ const VIDEO_TYPE_OPTIONS = VIDEO_TYPES.map(({ label: name }) => ({
   name,
   ...VIDEO_TYPE_COPY[name],
 }));
+const PRIMARY_VIDEO_TYPES: VideoType[] = ["Meta Ad", "Brand Film"];
 
 const OBJECTIVES: Partial<Record<VideoType, string[]>> = {
   "Meta Ad": ["Lead generation", "Sales or conversions", "Awareness", "Traffic", "App installs", "Retargeting"],
@@ -339,6 +340,15 @@ export default function ReviewWizard({
     job: "",
     assets: new Map<string, string>(),
   });
+  const moreVideoTypesRef = useRef<HTMLDetailsElement>(null);
+  const selectedMoreTypeButtonRef = useRef<HTMLButtonElement>(null);
+  const shouldFocusSelectedMoreTypeRef = useRef(false);
+
+  useEffect(() => {
+    if (!shouldFocusSelectedMoreTypeRef.current) return;
+    shouldFocusSelectedMoreTypeRef.current = false;
+    selectedMoreTypeButtonRef.current?.focus();
+  }, [data.videoType]);
 
   const loadRubrics = useCallback(async () => {
     setRubricError("");
@@ -518,6 +528,31 @@ export default function ReviewWizard({
     onStepChange(Math.min(4, step + 1));
   }
 
+  function chooseVideoType(name: VideoType) {
+    shouldFocusSelectedMoreTypeRef.current =
+      !PRIMARY_VIDEO_TYPES.includes(name) && data.videoType !== name;
+    if (moreVideoTypesRef.current) moreVideoTypesRef.current.open = false;
+    onDataChange({
+      ...data,
+      videoType: name,
+      reviewMode: name === "Feature Film"
+        ? "film"
+        : data.reviewMode === "film"
+          ? "standard"
+          : data.reviewMode,
+      assets: name === "Feature Film"
+        ? data.assets
+        : {
+            ...data.assets,
+            "Storyboard Images": [],
+            "Series Bible": [],
+            "Editorial Timeline": [],
+          },
+      objective: OBJECTIVES[name]?.includes(data.objective) ? data.objective : "",
+    });
+    setValidationMessage("");
+  }
+
   function cancelFlow() {
     if (
       (!hasReviewFormContent(data) && !submissionError) ||
@@ -614,11 +649,42 @@ export default function ReviewWizard({
   const missingFields = missingRequiredFields(data);
   const fieldError = (field: string) => fieldErrors[field];
   const selectedVideoType = data.videoType;
+  const availableVideoTypes = VIDEO_TYPE_OPTIONS.filter(
+    ({ name }) => !demoMode || name !== "Feature Film",
+  );
+  const primaryVideoTypes = availableVideoTypes.filter(({ name }) =>
+    PRIMARY_VIDEO_TYPES.includes(name),
+  );
+  const moreVideoTypes = availableVideoTypes.filter(
+    ({ name }) => !PRIMARY_VIDEO_TYPES.includes(name),
+  );
+  const selectedMoreType = moreVideoTypes.find(
+    ({ name }) => name === selectedVideoType,
+  );
   const selectedRubric = selectedVideoType
     ? rubricProfiles
         ?.filter((rubric) => rubric.rubric_id === getVideoTypeId(selectedVideoType))
         .sort((left, right) => right.version - left.version)[0] ?? null
     : null;
+  const renderVideoTypeCard = (
+    { name, description }: (typeof VIDEO_TYPE_OPTIONS)[number],
+    selectedMoreTypeCard = false,
+  ) => (
+    <button
+      ref={selectedMoreTypeCard ? selectedMoreTypeButtonRef : undefined}
+      type="button"
+      key={name}
+      className={`type-card ${data.videoType === name ? "selected" : ""}`}
+      aria-pressed={data.videoType === name}
+      onClick={() => chooseVideoType(name)}
+    >
+      <h3>{name}</h3>
+      <p>{description}</p>
+      {data.videoType === name && (
+        <div className="small selected-label">Selected</div>
+      )}
+    </button>
+  );
 
   return (
     <>
@@ -652,44 +718,21 @@ export default function ReviewWizard({
               </p>
             )}
             <div className="grid type-grid wizard-options">
-              {VIDEO_TYPE_OPTIONS
-                .filter(({ name }) => !demoMode || name !== "Feature Film")
-                .map(({ name, description }) => (
-                <button
-                  type="button"
-                  key={name}
-                  className={`type-card ${data.videoType === name ? "selected" : ""}`}
-                  aria-pressed={data.videoType === name}
-                  onClick={() => {
-                    onDataChange({
-                      ...data,
-                      videoType: name,
-                      reviewMode: name === "Feature Film"
-                        ? "film"
-                        : data.reviewMode === "film"
-                          ? "standard"
-                          : data.reviewMode,
-                      assets: name === "Feature Film"
-                        ? data.assets
-                        : {
-                            ...data.assets,
-                            "Storyboard Images": [],
-                            "Series Bible": [],
-                            "Editorial Timeline": [],
-                          },
-                      objective: OBJECTIVES[name]?.includes(data.objective) ? data.objective : "",
-                    });
-                    setValidationMessage("");
-                  }}
-                >
-                  <h3>{name}</h3>
-                  <p>{description}</p>
-                  {data.videoType === name && (
-                    <div className="small selected-label">Selected</div>
-                  )}
-                </button>
-              ))}
+              {primaryVideoTypes.map((option) => renderVideoTypeCard(option))}
             </div>
+            {selectedMoreType && (
+              <div className="selected-video-type">
+                {renderVideoTypeCard(selectedMoreType, true)}
+              </div>
+            )}
+            <details className="more-video-types" ref={moreVideoTypesRef}>
+              <summary>More types</summary>
+              <div className="grid type-grid wizard-options">
+                {moreVideoTypes
+                  .filter(({ name }) => name !== selectedMoreType?.name)
+                  .map((option) => renderVideoTypeCard(option))}
+              </div>
+            </details>
             {selectedVideoType && (
               <section className="selected-type-rules" aria-live="polite">
                 <h3 className="section-title">

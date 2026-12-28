@@ -197,6 +197,13 @@ function getFindingStartSeconds(finding: FindingResponse): number | null {
   return startSeconds ?? null;
 }
 
+function formatSentenceCaseLabel(value: string): string {
+  const label = value.replaceAll("_", " ");
+  return label.charAt(0).toUpperCase() + label.slice(1);
+}
+
+const DEMO_SAMPLE_VIDEO_URL = "/demo/sample.mp4";
+
 function mapProjectStatus(project: ProjectListItem): ReviewStatus {
   return deriveReviewStatus({
     jobStatus: project.latest_job_status,
@@ -350,6 +357,12 @@ function ProjectList({
     <div className="project-card-grid" aria-label="Projects">
       {reviews.map((review) => (
         <article className="project-card" key={review.id}>
+          <button
+            type="button"
+            className="project-card-trigger"
+            aria-label={`Open project: ${review.name}`}
+            onClick={() => onOpen(review.id)}
+          />
           <div className="project-card-heading">
             <div>
               <span className="small muted">{review.type}</span>
@@ -387,9 +400,9 @@ function ProjectList({
                 : "Workspace account unavailable"}
             </strong>
           </div>
-          <button type="button" className="btn ghost project-open-button" onClick={() => onOpen(review.id)}>
+          <span className="btn ghost project-open-button" aria-hidden="true">
             Open project <ChevronRight size={14} aria-hidden="true" />
-          </button>
+          </span>
         </article>
       ))}
     </div>
@@ -440,6 +453,7 @@ export default function Home() {
   const [detailRetry, setDetailRetry] = useState(0);
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
   const [videoError, setVideoError] = useState("");
+  const [demoVideoMissing, setDemoVideoMissing] = useState(false);
   const [videoDuration, setVideoDuration] = useState<number | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const pendingSeekRef = useRef<number | null>(null);
@@ -668,10 +682,12 @@ export default function Home() {
   }, [detailRetry, page, selectedJobId]);
 
   useEffect(() => {
-    const assetId = page === "Review Details" ? detailJob?.main_asset_id : undefined;
-    if (!assetId) {
+    const isReviewPage = page === "Review Details";
+    const assetId = isReviewPage ? detailJob?.main_asset_id : undefined;
+    if (!isReviewPage || (!demoMode && !assetId)) {
       setVideoUrl(null);
       setVideoError("");
+      setDemoVideoMissing(false);
       setVideoDuration(null);
       pendingSeekRef.current = null;
       return;
@@ -680,14 +696,16 @@ export default function Home() {
     let active = true;
     setVideoUrl(null);
     setVideoError("");
+    setDemoVideoMissing(false);
     setVideoDuration(null);
     pendingSeekRef.current = null;
     if (demoMode) {
-      setVideoError("Invented sample data: video playback is not available in demo mode.");
+      setVideoUrl(DEMO_SAMPLE_VIDEO_URL);
       return () => {
         active = false;
       };
     }
+    if (!assetId) return;
     getSignedAssetUrl(assetId)
       .then(({ url }) => {
         if (active) setVideoUrl(url);
@@ -706,6 +724,14 @@ export default function Home() {
   const estimatedAttentionNotes = parseEstimatedAttentionNotes(
     attentionRiskCheck?.measured_values,
   );
+  const measuredDuration = detailJob?.check_results_json.find(
+    (check) => check.check_id === "metadata",
+  )?.measured_values.duration_seconds;
+  const reviewTimelineDuration =
+    videoDuration ??
+    (typeof measuredDuration === "number" && Number.isFinite(measuredDuration) && measuredDuration > 0
+      ? measuredDuration
+      : null);
   const pageTitle: Record<Page, string> = {
     Dashboard: "Dashboard",
     "New Review": "New review",
@@ -884,24 +910,6 @@ export default function Home() {
       icon: CircleAlert,
     },
   ];
-  const incompleteChecks =
-    detailJob?.check_results_json.filter((check) => check.status === "incomplete") ?? [];
-  const checkStateMessage = !selectedReview?.latestJobId
-    ? "No technical checks have run. Submit this review to start them."
-    : detailJob?.status === "queued" || detailJob?.status === "running"
-      ? `Technical checks are still running (${detailJob.progress}% complete).`
-      : detailJob?.status === "failed"
-        ? "Technical checks could not finish. Check that the video is playable, then start a new review."
-        : detailJob?.status === "incomplete"
-          ? `The review stopped incomplete${detailJob.error_code === "COST_LIMIT_EXCEEDED" ? " because it reached its configured cost limit" : ""}.`
-        : detailJob?.status === "cancelled"
-          ? "Technical checks were cancelled. Start a new review to run them again."
-          : detailJob?.status === "completed" && incompleteChecks.length > 0
-            ? `Some checks could not run: ${incompleteChecks.map((check) => check.check_id.replaceAll("_", " ")).join(", ")}. Check the video or audio track and try again.`
-            : detailJob?.status === "completed"
-              ? "Technical checks are complete."
-              : "Loading technical checks…";
-
   function seekToFinding(seconds: number) {
     const video = videoRef.current;
     if (!video || video.readyState < 1) {
@@ -1335,26 +1343,28 @@ export default function Home() {
                   />
                 )}
             </section>
-            <section className="card how-it-works-card" aria-label="How it works">
-              <h2 className="section-title">How it works</h2>
-              <ol className="how-it-works-steps">
-                {["Upload a video", "We check it", "Fix problems", "A person approves"].map(
-                  (step, index) => (
-                    <li key={step}>
-                      <span className="how-it-works-number">{index + 1}</span>
-                      <span className="how-it-works-copy">
-                        <strong>{step}</strong>
-                        {index === 1 && (
-                          <span className="how-it-works-description">
-                            File, mistakes and purpose.
-                          </span>
-                        )}
-                      </span>
-                    </li>
-                  ),
-                )}
-              </ol>
-            </section>
+            {projectsLoaded && !projectsError && reviews.length === 0 && (
+              <section className="card how-it-works-card" aria-label="How it works">
+                <h2 className="section-title">How it works</h2>
+                <ol className="how-it-works-steps">
+                  {["Upload a video", "We check it", "Fix problems", "A person approves"].map(
+                    (step, index) => (
+                      <li key={step}>
+                        <span className="how-it-works-number">{index + 1}</span>
+                        <span className="how-it-works-copy">
+                          <strong>{step}</strong>
+                          {index === 1 && (
+                            <span className="how-it-works-description">
+                              File, mistakes and purpose.
+                            </span>
+                          )}
+                        </span>
+                      </li>
+                    ),
+                  )}
+                </ol>
+              </section>
+            )}
             {currentUser?.role === "admin" && <AdminAuditLog />}
             <p className="footer-note">
               Articog creative intelligence · Internal preview · A person makes the final decision.
@@ -1397,7 +1407,7 @@ export default function Home() {
                   findingsLoaded={findingsLoaded}
                   findingsError={detailError}
                   videoUrl={videoUrl}
-                  videoDuration={videoDuration}
+                  videoDuration={reviewTimelineDuration}
                   projectDetails={
                     <section className="project-detail-summary" aria-label="Project details">
                       <div className="section-heading">
@@ -1466,11 +1476,22 @@ export default function Home() {
                     <>
                       <section className="video-section" aria-label="Review video">
                         <h2 className="section-title">Video</h2>
-                        {videoUrl ? (
+                        {demoMode && !demoVideoMissing && videoUrl && (
+                          <p className="small demo-sample-note" role="note">Sample footage</p>
+                        )}
+                        {demoMode && demoVideoMissing ? (
+                          <div className="sample-footage-placeholder" role="status">
+                            <strong>Sample footage</strong>
+                            <p>
+                              Playback is unavailable. Confirm that public/demo/sample.mp4 exists and is a playable video.
+                            </p>
+                          </div>
+                        ) : videoUrl ? (
                           <video
                             ref={videoRef}
                             className="review-video"
                             src={videoUrl}
+                            aria-label={demoMode ? "Sample footage" : "Review video"}
                             controls
                             playsInline
                             preload="metadata"
@@ -1479,18 +1500,29 @@ export default function Home() {
                               const duration = videoRef.current?.duration;
                               if (duration && Number.isFinite(duration)) setVideoDuration(duration);
                             }}
-                            onError={() => setVideoError("Could not play the video. Refresh the review and try again.")}
+                            onError={() => {
+                              if (demoMode) {
+                                setDemoVideoMissing(true);
+                                setVideoUrl(null);
+                                setVideoDuration(null);
+                                pendingSeekRef.current = null;
+                              } else {
+                                setVideoError("Could not play the video. Refresh the review and try again.");
+                              }
+                            }}
                           />
                         ) : videoError ? (
                           <p className="error-message" role="alert">{videoError}</p>
                         ) : (
                           <p className="small muted" role="status">
-                            {detailJob || selectedReview.latestJobId
+                            {demoMode
+                              ? "Loading sample footage…"
+                              : detailJob || selectedReview.latestJobId
                               ? "Loading video…"
                               : "No video is available because this review has not been submitted."}
                           </p>
                         )}
-                        {videoError && videoUrl && <p className="error-message" role="alert">{videoError}</p>}
+                        {videoError && videoUrl && !demoMode && <p className="error-message" role="alert">{videoError}</p>}
                       </section>
                       {estimatedAttentionNotes.length > 0 && <section
                         className="estimated-attention-timeline"
@@ -1501,16 +1533,16 @@ export default function Home() {
                           Estimated interest-risk markers from the existing attention-risk notes.
                           This is qualitative, not a virality score, probability or view prediction.
                         </p>
-                        {videoDuration ? (
+                        {reviewTimelineDuration ? (
                           <>
                             <TimelineMarkerTrack
-                              duration={videoDuration}
+                              duration={reviewTimelineDuration}
                               label="Estimated attention markers"
                               markers={estimatedAttentionNotes.map((note, index) => ({
                                 id: `${note.dimension}-${note.start_seconds}-${index}`,
                                 time: note.start_seconds,
                                 tone: note.assessment,
-                                label: `${note.dimension === "share_rewatch" ? "Share / rewatch" : note.dimension.replaceAll("_", " ")} · ${note.start_seconds.toFixed(2)}s`,
+                                label: `${note.dimension === "share_rewatch" ? "Share / rewatch" : formatSentenceCaseLabel(note.dimension)} · ${note.start_seconds.toFixed(2)}s`,
                                 detail: note.observation,
                                 onSelect: () => seekToFinding(note.start_seconds),
                               }))}
@@ -1536,7 +1568,6 @@ export default function Home() {
                           </p>
                         )}
                       </section>}
-                      <p className="result-message" role="status">{checkStateMessage}</p>
                     </>
                   }
                   onSeek={seekToFinding}
