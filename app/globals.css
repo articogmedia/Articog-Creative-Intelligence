@@ -607,18 +607,22 @@ summary:focus-visible,
 }
 
 .dashboard-main .metric-card {
-  min-height: 94px;
+  min-height: 76px;
   gap: var(--space-4);
-  padding: var(--card-padding);
+  padding: var(--space-4) var(--card-padding);
 }
 
 .dashboard-main .metric-heading {
-  min-height: 24px;
+  min-height: 0;
+}
+
+.dashboard-main .metric-heading .small {
+  line-height: 1.2;
 }
 
 .dashboard-main .metric-icon {
-  width: 26px;
-  height: 26px;
+  width: 20px;
+  height: 20px;
 }
 
 .metric-card:hover,
@@ -663,9 +667,9 @@ summary:focus-visible,
 }
 
 .dashboard-main .metric-card .small:last-child {
-  min-height: 16px;
+  min-height: 0;
   font-size: var(--font-size-12);
-  line-height: 1.35;
+  line-height: 1.2;
 }
 
 .dashboard-main .stat-value {
@@ -814,6 +818,10 @@ summary:focus-visible,
   white-space: normal;
 }
 
+.dashboard-main .recent-review-table .status.review-incomplete {
+  white-space: nowrap;
+}
+
 .dashboard-main .recent-review-table .not-verified-status {
   display: block;
   max-width: none;
@@ -844,7 +852,7 @@ summary:focus-visible,
   display: flex;
   gap: var(--space-12);
   border-bottom: 1px solid rgba(255, 255, 255, 0.1);
-  padding: var(--space-16) 0;
+  padding: var(--space-12) 0;
 }
 
 .pipeline-stage:last-child {
@@ -887,6 +895,10 @@ summary:focus-visible,
 .pipeline-copy p {
   margin: var(--space-4) 0 0;
   line-height: 1.55;
+}
+
+.pipeline-note {
+  margin: var(--space-12) 0 0;
 }
 
 .dashboard-page .empty-state {
