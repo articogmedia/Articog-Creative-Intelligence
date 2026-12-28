@@ -26,8 +26,46 @@
   --radius: 12px;
 }
 
+.report-summary-item .report-summary-help {
+  color: var(--muted);
+  font-size: var(--font-size-12);
+  line-height: 1.4;
+}
+
 * {
   box-sizing: border-box;
+}
+
+.report-finding-card[aria-pressed="true"] {
+  border-color: #aaa;
+  background: #131315;
+}
+
+.report-finding-card .finding-severity {
+  width: fit-content;
+  justify-self: start;
+  text-transform: lowercase;
+}
+
+.report-finding-card .finding-severity::first-letter {
+  text-transform: uppercase;
+}
+
+.finding-management-notice {
+  display: grid;
+  align-content: start;
+  gap: var(--space-12);
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: var(--card-padding);
+  background: #0b0b0c;
+}
+
+.finding-management-notice p {
+  margin: 0;
+  color: var(--muted);
+  line-height: 1.5;
 }
 
 html,
@@ -124,8 +162,7 @@ summary:focus-visible,
   color: #77777c;
   font-size: var(--font-size-12);
   font-weight: 700;
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
+  letter-spacing: 0;
 }
 
 .nav-label {
@@ -134,7 +171,7 @@ summary:focus-visible,
 
 .nav-item {
   display: flex;
-  min-height: 42px;
+  min-height: var(--button-height);
   align-items: center;
   gap: var(--space-12);
   border: 1px solid transparent;
@@ -233,7 +270,7 @@ summary:focus-visible,
 
 .user-menu > summary {
   display: flex;
-  min-height: 38px;
+  min-height: var(--button-height);
   align-items: center;
   gap: var(--space-8);
   border: 1px solid var(--line);
@@ -256,7 +293,6 @@ summary:focus-visible,
   border-left: 1px solid var(--line);
   padding-left: var(--space-8);
   font-size: var(--font-size-12);
-  text-transform: capitalize;
 }
 
 .user-menu-panel {
@@ -421,8 +457,6 @@ summary:focus-visible,
   color: var(--muted);
   font-size: var(--font-size-12);
   font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
 }
 
 .project-card-grid {
@@ -476,8 +510,6 @@ summary:focus-visible,
   color: var(--muted);
   font-size: var(--font-size-12);
   line-height: 1.4;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
 }
 
 .project-card-details dd {
@@ -577,7 +609,7 @@ summary:focus-visible,
 .dashboard-main .metric-card {
   min-height: 94px;
   gap: var(--space-4);
-  padding: var(--space-12) var(--space-12);
+  padding: var(--card-padding);
 }
 
 .dashboard-main .metric-heading {
@@ -708,7 +740,7 @@ summary:focus-visible,
 
 .dashboard-main .recent-reviews-card,
 .dashboard-main .pipeline-card {
-  padding: var(--space-12) var(--space-16);
+  padding: var(--card-padding);
 }
 
 .recent-reviews-card .table {
@@ -740,7 +772,6 @@ summary:focus-visible,
 .dashboard-page .table th {
   color: #85858a;
   font-size: var(--font-size-12);
-  letter-spacing: 0.08em;
 }
 
 .dashboard-page .table td {
@@ -842,17 +873,9 @@ summary:focus-visible,
 }
 
 .pipeline-title {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-8);
-  font-size: var(--font-size-12);
+  display: block;
+  font-size: var(--font-size-14);
   font-weight: 600;
-}
-
-.pipeline-title svg {
-  flex: 0 0 auto;
-  color: #aaa;
 }
 
 .pipeline-status {
@@ -1197,12 +1220,28 @@ summary:focus-visible,
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-8);
-  margin: 0 0 var(--space-16);
+}
+
+.wizard-progress {
+  display: grid;
+  gap: var(--space-8);
+  margin-bottom: var(--space-16);
+}
+
+.step-current {
+  margin: 0;
+  color: var(--text);
+  font-size: var(--font-size-14);
+  font-weight: 600;
+}
+
+.required-fields-note {
+  margin: 0;
 }
 
 .step {
   border: 1px solid #444;
-  border-radius: 4px;
+  border-radius: var(--radius);
   padding: var(--space-8) var(--space-8);
   color: var(--muted);
   font-size: var(--font-size-12);
@@ -1210,7 +1249,9 @@ summary:focus-visible,
 
 .step.current {
   border-color: #fff;
+  background: #171719;
   color: #fff;
+  font-weight: 600;
 }
 
 .step.done {
@@ -1291,11 +1332,6 @@ summary:focus-visible,
   color: var(--muted);
   font-size: var(--font-size-12);
   line-height: 1.6;
-}
-
-.type-card .type-purpose {
-  margin-top: var(--space-8);
-  color: var(--soft);
 }
 
 .type-card .selected-label {
@@ -1802,8 +1838,6 @@ summary:focus-visible,
   color: var(--muted);
   font-size: var(--font-size-12);
   line-height: 1.4;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
 }
 
 .project-context-list dd,
@@ -2076,7 +2110,14 @@ summary:focus-visible,
   color: #eee;
   font-size: var(--font-size-12);
   font-weight: 400;
-  text-transform: capitalize;
+}
+
+.finding-severity {
+  text-transform: lowercase;
+}
+
+.finding-severity::first-letter {
+  text-transform: uppercase;
 }
 
 .finding-item > p,
@@ -2125,7 +2166,6 @@ summary:focus-visible,
   color: #fff;
   font-size: var(--font-size-12);
   font-weight: 500;
-  text-transform: capitalize;
 }
 
 .measured-values {
@@ -2144,7 +2184,6 @@ summary:focus-visible,
 .measured-values dt {
   color: var(--muted);
   font-size: var(--font-size-12);
-  text-transform: capitalize;
 }
 
 .measured-values dd {
@@ -2266,7 +2305,6 @@ summary:focus-visible,
   gap: var(--space-4);
   color: var(--soft);
   font-size: var(--font-size-12);
-  text-transform: capitalize;
 }
 
 .finding-filter-groups input {
@@ -2496,8 +2534,6 @@ summary:focus-visible,
   color: var(--muted);
   font-size: var(--font-size-12);
   line-height: 1.4;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
 }
 
 .verdict-metrics dd {
@@ -2543,7 +2579,6 @@ summary:focus-visible,
   color: var(--soft);
   font-size: var(--font-size-12);
   line-height: 1.5;
-  text-transform: capitalize;
 }
 
 .honesty-grid p {
@@ -2878,7 +2913,6 @@ summary:focus-visible,
   color: var(--soft);
   font-size: var(--font-size-12);
   font-weight: 500;
-  text-transform: capitalize;
 }
 
 .check-detail-list p {
@@ -3156,7 +3190,6 @@ summary:focus-visible,
   padding: var(--space-4) var(--space-8);
   color: var(--soft);
   font-size: var(--font-size-12);
-  text-transform: capitalize;
 }
 
 .ai-guidance-status.likely_needed,
@@ -3517,7 +3550,6 @@ summary:focus-visible,
 .retention-deletion-log li strong {
   color: var(--soft);
   font-weight: 500;
-  text-transform: capitalize;
 }
 
 .btn.danger {
@@ -3708,7 +3740,7 @@ summary:focus-visible,
   }
 
   .heading-action {
-    min-height: 36px;
+    min-height: var(--button-height);
     padding: var(--space-8) var(--space-8);
   }
 
@@ -3840,8 +3872,8 @@ summary:focus-visible,
     grid-column: auto;
   }
 
-  .stepper {
-    gap: var(--space-4);
+  .wizard-progress {
+    gap: var(--space-8);
     margin-bottom: var(--space-16);
   }
 
@@ -4192,11 +4224,18 @@ summary:focus-visible,
 .pipeline-card,
 .project-card,
 .project-people-card,
+.project-version-summary,
 .recent-reviews-card,
 .report-check-card,
 .type-card,
 .version-evidence-frame-card,
-.wizard-card {
+.wizard-card,
+.projects-toolbar,
+.selected-type-rules,
+.estimated-attention-timeline,
+.report-summary,
+.report-timeline,
+.report-finding-card {
   border-radius: var(--radius);
   padding: var(--card-padding);
 }
@@ -4207,7 +4246,7 @@ summary:focus-visible,
 
 .report-header {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: var(--space-16);
 }
@@ -4226,16 +4265,27 @@ summary:focus-visible,
   overflow-wrap: anywhere;
 }
 
+.report-header-copy > .report-instruction {
+  margin-top: var(--space-8);
+  color: var(--text);
+  font-size: var(--font-size-14);
+  line-height: 1.5;
+}
+
 .report-header-actions {
   display: flex;
   flex: 0 0 auto;
-  align-items: flex-start;
+  align-items: center;
   gap: var(--space-8);
 }
 
 .report-status-badge {
+  display: inline-flex;
+  min-height: var(--button-height);
+  align-items: center;
   border-radius: 999px;
   white-space: normal;
+  line-height: 1.3;
 }
 
 .export-menu {
@@ -4358,8 +4408,8 @@ summary:focus-visible,
   min-width: 0;
   gap: var(--space-16);
   align-self: start;
-  max-height: calc(100vh - var(--space-32));
-  overflow-y: auto;
+  max-height: none;
+  overflow: visible;
 }
 
 .report-player-column .video-section,

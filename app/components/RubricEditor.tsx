@@ -55,7 +55,7 @@ export default function RubricEditor({
     try {
       setProfiles(await getRubrics());
     } catch {
-      setError("Rubric versions could not be loaded.");
+      setError("Rubric versions could not be loaded. Select Reload rubrics to try again.");
     } finally {
       setLoading(false);
     }
@@ -137,7 +137,7 @@ export default function RubricEditor({
       <section className="card" aria-label="Rubric editor access">
         <h2 className="section-title">Rubric editor unavailable</h2>
         <p className="small muted">
-          Only workspace admins and creative directors can edit rubric versions.
+          Ask a workspace admin or creative director to manage rubric versions.
         </p>
       </section>
     );
@@ -180,16 +180,20 @@ export default function RubricEditor({
           onClick={() => void loadProfiles()}
           disabled={loading || saving}
         >
-          Reload versions
+          Reload rubrics
         </button>
       </div>
 
       {error && <p className="error-message" role="alert">{error}</p>}
       {message && <p className="small muted" role="status">{message}</p>}
       {loading ? (
-        <p className="small muted" role="status">Loading rubric versions…</p>
+        <p className="small muted" role="status">Loading rubric versions. Please wait.</p>
       ) : !profile ? (
-        <p className="error-message" role="alert">No versioned rubric is available.</p>
+        !error && (
+          <p className="small muted" role="status">
+            No rubric version is available. Select Reload rubrics to try again.
+          </p>
+        )
       ) : (
         <>
           <section className="card" aria-labelledby="default-weights-title">

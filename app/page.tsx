@@ -3,8 +3,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import Image from "next/image";
 import {
-  Activity,
-  ArrowRight,
   BarChart3,
   BookOpen,
   ChevronRight,
@@ -16,7 +14,6 @@ import {
   ScanEye,
   SlidersHorizontal,
   ShieldCheck,
-  Workflow,
   X,
   type LucideIcon,
 } from "lucide-react";
@@ -25,7 +22,6 @@ import ReviewReport from "./components/ReviewReport";
 import AdminAuditLog from "./components/AdminAuditLog";
 import RubricEditor from "./components/RubricEditor";
 import DeliveryProfileEditor from "./components/DeliveryProfileEditor";
-import FindingThumbnail from "./components/FindingThumbnail";
 import TimelineMarkerTrack from "./components/TimelineMarkerTrack";
 import {
   getCurrentUser,
@@ -165,29 +161,6 @@ const navigation: {
   { name: "Projects", icon: FolderOpen },
 ];
 const SELECTED_PROJECT_STORAGE_KEY = "articog.selectedProject";
-const pipeline = [
-  {
-    number: "01",
-    title: "Technical quality",
-    description: "File, picture and audio checks.",
-    icon: Activity,
-    status: "Available",
-  },
-  {
-    number: "02",
-    title: "Visual consistency",
-    description: "Characters, products, objects and references.",
-    icon: ScanEye,
-    status: "Not checked",
-  },
-  {
-    number: "03",
-    title: "Creative effectiveness",
-    description: "Purpose-specific story and performance rubric.",
-    icon: Workflow,
-    status: "Not checked",
-  },
-];
 
 function StatusBadge({ status }: { status: ReviewStatus }) {
   const statusClass = {
@@ -346,22 +319,17 @@ function ProjectList({
   reviews,
   currentUser,
   onOpen,
-  onNewReview,
 }: {
   reviews: Review[];
   currentUser: AuthUserResponse | null;
   onOpen: (reviewId: string) => void;
-  onNewReview: () => void;
 }) {
   if (reviews.length === 0) {
     return (
       <div className="empty-state project-empty-state">
         <FolderOpen size={18} aria-hidden="true" />
         <h3>No projects match these filters</h3>
-        <p className="small muted">Clear the filters or start a new review.</p>
-        <button type="button" className="btn ghost" onClick={onNewReview}>
-          <Plus size={14} aria-hidden="true" /> New review
-        </button>
+        <p className="small muted">Clear the filters above to see more projects.</p>
       </div>
     );
   }
@@ -453,7 +421,6 @@ export default function Home() {
   const [findingsLoaded, setFindingsLoaded] = useState(false);
   const [detailError, setDetailError] = useState("");
   const [detailRetry, setDetailRetry] = useState(0);
-  const [selectedFindingId, setSelectedFindingId] = useState<string | null>(null);
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
   const [videoError, setVideoError] = useState("");
   const [videoDuration, setVideoDuration] = useState<number | null>(null);
@@ -642,7 +609,6 @@ export default function Home() {
       setDetailFindings([]);
       setFindingsLoaded(false);
       setDetailError("");
-      setSelectedFindingId(null);
       return;
     }
 
@@ -653,7 +619,6 @@ export default function Home() {
     setDetailFindings([]);
     setFindingsLoaded(false);
     setDetailError("");
-    setSelectedFindingId(null);
 
     async function pollJob() {
       try {
@@ -665,7 +630,6 @@ export default function Home() {
           if (!active) return;
           setDetailFindings(result.findings);
           setFindingsLoaded(true);
-          setSelectedFindingId(result.findings[0]?.id ?? null);
           return;
         }
         setDetailFindings([]);
@@ -685,8 +649,6 @@ export default function Home() {
       if (timer !== undefined) clearTimeout(timer);
     };
   }, [detailRetry, page, selectedJobId]);
-
-  const selectedFinding = detailFindings.find((finding) => finding.id === selectedFindingId) ?? null;
 
   useEffect(() => {
     const assetId = page === "Review Details" ? detailJob?.main_asset_id : undefined;
@@ -728,12 +690,12 @@ export default function Home() {
     attentionRiskCheck?.measured_values,
   );
   const pageTitle: Record<Page, string> = {
-    Dashboard: "Your creative quality, at a glance",
+    Dashboard: "Dashboard",
     "New Review": "New review",
     Projects: "Projects",
     "Review Details": "Review details",
     Rubrics: "Rubric editor",
-    "Delivery Profiles": "Buyer delivery profiles",
+    "Delivery Profiles": "Delivery profiles",
   };
 
   async function signOut() {
@@ -971,7 +933,7 @@ export default function Home() {
               onClick={() => name === "New Review" ? startNewReview() : navigateTo(name)}
             >
               <Icon size={16} aria-hidden="true" />
-              {name}
+              {name === "New Review" ? "New review" : name}
             </button>
           ))}
           {!demoMode && ["admin", "creative_director"].includes(currentUser?.role ?? "") && (
@@ -982,7 +944,7 @@ export default function Home() {
               onClick={() => navigateTo("Rubrics")}
             >
               <BookOpen size={16} aria-hidden="true" />
-              Rubrics
+              Rubric editor
             </button>
           )}
           {!demoMode && ["admin", "qc_lead"].includes(currentUser?.role ?? "") && (
@@ -993,7 +955,7 @@ export default function Home() {
               onClick={() => navigateTo("Delivery Profiles")}
             >
               <SlidersHorizontal size={16} aria-hidden="true" />
-              Delivery Profiles
+              Delivery profiles
             </button>
           )}
         </nav>
@@ -1016,7 +978,7 @@ export default function Home() {
           )}
         </div>
         <div className="small muted sidebar-footnote">
-          ARTICOG CREATIVE INTELLIGENCE
+          Articog creative intelligence
           <br />
           Purpose-aware video review
         </div>
@@ -1034,7 +996,7 @@ export default function Home() {
             {mobileMenuOpen ? <X size={18} aria-hidden="true" /> : <Menu size={18} aria-hidden="true" />}
           </button>
           <div className="crumb">
-            ARTICOG <span className="crumb-divider">/</span> {page}
+            Articog <span className="crumb-divider">/</span> {pageTitle[page]}
           </div>
           <details className="topbar-profile user-menu">
             <summary
@@ -1071,14 +1033,13 @@ export default function Home() {
         {page !== "Review Details" && (page === "Dashboard" ? (
           <div className="heading-row dashboard-heading-row">
             <div className="heading-copy">
-              <div className="eyebrow">Creative intelligence workspace</div>
               <h1 className="h1">{pageTitle[page]}</h1>
               <p className="sub">
-                Purpose-aware video evaluation, creative feedback and production quality assurance.
+                Check your videos for problems before you publish them.
               </p>
             </div>
             <button className="btn heading-action" onClick={() => startNewReview()}>
-              <Plus size={15} aria-hidden="true" /> New video review
+              <Plus size={15} aria-hidden="true" /> New review
             </button>
           </div>
         ) : (
@@ -1090,18 +1051,23 @@ export default function Home() {
                   Find a project, see its latest status and open the review.
                 </p>
               )}
+              {page === "New Review" && (
+                <p className="page-purpose">
+                  Choose a video type, add the required details, and start a review.
+                </p>
+              )}
               {page === "Rubrics" && (
                 <p className="page-purpose">
-                  Adjust rubric weights and publish a new version without changing existing reviews.
+                  Set how video types are scored, then save a new rubric version.
                 </p>
               )}
               {page === "Delivery Profiles" && (
                 <p className="page-purpose">
-                  Versioned buyer requirements for delivery QC. Existing reviews keep their selected profile snapshot.
+                  Manage buyer requirements used to check delivery files.
                 </p>
               )}
             </div>
-            {page !== "New Review" && (
+            {page === "Projects" && (
               <button className="btn heading-action" onClick={() => startNewReview()}>
                 New review
               </button>
@@ -1141,19 +1107,6 @@ export default function Home() {
                   onClick={() => setDashboardStatusFilter(item.filter)}
                 />
               ))}
-            </section>
-
-            <section className="action-card" aria-label="Start a review">
-              <div>
-                <div className="eyebrow">Start a new quality review</div>
-                <h2>Make every frame accountable.</h2>
-                <p className="small muted">
-                  Upload a video, add approved references and review evidence-led findings.
-                </p>
-              </div>
-              <button className="btn" onClick={() => startNewReview()}>
-                Start a review <ArrowRight size={15} aria-hidden="true" />
-              </button>
             </section>
 
             <div className="grid split">
@@ -1202,7 +1155,7 @@ export default function Home() {
                 {projectsError ? (
                   <p className="small muted" role="status">Recent reviews are unavailable until loading succeeds.</p>
                 ) : !projectsLoaded ? (
-                  <p className="small muted" role="status">Loading</p>
+                  <p className="small muted" role="status">Loading reviews. Please wait.</p>
                 ) : reviews.length === 0 ? (
                   <div className="empty-state review-empty-state">
                     <FolderOpen size={18} aria-hidden="true" />
@@ -1210,12 +1163,10 @@ export default function Home() {
                     <p className="small muted">Create a review to see its status and activity here.</p>
                     <ol>
                       <li>Upload a video.</li>
-                      <li>Run the technical checks.</li>
-                      <li>Fix any measured issues.</li>
+                      <li>We check it.</li>
+                      <li>Fix problems.</li>
+                      <li>A person approves.</li>
                     </ol>
-                    <button className="btn ghost" type="button" onClick={() => startNewReview()}>
-                      <Plus size={14} aria-hidden="true" /> New review
-                    </button>
                   </div>
                 ) : filteredDashboardReviews.length === 0 ? (
                   <EmptyState
@@ -1230,20 +1181,14 @@ export default function Home() {
                 )}
               </section>
 
-              <section className="card pipeline-card" aria-label="Review pipeline">
-                <h2 className="section-title">Review pipeline</h2>
-                <p className="small muted pipeline-intro">One workflow. Three coordinated review groups.</p>
+              <section className="card pipeline-card" aria-label="How it works">
+                <h2 className="section-title">How it works</h2>
                 <ol className="pipeline-list">
-                  {pipeline.map(({ number, title, description, icon: Icon, status }) => (
-                    <li className="pipeline-stage" key={number}>
-                      <span className="pipeline-number">{number}</span>
+                  {["Upload a video", "We check it", "Fix problems", "A person approves"].map((label, index) => (
+                    <li className="pipeline-stage" key={label}>
+                      <span className="pipeline-number">{index + 1}</span>
                       <div className="pipeline-copy">
-                        <div className="pipeline-title">
-                          <Icon size={14} aria-hidden="true" />
-                          {title}
-                          <span className="pipeline-status">{status}</span>
-                        </div>
-                        <p className="small muted">{description}</p>
+                        <strong className="pipeline-title">{label}</strong>
                       </div>
                     </li>
                   ))}
@@ -1252,7 +1197,7 @@ export default function Home() {
             </div>
             {currentUser?.role === "admin" && <AdminAuditLog />}
             <p className="footer-note">
-              ARTICOG CREATIVE INTELLIGENCE · INTERNAL PRODUCT PREVIEW · HUMAN REVIEW REMAINS THE FINAL AUTHORITY
+              Articog creative intelligence · Internal preview · A person makes the final decision.
             </p>
           </div>
         )}
@@ -1271,9 +1216,18 @@ export default function Home() {
         {page === "Review Details" && (
           <section className="detail-page">
             {projectsError ? (
-              <p className="error-message" role="alert">{projectsError}</p>
+              <div className="error-message" role="alert">
+                <p>{projectsError}</p>
+                <button
+                  type="button"
+                  className="btn ghost"
+                  onClick={() => setLoadAttempt((attempt) => attempt + 1)}
+                >
+                  Try again
+                </button>
+              </div>
             ) : !projectsLoaded ? (
-              <p className="small muted" role="status">Loading review…</p>
+              <p className="small muted" role="status">Loading review. Please wait.</p>
             ) : selectedReview ? (
               <ReviewReport
                   projectId={selectedReview.id}
@@ -1378,7 +1332,7 @@ export default function Home() {
                         )}
                         {videoError && videoUrl && <p className="error-message" role="alert">{videoError}</p>}
                       </section>
-                      <section
+                      {estimatedAttentionNotes.length > 0 && <section
                         className="estimated-attention-timeline"
                         aria-label="Estimated attention timeline"
                       >
@@ -1387,7 +1341,7 @@ export default function Home() {
                           Estimated interest-risk markers from the existing attention-risk notes.
                           This is qualitative, not a virality score, probability or view prediction.
                         </p>
-                        {estimatedAttentionNotes.length > 0 && videoDuration ? (
+                        {videoDuration ? (
                           <>
                             <TimelineMarkerTrack
                               duration={videoDuration}
@@ -1417,57 +1371,15 @@ export default function Home() {
                             </ul>
                           </>
                         ) : (
-                          <p className="small muted">No estimated attention timeline is available yet.</p>
+                          <p className="small muted" role="status">
+                            The video duration is not available yet. Refresh the review to try again.
+                          </p>
                         )}
-                      </section>
-                      {findingsLoaded && selectedFinding && (
-                        <section className="selected-finding-panel" aria-label="Selected finding">
-                          <div className="selected-finding-frame">
-                            <FindingThumbnail
-                              src={videoUrl}
-                              seconds={selectedFinding.evidence[0]?.start_seconds ?? null}
-                              title={selectedFinding.title}
-                            />
-                          </div>
-                          <div className="selected-finding-content">
-                            <div className="selected-finding-meta">
-                              <span className={`finding-severity ${selectedFinding.severity}`}>
-                                {selectedFinding.severity.replaceAll("_", " ")}
-                              </span>
-                              <span className="small muted">
-                                {selectedFinding.evidence[0]
-                                  ? `${selectedFinding.evidence[0].start_seconds.toFixed(2)}–${selectedFinding.evidence[0].end_seconds.toFixed(2)}s`
-                                  : "Timestamp unavailable"}
-                              </span>
-                              {Number.isFinite(selectedFinding.confidence) && (
-                                <span className="small muted">
-                                  Confidence: {Math.round(selectedFinding.confidence * 100)}%
-                                </span>
-                              )}
-                            </div>
-                            <h3>{selectedFinding.title}</h3>
-                            <p>{selectedFinding.description}</p>
-                            <p><strong>Suggested fix:</strong> {selectedFinding.suggested_fix || "Unavailable."}</p>
-                            {selectedFinding.evidence.length > 0 ? (
-                              <ul className="finding-evidence">
-                                {selectedFinding.evidence.map((evidence) => (
-                                  <li key={evidence.id ?? `${selectedFinding.id}-${evidence.start_seconds}`}>
-                                    {evidence.start_seconds.toFixed(2)}–{evidence.end_seconds.toFixed(2)}s · Class {evidence.evidence_class}:{" "}
-                                    {evidence.quote_or_observation}
-                                  </li>
-                                ))}
-                              </ul>
-                            ) : (
-                              <p className="small muted">Evidence is unavailable for this finding.</p>
-                            )}
-                          </div>
-                        </section>
-                      )}
+                      </section>}
                       <p className="result-message" role="status">{checkStateMessage}</p>
                     </>
                   }
                   onSeek={seekToFinding}
-                  onFindingSelected={setSelectedFindingId}
                   onFindingDecisionSaved={onFindingDecisionSaved}
                   onFindingRegenerationSaved={onFindingRegenerationSaved}
                   onReviewJobStarted={onReviewJobStarted}
@@ -1568,22 +1480,18 @@ export default function Home() {
                 </button>
               </div>
             ) : !projectsLoaded ? (
-              <p className="small muted" role="status">Loading projects…</p>
+            <p className="small muted" role="status">Loading projects. Please wait.</p>
             ) : reviews.length === 0 ? (
               <div className="empty-state project-empty-state">
                 <FolderOpen size={18} aria-hidden="true" />
                 <h3>No projects yet</h3>
                 <p className="small muted">Start a review to create your first project.</p>
-                <button type="button" className="btn ghost" onClick={() => startNewReview()}>
-                  <Plus size={14} aria-hidden="true" /> New review
-                </button>
               </div>
             ) : (
               <ProjectList
                 reviews={filteredProjects}
                 currentUser={currentUser}
                 onOpen={openReview}
-                onNewReview={() => startNewReview()}
               />
             )}
           </section>

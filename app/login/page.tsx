@@ -74,9 +74,8 @@ export default function LoginPage() {
           height={88}
           priority
         />
-        <p className="eyebrow">Creative intelligence workspace</p>
         <h1 id="login-title">Sign in</h1>
-        <p className="small muted">Use the account provided by your workspace administrator.</p>
+        <p className="small muted">Use the sign-in details provided by your workspace administrator.</p>
         <form className="login-form" onSubmit={submit}>
           <label htmlFor="login-email">
             Email

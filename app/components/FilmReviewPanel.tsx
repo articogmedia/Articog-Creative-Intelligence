@@ -506,8 +506,7 @@ export default function FilmReviewPanel({
         <div>
           <h2 className="section-title" id="film-review-title">Film scenes and continuity</h2>
           <p className="small muted">
-            Scenes are ordered by story event, not file order. These tools organize evidence;
-            they do not approve the film or calculate a score.
+            Review scenes in story order and record Keep, Discuss, or Fix decisions.
           </p>
         </div>
         <div className="film-export-links" aria-label="Export scene review">
@@ -529,7 +528,12 @@ export default function FilmReviewPanel({
           </p>
         )}
       </div>
-      {error && <p className="error-message" role="alert">{error}</p>}
+      {error && (
+        <div className="error-message" role="alert">
+          <p>{error}</p>
+          <p>Check the file or settings above, then try the action again.</p>
+        </div>
+      )}
       {canManage && (
         <section className="film-scene-form" aria-labelledby="film-screenplay-title">
           <h3 className="section-title" id="film-screenplay-title">Screenplay scene extraction</h3>
@@ -553,7 +557,7 @@ export default function FilmReviewPanel({
           </label>
           <button
             type="button"
-            className="btn ghost"
+            className="btn primary"
             disabled={saving || !screenplayFile}
             onClick={() => void previewScreenplay()}
           >
@@ -687,7 +691,7 @@ export default function FilmReviewPanel({
         </section>
       )}
       {loading ? (
-        <p role="status">Loading scene list…</p>
+        <p role="status">Loading scenes. Please wait.</p>
       ) : (
         <div className="film-review-layout">
           <nav aria-label="Film scene map">
@@ -708,11 +712,16 @@ export default function FilmReviewPanel({
                 ))}
               </ol>
             ) : (
-              <p className="small muted">No scenes have been added.</p>
+              <p className="small muted">
+                No scenes yet. Parse a screenplay or add a scene from a timeline above.
+              </p>
             )}
           </nav>
           <div className="film-scene-detail">
             <h3 className="section-title">{selected ? `Scene ${selected.scene_id}` : "Scene details"}</h3>
+            {!selected && (
+              <p className="small muted">Choose a scene from the map, or add one above.</p>
+            )}
             {canManage ? (
               <div className="film-scene-form">
                 <label className="field" htmlFor="film-scene-id">
