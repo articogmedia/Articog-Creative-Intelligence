@@ -718,6 +718,7 @@ export default function ReviewReport({
   const [activeReportTab, setActiveReportTab] = useState<ReportTab>("findings");
   const [findingPresentation, setFindingPresentation] = useState<"summary" | "manage">("summary");
   const [selectedFindingId, setSelectedFindingId] = useState<string | null>(null);
+  const [passedChecksExpanded, setPassedChecksExpanded] = useState(false);
   const [demoMode, setDemoMode] = useState(false);
   function handleReportTabKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>, currentTab: ReportTab) {
     const currentIndex = REPORT_TABS.findIndex((tab) => tab.id === currentTab);
@@ -2554,7 +2555,42 @@ export default function ReviewReport({
   ];
 
   return (
-    <div className="review-report">
+    <div className={`review-report${projectState === "loading" ? " is-loading" : ""}`}>
+      {projectState === "loading" && (
+        <div className="report-loading-skeleton" role="status">
+          <span className="sr-only">Loading review report. Please wait.</span>
+          <div className="report-skeleton-heading">
+            <span className="skeleton-block report-skeleton-title" />
+            <span className="skeleton-block report-skeleton-subtitle" />
+          </div>
+          <div className="report-skeleton-summary" aria-hidden="true">
+            {Array.from({ length: 5 }, (_, index) => (
+              <span className="skeleton-block report-skeleton-metric" key={index} />
+            ))}
+          </div>
+          <div className="report-skeleton-tabs" aria-hidden="true">
+            {Array.from({ length: 6 }, (_, index) => (
+              <span className="skeleton-block report-skeleton-tab" key={index} />
+            ))}
+          </div>
+          <div className="report-skeleton-columns" aria-hidden="true">
+            <div className="report-skeleton-panel">
+              <span className="skeleton-block report-skeleton-media" />
+              <span className="skeleton-block report-skeleton-line" />
+              <span className="skeleton-block report-skeleton-line report-skeleton-line-short" />
+            </div>
+            <div className="report-skeleton-panel">
+              {Array.from({ length: 3 }, (_, index) => (
+                <div className="report-skeleton-finding" key={index}>
+                  <span className="skeleton-block report-skeleton-line report-skeleton-line-short" />
+                  <span className="skeleton-block report-skeleton-line" />
+                  <span className="skeleton-block report-skeleton-line" />
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
       <ReviewReportHeader
         title={project?.name ?? "Review report"}
         version={
@@ -2688,6 +2724,7 @@ export default function ReviewReport({
               <TimelineMarkerTrack
                 duration={timelineDuration}
                 label="Finding positions in the video"
+                selectedMarkerId={selectedFindingId}
                 markers={sortedFindings.flatMap((finding) => {
                   const start = findingStart(finding);
                   return start === null ? [] : [{
@@ -3246,21 +3283,37 @@ export default function ReviewReport({
           ) : (
             <>
               {passedCheckResults.length > 0 && (
-                <details className="passed-checks">
-                  <summary>
+                <section className="passed-checks">
+                  <button
+                    type="button"
+                    className="passed-checks-toggle"
+                    aria-expanded={passedChecksExpanded}
+                    aria-controls="passed-check-details"
+                    onClick={() => setPassedChecksExpanded((expanded) => !expanded)}
+                  >
                     <span>Passed checks ({passedCheckResults.length})</span>
-                    <span className="passed-checks-action">View details</span>
-                  </summary>
-                  <ul className="check-detail-list">
-                    {passedCheckResults.map((check) => (
-                      <li key={check.checkId}>
-                        <strong>{check.label}</strong>
-                        <span className="check-state checked">{check.result}</span>
-                        <p>{check.message}</p>
-                      </li>
-                    ))}
-                  </ul>
-                </details>
+                    <span className="passed-checks-action">
+                      {passedChecksExpanded ? "Hide details" : "View details"}
+                    </span>
+                  </button>
+                  <div
+                    id="passed-check-details"
+                    className="passed-checks-content"
+                    data-expanded={passedChecksExpanded}
+                    aria-hidden={!passedChecksExpanded}
+                    inert={!passedChecksExpanded}
+                  >
+                    <ul className="check-detail-list">
+                      {passedCheckResults.map((check) => (
+                        <li key={check.checkId}>
+                          <strong>{check.label}</strong>
+                          <span className="check-state checked">{check.result}</span>
+                          <p>{check.message}</p>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                </section>
               )}
               {attentionCheckResults.length > 0 ? (
                 <ul className="check-detail-list">

@@ -15,10 +15,12 @@ export default function TimelineMarkerTrack({
   markers,
   duration,
   label,
+  selectedMarkerId = null,
 }: {
   markers: TimelineMarker[];
   duration: number;
   label: string;
+  selectedMarkerId?: string | null;
 }) {
   const trackRef = useRef<HTMLDivElement>(null);
   const [trackWidth, setTrackWidth] = useState(360);
@@ -88,6 +90,7 @@ export default function TimelineMarkerTrack({
           className={`timeline-dot-marker ${marker.tone} tooltip-${alignment}`}
           style={{ left: `${left}px`, top: `${6 + lane * 18}px` }}
           aria-label={`${marker.label}: ${marker.detail}`}
+          aria-pressed={selectedMarkerId === marker.id}
           aria-expanded={expandedMarkerId === marker.id}
           onClick={() => {
             setExpandedMarkerId((current) => current === marker.id ? null : marker.id);

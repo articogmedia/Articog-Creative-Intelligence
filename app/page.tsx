@@ -238,6 +238,7 @@ function MetricCard({
   note,
   icon: Icon,
   active,
+  loading,
   onClick,
 }: {
   label: string;
@@ -245,6 +246,7 @@ function MetricCard({
   note: string;
   icon: LucideIcon;
   active: boolean;
+  loading: boolean;
   onClick: () => void;
 }) {
   return (
@@ -252,6 +254,7 @@ function MetricCard({
       type="button"
       className={`card metric-card ${active ? "active" : ""}`}
       aria-pressed={active}
+      aria-busy={loading}
       onClick={onClick}
     >
       <span className="metric-heading">
@@ -260,7 +263,14 @@ function MetricCard({
           <Icon size={16} />
         </span>
       </span>
-      <span className="stat-value">{value}</span>
+      <span className="stat-value">
+        {loading ? (
+          <>
+            <span className="skeleton-block metric-value-skeleton" aria-hidden="true" />
+            <span className="sr-only">Loading</span>
+          </>
+        ) : value}
+      </span>
       <span className="small muted">{note}</span>
     </button>
   );
@@ -1210,7 +1220,12 @@ export default function Home() {
                   Could not find what to do next because reviews could not be loaded. Retry above to try again.
                 </p>
               ) : !projectsLoaded ? (
-                <p className="do-next-message" role="status">Loading reviews to find what needs attention.</p>
+                <div className="dashboard-next-skeleton" role="status">
+                  <span className="sr-only">Loading reviews to find what needs attention.</span>
+                  <span className="skeleton-block dashboard-skeleton-line dashboard-skeleton-line-short" />
+                  <span className="skeleton-block dashboard-skeleton-line" />
+                  <span className="skeleton-block dashboard-skeleton-line dashboard-skeleton-line-medium" />
+                </div>
               ) : !nextStepReview ? (
                 projectSummary === null ? (
                   <p className="do-next-message" role="status">
@@ -1274,6 +1289,7 @@ export default function Home() {
                   note={item.note}
                   icon={item.icon}
                   active={dashboardStatusFilter === item.filter}
+                  loading={!projectsLoaded && !projectsError}
                   onClick={() => setDashboardStatusFilter(item.filter)}
                 />
               ))}
@@ -1324,7 +1340,21 @@ export default function Home() {
                 {projectsError ? (
                   <p className="small muted" role="status">Recent reviews are unavailable until loading succeeds.</p>
                 ) : !projectsLoaded ? (
-                  <p className="small muted" role="status">Loading reviews. Please wait.</p>
+                  <div className="dashboard-review-skeleton" role="status">
+                    <span className="sr-only">Loading recent reviews. Please wait.</span>
+                    <div className="dashboard-review-skeleton-row">
+                      {Array.from({ length: 5 }, (_, index) => (
+                        <span className="skeleton-block" key={index} />
+                      ))}
+                    </div>
+                    {Array.from({ length: 3 }, (_, row) => (
+                      <div className="dashboard-review-skeleton-row" key={row}>
+                        {Array.from({ length: 5 }, (_, column) => (
+                          <span className="skeleton-block" key={column} />
+                        ))}
+                      </div>
+                    ))}
+                  </div>
                 ) : reviews.length === 0 ? (
                   <div className="empty-state review-empty-state">
                     <FolderOpen size={18} aria-hidden="true" />
@@ -1397,7 +1427,20 @@ export default function Home() {
                 </button>
               </div>
             ) : !projectsLoaded ? (
-              <p className="small muted" role="status">Loading review. Please wait.</p>
+              <div className="report-page-skeleton" role="status">
+                <span className="sr-only">Loading review. Please wait.</span>
+                <span className="skeleton-block report-page-skeleton-title" />
+                <span className="skeleton-block report-page-skeleton-subtitle" />
+                <div className="report-page-skeleton-summary">
+                  {Array.from({ length: 5 }, (_, index) => (
+                    <span className="skeleton-block" key={index} />
+                  ))}
+                </div>
+                <div className="report-page-skeleton-columns">
+                  <span className="skeleton-block report-page-skeleton-video" />
+                  <span className="skeleton-block report-page-skeleton-findings" />
+                </div>
+              </div>
             ) : selectedReview ? (
               <ReviewReport
                   projectId={selectedReview.id}
@@ -1481,10 +1524,8 @@ export default function Home() {
                         )}
                         {demoMode && demoVideoMissing ? (
                           <div className="sample-footage-placeholder" role="status">
-                            <strong>Sample footage</strong>
-                            <p>
-                              Playback is unavailable. Confirm that public/demo/sample.mp4 exists and is a playable video.
-                            </p>
+                            <strong>Sample video not available</strong>
+                            <p>You can still review the findings and timeline.</p>
                           </div>
                         ) : videoUrl ? (
                           <video

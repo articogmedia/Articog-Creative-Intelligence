@@ -696,8 +696,8 @@ const guidance: AILabelGuidanceItem[] = [
     rule_id: "california_ai_performer",
     label: "California AI performer",
     status: "not_indicated",
-    reason: "The project territory is India. The reported California item remains unconfirmed.",
-    note: "Reported 1 Jan 2027; unconfirmed.",
+    reason: "The project territory is India, outside California.",
+    note: "California SB 1050 takes effect 1 Jan 2027; counsel must confirm applicability.",
   },
   {
     rule_id: "us_ftc_testimonial",

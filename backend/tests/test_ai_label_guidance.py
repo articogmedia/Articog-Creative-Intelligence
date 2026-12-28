@@ -29,7 +29,8 @@ class AILabelGuidanceTests(unittest.TestCase):
 
         self.assertEqual(guidance["india_asci"].status, AILabelGuidanceStatus.CHECK_NEEDED)
         self.assertIn("could influence a buyer", guidance["india_asci"].reason)
-        self.assertIn("29 Dec 2026", guidance["india_asci"].note)
+        self.assertIn("ASCI synthetic content labelling guidelines", guidance["india_asci"].note)
+        self.assertIn("29 December 2026", guidance["india_asci"].note)
         self.assertEqual(guidance["india_it_rules"].status, AILabelGuidanceStatus.CHECK_NEEDED)
         self.assertIn("realistic", guidance["india_it_rules"].reason)
 
@@ -47,7 +48,7 @@ class AILabelGuidanceTests(unittest.TestCase):
         )
         self.assertIn("AI-made person", guidance["new_york_ai_person"].reason)
 
-    def test_california_rule_is_check_needed_and_retains_unconfirmed_qualification(self) -> None:
+    def test_california_rule_shows_effective_date_and_disclosure_wording(self) -> None:
         checklist = LabelRightsChecklistData(
             ai_generated_content=AIGeneratedContentStatus.PRESENT,
             ai_generated_components=[AIGeneratedComponent.PERSON],
@@ -56,8 +57,22 @@ class AILabelGuidanceTests(unittest.TestCase):
         guidance = self.derive("California", checklist)["california_ai_performer"]
 
         self.assertEqual(guidance.status, AILabelGuidanceStatus.CHECK_NEEDED)
-        self.assertIn("unconfirmed", guidance.reason)
-        self.assertIn("1 Jan 2027", guidance.note)
+        self.assertIn("prominence and performer status are not captured", guidance.reason)
+        self.assertIn("counsel must confirm applicability", guidance.reason)
+        self.assertIn("not in force before that date", guidance.note)
+        self.assertIn("This performance features a synthetic performer", guidance.note)
+        self.assertIn("No human performer is depicted", guidance.note)
+
+    def test_california_ai_voice_needs_a_performer_check(self) -> None:
+        checklist = LabelRightsChecklistData(
+            ai_generated_content=AIGeneratedContentStatus.PRESENT,
+            ai_generated_components=[AIGeneratedComponent.VOICE],
+        )
+
+        guidance = self.derive("California", checklist)["california_ai_performer"]
+
+        self.assertEqual(guidance.status, AILabelGuidanceStatus.CHECK_NEEDED)
+        self.assertIn("prominence and performer status are not captured", guidance.reason)
 
     def test_us_ftc_guidance_flags_first_person_claims_from_ai_people(self) -> None:
         checklist = LabelRightsChecklistData(

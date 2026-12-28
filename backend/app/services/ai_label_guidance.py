@@ -52,6 +52,7 @@ def derive_ai_label_guidance(
 
     india_visual_or_audio = bool(components & _VISUAL_COMPONENTS) or AIGeneratedComponent.VOICE in components
     has_ai_person = AIGeneratedComponent.PERSON in components
+    has_ai_performer = has_ai_person or AIGeneratedComponent.VOICE in components
 
     guidance = [
         _india_asci_guidance(
@@ -84,7 +85,7 @@ def derive_ai_label_guidance(
             territory,
             has_ai_content,
             content_unknown,
-            has_ai_person,
+            has_ai_performer,
             checklist.california_ai_performer_disclosure,
         ),
         _ftc_guidance(
@@ -100,13 +101,17 @@ def derive_ai_label_guidance(
 
 
 _RULES: tuple[tuple[AILabelGuidanceRuleId, str, str], ...] = (
-    ("india_asci", "India ASCI", "Stated in the product spec as applying from 29 Dec 2026."),
+    (
+        "india_asci",
+        "India ASCI",
+        "ASCI synthetic content labelling guidelines; effective 29 December 2026.",
+    ),
     ("india_it_rules", "India IT Rules", "Reminder: verify declaration requirements for realistic AI media."),
     ("new_york_ai_person", "New York AI person", "Spec describes disclosure for an AI-made person in an ad."),
     (
         "california_ai_performer",
         "California AI performer",
-        "Reported for 1 Jan 2027; unconfirmed. Verify status and effective date with counsel.",
+        "Effective 1 Jan 2027 (not in force before that date). From then, California SB 1050 requires a clear and conspicuous disclosure when an ad prominently includes a synthetic performer (AI-generated and not recognisable as a real person; includes voice). Wording should be substantially similar to “This performance features a synthetic performer” or “No human performer is depicted.” Counsel must confirm applicability.",
     ),
     (
         "us_ftc_testimonial",
@@ -232,11 +237,11 @@ def _california_guidance(
     territory: str,
     has_ai_content: bool,
     content_unknown: bool,
-    has_ai_person: bool,
+    has_ai_performer: bool,
     checklist_status: RightsCheckStatus,
 ) -> AILabelGuidanceItem:
     rule_id, label, note = _RULES[3]
-    if has_ai_content and not has_ai_person:
+    if has_ai_content and not has_ai_performer:
         return _item(rule_id, label, AILabelGuidanceStatus.NOT_INDICATED, "No AI-made performer is listed in the checklist.", note)
     if scope is False:
         return _item(rule_id, label, AILabelGuidanceStatus.NOT_INDICATED, "The project territory does not include California.", note)
@@ -253,7 +258,7 @@ def _california_guidance(
         rule_id,
         label,
         AILabelGuidanceStatus.CHECK_NEEDED,
-        "An AI-made person is listed, but prominence and performer status are not captured. The reported requirement is unconfirmed; counsel must verify applicability."
+        "An AI-generated person or voice is listed, but prominence and performer status are not captured. Check needed; SB 1050 takes effect 1 Jan 2027, and counsel must confirm applicability."
         + checklist_note,
         note,
     )
