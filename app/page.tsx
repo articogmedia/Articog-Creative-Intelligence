@@ -283,7 +283,7 @@ function ReviewTable({
             <th>Name</th>
             <th>Type</th>
             <th>Status</th>
-            <th>Must-fix count</th>
+            <th>Serious problems</th>
             <th>Date</th>
           </tr>
         </thead>
@@ -1342,7 +1342,14 @@ export default function Home() {
                   (step, index) => (
                     <li key={step}>
                       <span className="how-it-works-number">{index + 1}</span>
-                      <strong>{step}</strong>
+                      <span className="how-it-works-copy">
+                        <strong>{step}</strong>
+                        {index === 1 && (
+                          <span className="how-it-works-description">
+                            File, mistakes and purpose.
+                          </span>
+                        )}
+                      </span>
                     </li>
                   ),
                 )}
