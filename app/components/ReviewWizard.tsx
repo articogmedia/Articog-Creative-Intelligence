@@ -27,6 +27,7 @@ import {
   type ReviewFormData,
   type VideoType,
 } from "../reviews/types";
+import { parseFilmSceneCount } from "../reviews/estimate";
 import { getReviewRubric } from "../reviews/rubrics";
 
 type ReviewWizardProps = {
@@ -55,19 +56,19 @@ const VIDEO_TYPE_COPY: Record<VideoType, {
   },
   "Organic Reel": {
     description: "Will people finish and share it?",
-    purpose: "Section 4.2 · Organic reel",
+    purpose: "Short-form storytelling designed to earn attention and encourage sharing.",
   },
   "UGC-style Ad": {
     description: "Do I believe this person?",
-    purpose: "Section 4.3 · UGC-style ad",
+    purpose: "Creator-led storytelling designed to build trust and prompt action.",
   },
   "YouTube Ad": {
     description: "Does it work before and after the skip button?",
-    purpose: "Section 4.4 · YouTube ad",
+    purpose: "A clear hook, brand presence and message that work before and after the skip point.",
   },
   "Product / Demo Video": {
     description: "Do I understand what it does?",
-    purpose: "Section 4.5 · Product, demo or explainer video",
+    purpose: "Demonstrate the product clearly and connect its benefits to the viewer's goal.",
   },
   "Brand Film": {
     description: "Story-led films that build brand meaning, trust and long-term recall.",
@@ -79,33 +80,37 @@ const VIDEO_TYPE_COPY: Record<VideoType, {
   },
   "Trailer / Teaser": {
     description: "Do I want to see the film?",
-    purpose: "Section 4.7 · Trailer or teaser",
+    purpose: "Introduce the story, build interest and leave the viewer wanting more.",
   },
   "D2C Product Commercial": {
     description: "Evidence: approved SKU and real product images.",
-    purpose: "Section 4.8 · D2C product commercial",
+    purpose: "Show the product accurately and connect evidence to the intended purchase.",
   },
   "Corporate / B2B Film": {
     description: "Evidence: approved company facts, people, facilities and claims.",
-    purpose: "Section 4.8 · Corporate / B2B film",
+    purpose: "Communicate verified company facts with credible people and places.",
   },
   "Education / Training": {
     description: "Evidence: learning objectives, approved script.",
-    purpose: "Section 4.8 · Education / training",
+    purpose: "Support learning objectives with clear, accurate instruction.",
   },
   "Documentary / Testimonial": {
     description: "Evidence: source log, releases.",
-    purpose: "Section 4.8 · Documentary / testimonial",
+    purpose: "Present real people and events with context and source evidence.",
   },
   "Vertical Episodic Fiction": {
     description: "Evidence: series bible, episode continuity.",
-    purpose: "Section 4.8 · Vertical episodic fiction",
+    purpose: "Maintain episode continuity and story clarity in a mobile-first format.",
   },
   "Recruitment / Real Estate": {
     description: "Evidence: verified role/property details and disclosures.",
-    purpose: "Section 4.8 · Recruitment / real estate",
+    purpose: "Present verified roles or property details with required disclosures.",
   },
 };
+
+function withoutSectionNumber(value: string): string {
+  return value.replace(/\bSection\s+4\.\d+\s*[·:–-]?\s*/gi, "").trim();
+}
 
 const VIDEO_TYPE_OPTIONS = VIDEO_TYPES.map(({ label: name }) => ({
   name,
@@ -331,8 +336,12 @@ export default function ReviewWizard({
   const [submissionResult, setSubmissionResult] = useState<SubmissionResult | null>(null);
   const [partialSubmission, setPartialSubmission] = useState<ReviewSubmissionError | null>(null);
   const [reviewEstimate, setReviewEstimate] = useState<ReviewEstimateResponse | null>(null);
-  const [estimateState, setEstimateState] = useState<"loading" | "ready" | "error">("loading");
+  const [estimateState, setEstimateState] = useState<
+    "loading" | "ready" | "error" | "not_available"
+  >("loading");
   const [estimateError, setEstimateError] = useState("");
+  const [filmSceneCountInput, setFilmSceneCountInput] = useState("");
+  const filmSceneCount = parseFilmSceneCount(filmSceneCountInput);
   const selectedVideo = data.assets["Main video"][0]?.file ?? null;
   const visibleAssetCategories = data.videoType === "Feature Film"
     ? ASSET_CATEGORIES
@@ -380,7 +389,19 @@ export default function ReviewWizard({
     const selectedVideoType = data.videoType;
     setReviewEstimate(null);
     setEstimateError("");
-    if (demoMode || !selectedVideo || !selectedVideoType) {
+    if (demoMode) {
+      setEstimateState("loading");
+      return () => {
+        active = false;
+      };
+    }
+    if (data.reviewMode === "film" && filmSceneCount === null) {
+      setEstimateState("not_available");
+      return () => {
+        active = false;
+      };
+    }
+    if (!selectedVideo || !selectedVideoType) {
       setEstimateState("loading");
       return () => {
         active = false;
@@ -399,7 +420,12 @@ export default function ReviewWizard({
         return;
       }
       const videoType = getVideoTypeId(selectedVideoType);
-      void getReviewEstimate(videoType, video.duration, data.reviewMode)
+      void getReviewEstimate(
+        videoType,
+        video.duration,
+        data.reviewMode,
+        data.reviewMode === "film" ? filmSceneCount ?? undefined : undefined,
+      )
         .then((estimate) => {
           if (active) {
             setReviewEstimate(estimate);
@@ -429,7 +455,7 @@ export default function ReviewWizard({
       video.load();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [data.reviewMode, data.videoType, demoMode, selectedVideo]);
+  }, [data.reviewMode, data.videoType, demoMode, filmSceneCount, selectedVideo]);
 
   function updateField<K extends keyof ReviewFormData>(field: K, value: ReviewFormData[K]) {
     onDataChange({ ...data, [field]: value });
@@ -604,6 +630,12 @@ export default function ReviewWizard({
 
   const missingFields = missingRequiredFields(data);
   const fieldError = (field: string) => fieldErrors[field];
+  const selectedVideoType = data.videoType;
+  const selectedRubric = selectedVideoType
+    ? rubricProfiles
+        ?.filter((rubric) => rubric.rubric_id === getVideoTypeId(selectedVideoType))
+        .sort((left, right) => right.version - left.version)[0] ?? null
+    : null;
 
   return (
     <>
@@ -664,47 +696,51 @@ export default function ReviewWizard({
                   <h3>{name}</h3>
                   <p>{description}</p>
                   <p className="type-purpose">{purpose}</p>
-                  <ul className="criteria-list">
-                    {(rubricProfiles === null && !rubricError) && (
-                      <li>Loading criteria…</li>
-                    )}
-                    {rubricProfiles
-                      ?.filter((rubric) => rubric.rubric_id === getVideoTypeId(name))
-                      .sort((left, right) => right.version - left.version)
-                      .slice(0, 1)
-                      .flatMap((rubric) => [
-                        ...getReviewRubric(
-                          rubric,
-                          getVideoTypeId(name) === "meta_ad" ? data.objective : "",
-                        ).map((criterion) => ({
-                          key: criterion.id,
-                          content: (
-                            <>
-                              <strong>{criterion.label} ({criterion.weight}%)</strong>: {criterion.description}
-                            </>
-                          ),
-                        })),
-                        ...(rubric.evidence_requirements ?? []).map((requirement, index) => ({
-                          key: `evidence-${index}`,
-                          content: <><strong>Evidence:</strong> {requirement}</>,
-                        })),
-                        ...rubric.stop_hold_rules.map((rule) => ({
-                          key: `stop-hold-${rule.id}`,
-                          content: <><strong>Stop / hold:</strong> {rule.label}</>,
-                        })),
-                        ...(rubric.profile_guidance ?? []).map((guidance, index) => ({
-                          key: `guidance-${index}`,
-                          content: guidance,
-                        })),
-                      ])
-                      .map((row) => <li key={row.key}>{row.content}</li>)}
-                  </ul>
                   {data.videoType === name && (
                     <div className="small selected-label">Selected</div>
                   )}
                 </button>
               ))}
             </div>
+            {selectedVideoType && (
+              <section className="selected-type-rules" aria-live="polite">
+                <h3 className="section-title">
+                  Scoring rules for {selectedVideoType}
+                </h3>
+                {rubricProfiles === null && !rubricError ? (
+                  <p className="small muted" role="status">Loading scoring rules…</p>
+                ) : selectedRubric ? (
+                  <ul className="criteria-list">
+                    {getReviewRubric(
+                      selectedRubric,
+                      getVideoTypeId(selectedVideoType) === "meta_ad" ? data.objective : "",
+                    ).map((criterion) => (
+                      <li key={criterion.id}>
+                        <strong>{criterion.label} ({criterion.weight}%)</strong>:{" "}
+                        {withoutSectionNumber(criterion.description)}
+                      </li>
+                    ))}
+                    {(selectedRubric.evidence_requirements ?? []).map((requirement, index) => (
+                      <li key={`evidence-${index}`}>
+                        <strong>Evidence:</strong> {withoutSectionNumber(requirement)}
+                      </li>
+                    ))}
+                    {selectedRubric.stop_hold_rules.map((rule) => (
+                      <li key={`stop-hold-${rule.id}`}>
+                        <strong>Stop / hold:</strong> {withoutSectionNumber(rule.label)}
+                      </li>
+                    ))}
+                    {(selectedRubric.profile_guidance ?? []).map((guidance, index) => (
+                      <li key={`guidance-${index}`}>{withoutSectionNumber(guidance)}</li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="small muted">
+                    {rubricError ? "Scoring rules are unavailable." : "No scoring rules are configured for this type."}
+                  </p>
+                )}
+              </section>
+            )}
             {fieldError("videoType") && (
               <p className="field-error" role="alert">{fieldError("videoType")}</p>
             )}
@@ -944,33 +980,55 @@ export default function ReviewWizard({
               <strong>
                 {demoMode
                   ? "Demo placeholder"
-                  : estimateState === "ready" && reviewEstimate
-                    ? `${new Intl.NumberFormat(undefined, {
-                        style: "currency",
-                        currency: reviewEstimate.cost_currency,
-                      }).format(reviewEstimate.estimated_cost_micros / 1_000_000)} · about ${Math.ceil(reviewEstimate.estimated_duration_seconds / 60)} min`
-                    : estimateState === "loading"
-                      ? "Calculating…"
-                      : "Unavailable"}
+                  : estimateState === "not_available"
+                    ? "Estimate not available yet"
+                    : estimateState === "ready" && reviewEstimate
+                      ? `${new Intl.NumberFormat(undefined, {
+                          style: "currency",
+                          currency: reviewEstimate.cost_currency,
+                        }).format(reviewEstimate.estimated_cost_micros / 1_000_000)} · about ${Math.ceil(reviewEstimate.estimated_duration_seconds / 60)} min`
+                      : estimateState === "loading"
+                        ? "Calculating…"
+                        : "Unavailable"}
               </strong>
               <p>
                 {demoMode
                   ? "No processing will run and no cost will be incurred in demo mode."
-                  : data.reviewMode === "film" && estimateState === "ready" && reviewEstimate
-                    ? `Film estimate counts story and original-frame passes for the current scene chunks. Must-fix verification calls may add cost. Film per-job limit: ${new Intl.NumberFormat(undefined, {
-                        style: "currency",
-                        currency: reviewEstimate.cost_currency,
-                      }).format(reviewEstimate.cost_limit_micros / 1_000_000)}.`
-                  : estimateState === "ready" && reviewEstimate
-                    ? `Estimate based on the selected video and configured model prices. Per-job cap: ${new Intl.NumberFormat(undefined, {
-                        style: "currency",
-                        currency: reviewEstimate.cost_currency,
-                      }).format(reviewEstimate.cost_limit_micros / 1_000_000)}.`
-                    : estimateState === "error"
-                      ? estimateError
-                      : "The estimate uses the selected video's duration and configured model prices."}
+                  : estimateState === "not_available"
+                    ? "Enter the known scene count to estimate film-pass costs; no scenes are available to estimate yet."
+                    : data.reviewMode === "film" && estimateState === "ready" && reviewEstimate
+                      ? `Film estimate counts story and original-frame passes for the current scene chunks. Must-fix verification calls may add cost. Film per-job limit: ${new Intl.NumberFormat(undefined, {
+                          style: "currency",
+                          currency: reviewEstimate.cost_currency,
+                        }).format(reviewEstimate.cost_limit_micros / 1_000_000)}.`
+                      : estimateState === "ready" && reviewEstimate
+                        ? `Estimate based on the selected video and configured model prices. Per-job cap: ${new Intl.NumberFormat(undefined, {
+                            style: "currency",
+                            currency: reviewEstimate.cost_currency,
+                          }).format(reviewEstimate.cost_limit_micros / 1_000_000)}.`
+                        : estimateState === "error"
+                          ? estimateError
+                          : "The estimate uses the selected video's duration and configured model prices."}
               </p>
             </div>
+            {data.reviewMode === "film" && (
+              <label className="field" htmlFor="film-estimate-scene-count">
+                <span>Scene count for estimate (optional)</span>
+                <input
+                  id="film-estimate-scene-count"
+                  className="input"
+                  type="number"
+                  min="1"
+                  step="1"
+                  value={filmSceneCountInput}
+                  onChange={(event) => setFilmSceneCountInput(event.target.value)}
+                />
+                <span className="small muted">
+                  Enter a known positive scene count to estimate film-pass costs. This estimate-only
+                  value is not saved with the project.
+                </span>
+              </label>
+            )}
           </>
         )}
 

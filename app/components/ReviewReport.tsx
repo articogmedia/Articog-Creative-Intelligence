@@ -1,9 +1,20 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type ReactNode,
+} from "react";
 import Image from "next/image";
 import FindingThumbnail from "./FindingThumbnail";
 import FilmReviewPanel from "./FilmReviewPanel";
+import ReviewFindingCards from "./ReviewFindingCards";
+import ReviewReportHeader from "./ReviewReportHeader";
+import ReviewSummaryRow from "./ReviewSummaryRow";
+import TimelineMarkerTrack from "./TimelineMarkerTrack";
 import {
   getProject,
   deleteProjectAssets,
@@ -116,22 +127,6 @@ type CreativeMoment = {
   start_seconds: number;
   end_seconds: number;
   observation: string;
-};
-const CREATIVE_SECTION_BY_VIDEO_TYPE: Record<VideoType, string> = {
-  meta_ad: "4.1",
-  organic_reel: "4.2",
-  ugc_ad: "4.3",
-  youtube_ad: "4.4",
-  product_demo: "4.5",
-  brand_film: "4.6",
-  feature_film: "5",
-  trailer: "4.7",
-  d2c_product_commercial: "4.8",
-  corporate_b2b_film: "4.8",
-  education_training: "4.8",
-  documentary_testimonial: "4.8",
-  vertical_episodic_fiction: "4.8",
-  recruitment_real_estate: "4.8",
 };
 const SECTION_3_SEVERITY_COLUMN: Partial<Record<VideoType, string>> = {
   meta_ad: "Reel or Meta ad",
@@ -628,6 +623,10 @@ function findingStart(finding: FindingResponse): number | null {
   return finding.evidence[0]?.start_seconds ?? null;
 }
 
+function formatCheckLabel(checkId: string): string {
+  return checkId.replaceAll("_", " ").replace(/\bocr\b/gi, "OCR");
+}
+
 function checkStateClass(state: CheckDisplayState): string {
   return state.toLowerCase().replaceAll(" ", "-");
 }
@@ -684,6 +683,8 @@ export default function ReviewReport({
   findingsError,
   videoUrl,
   videoDuration,
+  playerPanel,
+  projectDetails,
   onSeek,
   onFindingSelected,
   onFindingDecisionSaved,
@@ -693,7 +694,6 @@ export default function ReviewReport({
   currentUserRole,
   clientId,
   onProjectAssetsDeleted,
-  onRightsChecklistState,
   onRetryFindings,
 }: {
   projectId: string;
@@ -704,6 +704,8 @@ export default function ReviewReport({
   findingsError: string;
   videoUrl: string | null;
   videoDuration: number | null;
+  playerPanel: ReactNode;
+  projectDetails: ReactNode;
   onSeek: (seconds: number) => void;
   onFindingSelected: (findingId: string) => void;
   onFindingDecisionSaved: (
@@ -721,9 +723,9 @@ export default function ReviewReport({
   currentUserRole: UserRole | null;
   clientId: string | null;
   onProjectAssetsDeleted: () => void;
-  onRightsChecklistState: (complete: boolean, failed: boolean) => void;
   onRetryFindings: () => void;
 }) {
+  const [activeReportTab, setActiveReportTab] = useState<"checked" | "project" | "versions">("checked");
   const [demoMode, setDemoMode] = useState(false);
   const [project, setProject] = useState<ProjectResponse | null>(null);
   const [projectState, setProjectState] = useState<"loading" | "loaded" | "error">("loading");
@@ -873,7 +875,6 @@ export default function ReviewReport({
     setRightsGuidance([]);
     setRightsLoadState("loading");
     setRightsError("");
-    onRightsChecklistState(false, false);
     setRightsDirty(false);
     setRightsSaveMessage("");
     getProject(projectId)
@@ -895,22 +896,17 @@ export default function ReviewReport({
         setRights(response.checklist);
         setRightsGuidance(response.guidance);
         setRightsLoadState("loaded");
-        onRightsChecklistState(
-          response.complete,
-          RIGHTS_ITEMS.some(({ key }) => response.checklist[key] === "failed"),
-        );
       })
       .catch((error: unknown) => {
         if (!active) return;
         setRightsLoadState("error");
         setRightsError(displayError(error, "Could not load label and rights checks. Try again."));
-        onRightsChecklistState(false, false);
       });
 
     return () => {
       active = false;
     };
-  }, [loadAttempt, onRightsChecklistState, projectId]);
+  }, [loadAttempt, projectId]);
 
   useEffect(() => {
     if (currentUserRole !== "admin") {
@@ -1627,10 +1623,6 @@ export default function ReviewReport({
       setApprovalRefresh((current) => current + 1);
       setRightsDirty(false);
       setRightsSaveMessage("Label and rights checks saved.");
-      onRightsChecklistState(
-        response.complete,
-        RIGHTS_ITEMS.some(({ key }) => response.checklist[key] === "failed"),
-      );
     } catch (error) {
       setRightsError(displayError(error, "Could not save label and rights checks. Try again."));
     } finally {
@@ -2506,224 +2498,246 @@ export default function ReviewReport({
   );
   const createdClientReportForJob =
     createdClientReport?.jobId === job?.id ? createdClientReport : null;
+  const summaryWarnings = [
+    ...(notVerifiedChecks.length > 0 ? [formatNotVerifiedChecks(notVerifiedChecks)] : []),
+    ...(job && (!technicalChecksComplete || job.status === "incomplete")
+      ? [`Checks are incomplete. ${verdictExplanation}`]
+      : []),
+  ];
 
   return (
     <div className="review-report">
-      <section className="report-export-toolbar" aria-label="Report export">
-        <div>
-          <strong>{project?.name ?? "Review report"}</strong>
-          <p className="small muted">
-            {projectState === "loading"
-              ? "Loading review context…"
-              : projectState === "error"
-                ? projectError
-                : `${project ? getVideoTypeLabel(project.video_type) : "Video type unavailable"} · ${currentVersion ? `v${currentVersion.asset.version}` : "Video version unavailable"}`}
-          </p>
-          {demoMode && (
-            <p className="small demo-sample-note" role="note">
-              Invented sample report. No real video was uploaded or reviewed.
-            </p>
-          )}
-          {projectState === "error" && (
-            <button type="button" className="btn ghost" onClick={() => setLoadAttempt((value) => value + 1)}>
-              Try again
-            </button>
-          )}
-        </div>
-        {(exportError || pdfExportError) && (
-          <p className="error-message" role="alert">{exportError || pdfExportError}</p>
-        )}
-        <div className="report-export-actions">
+      <ReviewReportHeader
+        title={project?.name ?? "Review report"}
+        version={
+          projectState === "loading"
+            ? "Loading version details…"
+            : `${project ? getVideoTypeLabel(project.video_type) : "Video type unavailable"} · ${
+                currentVersion ? `Version ${currentVersion.asset.version}` : "Video version unavailable"
+              }`
+        }
+        status={reportVerdictTitle}
+        loading={projectState !== "loaded"}
+        error={projectState === "error" ? projectError : ""}
+        demoMode={demoMode}
+        pdfExporting={pdfExporting}
+        onRetry={() => setLoadAttempt((value) => value + 1)}
+        onPrint={() => window.print()}
+        onExportPdf={() => void exportReviewPdf()}
+        onExportJson={() => void exportReviewJson()}
+        onExportCsv={() => void exportReviewCsv()}
+      />
+      {(exportError || pdfExportError) && (
+        <p className="error-message" role="alert">{exportError || pdfExportError}</p>
+      )}
+      {canManageClientLinks && (
+        <div className="report-client-links" aria-label="Read-only client report links">
+          <span className="small muted">Read-only links expire after 7 days.</span>
           <button
             type="button"
             className="btn ghost"
-            disabled={projectState !== "loaded"}
-            onClick={() => window.print()}
+            disabled={clientLinkCreating}
+            onClick={() => void createClientLink()}
           >
-            Print
+            {clientLinkCreating ? "Creating link…" : "Create client link"}
           </button>
-          <button
-            type="button"
-            className="btn ghost"
-            disabled={projectState !== "loaded" || pdfExporting}
-            onClick={() => void exportReviewPdf()}
-          >
-            {pdfExporting ? "Creating PDF…" : "Download PDF"}
-          </button>
-          <button
-            type="button"
-            className="btn ghost"
-            disabled={projectState !== "loaded"}
-            onClick={() => void exportReviewJson()}
-          >
-            Export JSON
-          </button>
-          <button
-            type="button"
-            className="btn ghost"
-            disabled={projectState !== "loaded"}
-            onClick={() => void exportReviewCsv()}
-          >
-            Export CSV
-          </button>
-        </div>
-        {canManageClientLinks && (
-          <div className="report-export-actions" aria-label="Read-only client report links">
-            <span className="small muted">Read-only links expire after 7 days.</span>
+          {activeClientReportLinks.map((link) => (
             <button
               type="button"
               className="btn ghost"
-              disabled={clientLinkCreating}
-              onClick={() => void createClientLink()}
+              key={link.id}
+              disabled={clientLinkBusyId === link.id}
+              onClick={() => void revokeClientLink(link.id)}
             >
-              {clientLinkCreating ? "Creating link…" : "Create client link"}
+              {clientLinkBusyId === link.id ? "Revoking…" : "Revoke link"}
+              {" · "}
+              {new Date(link.expires_at).toLocaleDateString()}
             </button>
-            {activeClientReportLinks.map((link) => (
-              <button
-                type="button"
+          ))}
+          {clientLinksLoading && <span className="small muted">Loading links…</span>}
+          {createdClientReportForJob && (
+            <>
+              <a
                 className="btn ghost"
-                key={link.id}
-                disabled={clientLinkBusyId === link.id}
-                onClick={() => void revokeClientLink(link.id)}
+                href={createdClientReportForJob.url}
+                target="_blank"
+                rel="noreferrer"
               >
-                {clientLinkBusyId === link.id ? "Revoking…" : "Revoke link"}
-                {" · "}
-                {new Date(link.expires_at).toLocaleDateString()}
+                Open client report
+              </a>
+              <button type="button" className="btn ghost" onClick={() => void copyClientLink()}>
+                Copy client link
               </button>
-            ))}
-            {clientLinksLoading && <span className="small muted">Loading links…</span>}
-            {createdClientReportForJob && (
-              <>
-                <a
-                  className="btn ghost"
-                  href={createdClientReportForJob.url}
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  Open client report
-                </a>
-                <button type="button" className="btn ghost" onClick={() => void copyClientLink()}>
-                  Copy client link
-                </button>
-              </>
-            )}
-            {clientLinkError && <span className="error-message" role="alert">{clientLinkError}</span>}
-            {clientLinkMessage && <span className="small muted" role="status">{clientLinkMessage}</span>}
-          </div>
-        )}
-      </section>
-
-      {project?.video_type === "feature_film" && (
-        <FilmReviewPanel
-          projectId={project.id}
-          currentUserRole={currentUserRole}
-          demoMode={demoMode}
-          reviewMode={job?.review_mode}
-          technicalStatus={job?.technical_status ?? "incomplete"}
-        />
+            </>
+          )}
+          {clientLinkError && <span className="error-message" role="alert">{clientLinkError}</span>}
+          {clientLinkMessage && <span className="small muted" role="status">{clientLinkMessage}</span>}
+        </div>
       )}
+      <ReviewSummaryRow
+        mustFix={counts.must_fix}
+        shouldFix={counts.should_fix}
+        canAccept={counts.can_accept}
+        score={
+          job?.review_mode === "film"
+            ? "No aggregate score"
+            : creativeAssessment?.score === null || creativeAssessment?.score === undefined
+              ? "Not scored"
+              : `${creativeAssessment.score.toFixed(1)} / 100`
+        }
+        coverage={
+          creativeAssessment
+            ? `${creativeAssessment.coverage.percent.toFixed(1)}%`
+            : job?.review_mode === "film"
+              ? "Scene review"
+              : "Unavailable"
+        }
+        warnings={summaryWarnings}
+      />
+      <div className="report-main-grid">
+        <aside className="report-player-column" aria-label="Video and timeline">
+          {playerPanel}
+          <section className="report-timeline" aria-label="Video timeline">
+            <div className="section-heading">
+              <h2 className="section-title">Finding timeline</h2>
+              {timelineDuration !== null && Number.isFinite(timelineDuration) && (
+                <span className="small muted">{timelineDuration.toFixed(2)}s</span>
+              )}
+            </div>
+            {sortedFindings.length === 0 ? (
+              <p className="small muted">
+                {findingsLoaded
+                  ? "No findings are available to mark on the timeline."
+                  : "Timeline markers will appear when findings are available."}
+              </p>
+            ) : timelineDuration && timelineDuration > 0 ? (
+              <TimelineMarkerTrack
+                duration={timelineDuration}
+                label="Finding positions in the video"
+                markers={sortedFindings.flatMap((finding) => {
+                  const start = findingStart(finding);
+                  return start === null ? [] : [{
+                    id: finding.id,
+                    time: start,
+                    tone: finding.severity,
+                    label: `${finding.severity.replaceAll("_", " ")} · ${start.toFixed(2)}s`,
+                    detail: finding.title,
+                    onSelect: () => {
+                      onSeek(start);
+                      onFindingSelected(finding.id);
+                    },
+                  }];
+                })}
+              />
+            ) : (
+              <p className="small muted">The video duration is not available, so timeline positions cannot be shown.</p>
+            )}
+          </section>
+        </aside>
+        <ReviewFindingCards
+          findings={sortedFindings}
+          onSeek={onSeek}
+          onFindingSelected={onFindingSelected}
+        />
+      </div>
+      <nav className="report-tabs" role="tablist" aria-label="Report details">
+        <button
+          id="report-tab-checked"
+          type="button"
+          role="tab"
+          aria-selected={activeReportTab === "checked"}
+          aria-controls="report-panel-checked"
+          onClick={() => setActiveReportTab("checked")}
+        >
+          What was checked
+        </button>
+        <button
+          id="report-tab-project"
+          type="button"
+          role="tab"
+          aria-selected={activeReportTab === "project"}
+          aria-controls="report-panel-project"
+          onClick={() => setActiveReportTab("project")}
+        >
+          Project details
+        </button>
+        <button
+          id="report-tab-versions"
+          type="button"
+          role="tab"
+          aria-selected={activeReportTab === "versions"}
+          aria-controls="report-panel-versions"
+          onClick={() => setActiveReportTab("versions")}
+        >
+          Versions
+        </button>
+      </nav>
+      <div
+        className="report-tab-panel"
+        id="report-panel-checked"
+        role="tabpanel"
+        aria-labelledby="report-tab-checked"
+        hidden={activeReportTab !== "checked"}
+      >
+          {project?.video_type === "feature_film" && (
+            <FilmReviewPanel
+              projectId={project.id}
+              currentUserRole={currentUserRole}
+              demoMode={demoMode}
+              reviewMode={job?.review_mode}
+              technicalStatus={job?.technical_status ?? "incomplete"}
+            />
+          )}
 
-      <section className="report-verdict" aria-label="Review status">
-        <div>
-          <span className="small muted">Review status</span>
-          <h3>{reportVerdictTitle}</h3>
-          <p>
-            {approval
-              ? "Human approval is recorded for this video version."
-              : verdictExplanation}
-          </p>
-          <p className="verdict-human-rule">
-            {job?.review_mode === "film"
-              ? "A person decides each scene and the final master; no aggregate score is calculated."
-              : "A score never approves a video. A person decides."}
-          </p>
-          {notVerifiedChecks.length > 0 && (
-            <p className="not-verified-status" role="note">
-              {formatNotVerifiedChecks(notVerifiedChecks)}
-            </p>
-          )}
-          {approval && (
-            <p className="review-approval-status" role="status">
-              Approved by {approval.reviewer_name ?? approval.reviewer_email ?? approval.reviewer_id} on{" "}
-              {new Date(approval.approved_at).toLocaleString()}
-              {" "}for version {approval.asset_version}.
-            </p>
-          )}
-          {approvalState === "error" && (
-            <p className="error-message" role="alert">
-              {approvalError}{" "}
-              <button
-                type="button"
-                className="btn ghost"
-                onClick={() => setApprovalRefresh((value) => value + 1)}
-              >
-                Retry
-              </button>
-            </p>
-          )}
-          {reviewState === "Ready for human approval" &&
-            ["admin", "creative_director"].includes(currentUserRole ?? "") &&
-            !approval &&
-            approvalState !== "error" && (
-            <button
-              type="button"
-              className="btn primary"
-              disabled={demoMode || approvalSaving || approvalState !== "loaded"}
-              onClick={approveCurrentReview}
-            >
-              {demoMode ? "Not available in demo" : approvalSaving ? "Saving approval…" : "Approve"}
-            </button>
-          )}
-        </div>
-        <div className="verdict-summary">
-          <dl className="verdict-metrics" aria-label="Review summary metrics">
+          <section className="report-verdict" aria-label="Human decision">
             <div>
-              <dt>Technical status</dt>
-              <dd>{job?.technical_status ?? "incomplete"}</dd>
-              <span>What the file and media checks found.</span>
+              <h2 className="section-title">Human decision</h2>
+              <p>
+                {approval
+                  ? "Human approval is recorded for this video version."
+                  : verdictExplanation}
+              </p>
+              <p className="verdict-human-rule">
+                {job?.review_mode === "film"
+                  ? "A person decides each scene and the final master; no aggregate score is calculated."
+                  : "A score never approves a video. A person decides."}
+              </p>
+              {approval && (
+                <p className="review-approval-status" role="status">
+                  Approved by {approval.reviewer_name ?? approval.reviewer_email ?? approval.reviewer_id} on{" "}
+                  {new Date(approval.approved_at).toLocaleString()}
+                  {" "}for version {approval.asset_version}.
+                </p>
+              )}
+              {approvalState === "error" && (
+                <p className="error-message" role="alert">
+                  {approvalError}{" "}
+                  <button
+                    type="button"
+                    className="btn ghost"
+                    onClick={() => setApprovalRefresh((value) => value + 1)}
+                  >
+                    Retry
+                  </button>
+                </p>
+              )}
+              {reviewState === "Ready for human approval" &&
+                ["admin", "creative_director"].includes(currentUserRole ?? "") &&
+                !approval &&
+                approvalState !== "error" && (
+                <button
+                  type="button"
+                  className="btn primary"
+                  disabled={demoMode || approvalSaving || approvalState !== "loaded"}
+                  onClick={approveCurrentReview}
+                >
+                  {demoMode ? "Not available in demo" : approvalSaving ? "Saving approval…" : "Approve"}
+                </button>
+              )}
             </div>
-            <div>
-              <dt>Audience risk</dt>
-              <dd>{job?.audience_risk ?? "not_assessed"}</dd>
-              <span>Based on recorded label, rights, claim, or sensitivity findings.</span>
-            </div>
-            {job?.review_mode !== "film" && <div>
-              <dt>Purpose-fit score</dt>
-              <dd>
-                {creativeAssessment?.score === null || creativeAssessment?.score === undefined
-                  ? "Not scored"
-                  : `${creativeAssessment.score.toFixed(1)} / 100`}
-              </dd>
-              <span>A purpose-fit score, not approval.</span>
-            </div>}
-            <div>
-              <dt>How much was checked</dt>
-              <dd>
-                {creativeAssessment
-                  ? `${creativeAssessment.coverage.percent.toFixed(1)}%`
-                  : "Unavailable"}
-              </dd>
-              <span>How much of the applicable review was covered.</span>
-            </div>
-          </dl>
-          <dl className="finding-counts" aria-label="Finding counts">
-            <div className="must-fix">
-              <dt>Must fix</dt>
-              <dd>{counts.must_fix}</dd>
-            </div>
-            <div className="should-fix">
-              <dt>Should fix</dt>
-              <dd>{counts.should_fix}</dd>
-            </div>
-            <div className="can-accept">
-              <dt>Can accept</dt>
-              <dd>{counts.can_accept}</dd>
-            </div>
-          </dl>
-        </div>
-      </section>
+          </section>
 
-      <section className="report-honesty" aria-label="What was and was not checked">
+          <section className="report-honesty" aria-label="What was and was not checked">
         <div className="section-heading">
           <h3 className="section-title">What was and was not checked</h3>
           <span className="small muted">Honest limits</span>
@@ -2736,7 +2750,7 @@ export default function ReviewReport({
                 .filter((check) => check.status === "complete")
                 .map((check) => (
                   <li key={check.check_id}>
-                    {check.check_id.replaceAll("_", " ")}
+                    {formatCheckLabel(check.check_id)}
                   </li>
                 )) ?? []}
               {!job?.check_results_json.some((check) => check.status === "complete") && (
@@ -2751,7 +2765,7 @@ export default function ReviewReport({
                 .filter((check) => check.status !== "complete")
                 .map((check) => (
                   <li key={check.check_id}>
-                    {check.check_id.replaceAll("_", " ")}
+                    {formatCheckLabel(check.check_id)}
                   </li>
                 )) ?? []}
               {!job?.check_results_json.some((check) => check.status !== "complete") && (
@@ -2767,48 +2781,6 @@ export default function ReviewReport({
             </p>
           </div>
         </div>
-      </section>
-
-      <section className="report-timeline" aria-label="Video timeline">
-        <div className="section-heading">
-          <h3 className="section-title">Video timeline</h3>
-          {timelineDuration !== null && Number.isFinite(timelineDuration) && (
-            <span className="small muted">{timelineDuration.toFixed(2)}s</span>
-          )}
-        </div>
-        {sortedFindings.length === 0 ? (
-          <p className="small muted">
-            {findingsLoaded
-              ? "No findings are available to mark on the timeline."
-              : "Timeline markers will appear when findings are available."}
-          </p>
-        ) : timelineDuration && timelineDuration > 0 ? (
-          <div className="timeline-track" aria-label="Finding positions in the video">
-            {sortedFindings.map((finding) => {
-              const start = findingStart(finding);
-              if (start === null) return null;
-              const position = Math.min(100, Math.max(0, (start / timelineDuration) * 100));
-              return (
-                <button
-                  type="button"
-                  key={finding.id}
-                  className={`timeline-marker ${finding.severity}`}
-                  style={{ left: `${position}%` }}
-                  aria-label={`${finding.severity.replaceAll("_", " ")} finding at ${start.toFixed(2)} seconds: ${finding.title}`}
-                  title={`${finding.severity.replaceAll("_", " ")} · ${start.toFixed(2)}s`}
-                  onClick={() => {
-                    onSeek(start);
-                    onFindingSelected(finding.id);
-                  }}
-                >
-                  <span>{finding.severity.replaceAll("_", " ")} · {start.toFixed(2)}s</span>
-                </button>
-              );
-            })}
-          </div>
-        ) : (
-          <p className="small muted">The video duration is not available, so timeline positions cannot be shown.</p>
-        )}
       </section>
 
       <section className="report-findings" aria-label="Findings">
@@ -3269,24 +3241,24 @@ export default function ReviewReport({
         <div className="check-card-grid">
           {[
             {
-              title: "Technical Quality",
+              title: "Technical quality",
               state: technicalState,
               detail: `${job?.check_results_json.filter((check) => REQUIRED_CHECKS.includes(check.check_id) && check.status === "complete").length ?? 0} of ${REQUIRED_CHECKS.length} technical checks complete.`,
             },
             {
-              title: "Visual Consistency",
+              title: "Visual consistency",
               state: visualState,
               detail: visualCheck?.message ?? "Visual frame review is not available.",
             },
             {
-              title: "Full-video Review",
+              title: "Full-video review",
               state: fullVideoState,
               detail:
                 getCheck(job, "order_of_events")?.message ??
                 "Order-of-events review has not run.",
             },
             {
-              title: "Creative Effectiveness",
+              title: "Creative effectiveness",
               state: creativeState,
               detail: creativeCheck?.message ?? "Complete-video creative assessment has not run.",
             },
@@ -3392,7 +3364,7 @@ export default function ReviewReport({
             <ul className="check-detail-list">
               {job.check_results_json.map((check) => (
                 <li key={check.check_id}>
-                  <strong>{check.check_id.replaceAll("_", " ")}</strong>
+                  <strong>{formatCheckLabel(check.check_id)}</strong>
                   <span className={`check-state ${check.status === "complete" ? "checked" : "incomplete"}`}>
                     {check.status === "complete" ? "Checked" : "Incomplete"}
                   </span>
@@ -3454,13 +3426,13 @@ export default function ReviewReport({
       {job?.review_mode !== "film" && (
       <section className="report-rubric creative-effectiveness" aria-label="Creative effectiveness">
         <div className="section-heading">
-          <h3 className="section-title">Creative Effectiveness</h3>
+          <h3 className="section-title">Creative effectiveness</h3>
           <span className={`check-state ${checkStateClass(creativeState)}`}>{creativeState}</span>
         </div>
         <p className="small muted">
           {videoType === "meta_ad"
-            ? `Meta ad · Objective: ${project?.objective ?? "unavailable"} · Active profile: ${getMetaObjectiveProfile(project?.objective ?? "", creativeAssessment?.objective_profile ?? null)} · Section ${CREATIVE_SECTION_BY_VIDEO_TYPE[videoType]}`
-            : `${getVideoTypeLabel(videoType)} · Section ${CREATIVE_SECTION_BY_VIDEO_TYPE[videoType]}`}
+            ? `Meta ad · Objective: ${project?.objective ?? "unavailable"} · Active profile: ${getMetaObjectiveProfile(project?.objective ?? "", creativeAssessment?.objective_profile ?? null)}`
+            : `${getVideoTypeLabel(videoType)} · Purpose-fit rubric`}
         </p>
         {SECTION_3_SEVERITY_COLUMN[videoType] && (
           <p className="small muted">
@@ -3820,6 +3792,23 @@ export default function ReviewReport({
         )}
       </section>
 
+      </div>
+      <div
+        className="report-tab-panel"
+        id="report-panel-project"
+        role="tabpanel"
+        aria-labelledby="report-tab-project"
+        hidden={activeReportTab !== "project"}
+      >
+          {projectDetails}
+      </div>
+      <div
+        className="report-tab-panel"
+        id="report-panel-versions"
+        role="tabpanel"
+        aria-labelledby="report-tab-versions"
+        hidden={activeReportTab !== "versions"}
+      >
       <section className="report-versions" aria-label="Version history">
         <div className="section-heading">
           <h3 className="section-title">Version history</h3>
@@ -4529,6 +4518,7 @@ export default function ReviewReport({
       <p className="report-disclaimer">
         This report is informational only. The tool does not approve a video or provide legal advice. A human reviewer decides; counsel must confirm legal applicability.
       </p>
+      </div>
     </div>
   );
 }

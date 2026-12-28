@@ -15,10 +15,10 @@ const baseInput = {
   creativeStopHold: false,
   notVerifiedChecks: [],
   labelRightsComplete: false,
-  labelRightsFailed: true,
+  labelRightsFailed: false,
 };
 
-test("quick scans always remain labelled as triage, even with other blockers", () => {
+test("quick scans remain labelled as triage when no overriding blocker exists", () => {
   assert.equal(
     deriveReviewStatus({ ...baseInput, reviewMode: "quick_scan" }),
     "Triage only (not a release certificate)",
@@ -27,6 +27,30 @@ test("quick scans always remain labelled as triage, even with other blockers", (
     deriveModeSpecificReviewStatus("quick_scan", "pass", null),
     "Triage only (not a release certificate)",
   );
+});
+
+test("rights failures, failed or cancelled jobs, and must-fix findings outrank mode labels", () => {
+  const modeInputs = [
+    { reviewMode: "quick_scan" },
+    { reviewMode: "delivery_qc", deliveryQcState: "pass" },
+    { reviewMode: "film", technicalStatus: "pass" },
+  ];
+  const blockers = [
+    { labelRightsFailed: true, expected: "Stop / hold" },
+    { jobStatus: "failed", expected: "Checks failed" },
+    { jobStatus: "cancelled", expected: "Cancelled" },
+    { mustFixCount: 1, expected: "Fix first" },
+  ];
+
+  for (const mode of modeInputs) {
+    for (const blocker of blockers) {
+      assert.equal(
+        deriveReviewStatus({ ...baseInput, ...mode, ...blocker }),
+        blocker.expected,
+        `${JSON.stringify(mode)} with ${JSON.stringify(blocker)}`,
+      );
+    }
+  }
 });
 
 test("delivery status follows the pinned-profile result and defaults to incomplete", () => {
