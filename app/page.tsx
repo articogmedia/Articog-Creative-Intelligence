@@ -182,7 +182,11 @@ function StatusBadge({ status }: { status: ReviewStatus }) {
     Loading: "loading",
   }[status];
 
-  return <span className={`status ${statusClass}`}>{status}</span>;
+  return (
+    <span className={`status ${statusClass}${status === "Review incomplete" ? " review-incomplete" : ""}`}>
+      {status}
+    </span>
+  );
 }
 
 function mapProjectStatus(project: ProjectListItem): ReviewStatus {
@@ -770,28 +774,28 @@ export default function Home() {
     icon: LucideIcon;
   }[] = [
     {
-      label: "Reviews run",
+      label: "Videos reviewed",
       value: projectSummary?.total_reviews,
       filter: "all",
-      note: "Across this workspace",
+      note: "In this workspace",
       icon: FileVideo,
     },
     {
-      label: "Open must-fix",
+      label: "Serious problems",
       value: projectSummary?.must_fix_findings,
       filter: "must-fix",
-      note: "Requires attention before a decision",
+      note: "Fix these before publishing",
       icon: ScanEye,
     },
     {
-      label: "Awaiting human approval",
+      label: "Waiting for approval",
       value: projectSummary?.ready_for_review,
       filter: "ready",
-      note: "A score never approves a video",
+      note: "A person makes the final decision",
       icon: ShieldCheck,
     },
     {
-      label: "Checks incomplete",
+      label: "Unfinished checks",
       value: projectSummary
         ? reviews.filter((review) =>
             [
@@ -803,7 +807,7 @@ export default function Home() {
           ).length
         : undefined,
       filter: "incomplete",
-      note: "A missing required check blocks readiness",
+      note: "These videos are not ready yet",
       icon: CircleAlert,
     },
   ];
@@ -1184,15 +1188,37 @@ export default function Home() {
               <section className="card pipeline-card" aria-label="How it works">
                 <h2 className="section-title">How it works</h2>
                 <ol className="pipeline-list">
-                  {["Upload a video", "We check it", "Fix problems", "A person approves"].map((label, index) => (
-                    <li className="pipeline-stage" key={label}>
+                  {[
+                    {
+                      title: "Upload a video",
+                      description: "Add your video and choose its type.",
+                    },
+                    {
+                      title: "We check it",
+                      description:
+                        "File: size, picture and sound. Mistakes: faces, products and text. Purpose: does it meet its goal?",
+                    },
+                    {
+                      title: "Fix problems",
+                      description: "See what is wrong, when, and how to fix it.",
+                    },
+                    {
+                      title: "A person approves",
+                      description: "A score never approves a video.",
+                    },
+                  ].map(({ title, description }, index) => (
+                    <li className="pipeline-stage" key={title}>
                       <span className="pipeline-number">{index + 1}</span>
                       <div className="pipeline-copy">
-                        <strong className="pipeline-title">{label}</strong>
+                        <strong className="pipeline-title">{title}</strong>
+                        <p className="small muted">{description}</p>
                       </div>
                     </li>
                   ))}
                 </ol>
+                <p className="pipeline-note small muted">
+                  Checks depend on video type and review settings. The report shows which checks ran or were incomplete.
+                </p>
               </section>
             </div>
             {currentUser?.role === "admin" && <AdminAuditLog />}
