@@ -93,18 +93,18 @@ export function deriveModeSpecificReviewStatus(
 export function deriveReviewStatus(input: ReviewStatusInput): ReviewStatus {
   if (!input.jobStatus) return "Not started";
   if (input.jobStatus === "queued" || input.jobStatus === "running") return "In Progress";
+  if (input.labelRightsFailed) return "Stop / hold";
+  if (input.jobStatus === "failed") return "Checks failed";
+  if (input.jobStatus === "cancelled") return "Cancelled";
+  if ((input.mustFixCount ?? 0) > 0) return "Fix first";
+  if (input.jobStatus === "incomplete") return "Review incomplete";
   const modeSpecificStatus = deriveModeSpecificReviewStatus(
     input.reviewMode,
     input.technicalStatus,
     input.deliveryQcState,
   );
   if (modeSpecificStatus) return modeSpecificStatus;
-  if (input.labelRightsFailed) return "Stop / hold";
-  if (input.jobStatus === "failed") return "Checks failed";
-  if (input.jobStatus === "incomplete") return "Review incomplete";
-  if (input.jobStatus === "cancelled") return "Cancelled";
   if (input.technicalStatus === "fail") return "Fix first";
-  if ((input.mustFixCount ?? 0) > 0) return "Fix first";
   if (input.creativeStopHold) return "Stop / hold";
   if (input.technicalStatus === "incomplete") return "Review incomplete";
   if (input.notVerifiedChecks.length > 0) return "Review incomplete";

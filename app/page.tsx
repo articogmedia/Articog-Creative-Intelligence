@@ -26,6 +26,7 @@ import AdminAuditLog from "./components/AdminAuditLog";
 import RubricEditor from "./components/RubricEditor";
 import DeliveryProfileEditor from "./components/DeliveryProfileEditor";
 import FindingThumbnail from "./components/FindingThumbnail";
+import TimelineMarkerTrack from "./components/TimelineMarkerTrack";
 import {
   getCurrentUser,
   getUserRoleLabel,
@@ -290,8 +291,8 @@ function ReviewTable({
   }
 
   return (
-    <div className="table-scroll" role="region" aria-label="Reviews" tabIndex={0}>
-      <table className="table">
+    <div className="table-scroll recent-review-table-scroll" role="region" aria-label="Reviews" tabIndex={0}>
+      <table className="table recent-review-table">
         <thead>
           <tr>
             <th>Name</th>
@@ -449,12 +450,6 @@ export default function Home() {
   >("loading");
   const [detailVersionsError, setDetailVersionsError] = useState("");
   const [detailFindings, setDetailFindings] = useState<FindingResponse[]>([]);
-  const [detailRightsComplete, setDetailRightsComplete] = useState(false);
-  const [detailRightsFailed, setDetailRightsFailed] = useState(false);
-  const handleRightsChecklistState = useCallback((complete: boolean, failed: boolean) => {
-    setDetailRightsComplete(complete);
-    setDetailRightsFailed(failed);
-  }, []);
   const [findingsLoaded, setFindingsLoaded] = useState(false);
   const [detailError, setDetailError] = useState("");
   const [detailRetry, setDetailRetry] = useState(0);
@@ -645,8 +640,6 @@ export default function Home() {
     if (page !== "Review Details" || !selectedJobId) {
       setDetailJob(null);
       setDetailFindings([]);
-      setDetailRightsComplete(false);
-      setDetailRightsFailed(false);
       setFindingsLoaded(false);
       setDetailError("");
       setSelectedFindingId(null);
@@ -658,8 +651,6 @@ export default function Home() {
     let timer: ReturnType<typeof setTimeout> | undefined;
     setDetailJob(null);
     setDetailFindings([]);
-    setDetailRightsComplete(false);
-    setDetailRightsFailed(false);
     setFindingsLoaded(false);
     setDetailError("");
     setSelectedFindingId(null);
@@ -730,77 +721,12 @@ export default function Home() {
     };
   }, [demoMode, page, detailJob?.main_asset_id]);
 
-  const detailCheckStatuses = Object.fromEntries(
-    (detailJob?.check_results_json ?? []).map((check) => [check.check_id, check.status]),
-  );
-  const detailCreativeCheck = detailJob?.check_results_json.find(
-    (check) => check.check_id === "creative_effectiveness",
-  );
   const attentionRiskCheck = detailJob?.check_results_json.find(
     (check) => check.check_id === "attention_risk",
   );
   const estimatedAttentionNotes = parseEstimatedAttentionNotes(
     attentionRiskCheck?.measured_values,
   );
-  const creativeMeasuredValues = detailCreativeCheck?.measured_values;
-  const creativeCoverageValue =
-    typeof creativeMeasuredValues === "object" && creativeMeasuredValues !== null &&
-    "coverage" in creativeMeasuredValues
-      ? creativeMeasuredValues.coverage
-      : null;
-  const detailCreativeCoverage =
-    typeof creativeCoverageValue === "object" && creativeCoverageValue !== null &&
-    "percent" in creativeCoverageValue && typeof creativeCoverageValue.percent === "number"
-      ? creativeCoverageValue.percent
-      : null;
-  const detailCreativeScoreAvailable =
-    typeof creativeMeasuredValues === "object" &&
-    creativeMeasuredValues !== null &&
-    "score" in creativeMeasuredValues &&
-    typeof creativeMeasuredValues.score === "number";
-  const detailCreativeStopHold =
-    typeof creativeMeasuredValues === "object" && creativeMeasuredValues !== null &&
-    "stop_hold_flags" in creativeMeasuredValues &&
-    Array.isArray(creativeMeasuredValues.stop_hold_flags) &&
-    creativeMeasuredValues.stop_hold_flags.length > 0;
-  const detailNotVerifiedChecks = (detailJob?.check_results_json ?? [])
-    .filter((check) =>
-      (
-        check.check_id.startsWith("visual_") &&
-        typeof check.measured_values.verification_status === "string" &&
-        check.measured_values.verification_status === "not_verified"
-      ) ||
-      (
-        ["speech_transcription", "on_screen_text"].includes(check.check_id) &&
-        check.measured_values.human_verification_required === true
-      ),
-    )
-    .map((check) => check.check_id);
-  const detailMustFixCount = detailFindings.filter(
-    (finding) =>
-      finding.severity === "must_fix" &&
-      finding.review_status !== "rejected" &&
-      finding.review_status !== "intentional",
-  ).length;
-  const detailStatus: ReviewStatus = !detailJob && selectedReview?.latestJobId
-    ? "Loading"
-    : deriveReviewStatus({
-        jobStatus: detailJob?.status ?? null,
-        reviewMode: detailJob?.review_mode,
-        deliveryQcState: detailJob?.delivery_qc_state,
-        requiresSafeZone: selectedReview?.type === "meta_ad",
-        technicalStatus:
-          detailJob?.technical_status ?? selectedReview?.technicalStatus,
-        mustFixCount: findingsLoaded ? detailMustFixCount : selectedReview?.mustFixCount ?? null,
-        checkStatuses: detailCheckStatuses,
-        creativeCoverage: detailCreativeCoverage,
-        creativeScoreAvailable: detailCreativeScoreAvailable,
-        creativeStopHold: detailCreativeStopHold,
-        notVerifiedChecks: detailNotVerifiedChecks,
-        labelRightsComplete: detailRightsComplete,
-        labelRightsFailed: detailRightsFailed,
-      });
-
   const pageTitle: Record<Page, string> = {
     Dashboard: "Your creative quality, at a glance",
     "New Review": "New review",
@@ -1142,7 +1068,7 @@ export default function Home() {
           <p className="error-message" role="alert">{accountError || logoutError}</p>
         )}
 
-        {page === "Dashboard" ? (
+        {page !== "Review Details" && (page === "Dashboard" ? (
           <div className="heading-row dashboard-heading-row">
             <div className="heading-copy">
               <div className="eyebrow">Creative intelligence workspace</div>
@@ -1164,11 +1090,6 @@ export default function Home() {
                   Find a project, see its latest status and open the review.
                 </p>
               )}
-              {page === "Review Details" && (
-                <p className="page-purpose">
-                  Project context, people, versions and the latest review in one place.
-                </p>
-              )}
               {page === "Rubrics" && (
                 <p className="page-purpose">
                   Adjust rubric weights and publish a new version without changing existing reviews.
@@ -1186,7 +1107,7 @@ export default function Home() {
               </button>
             )}
           </div>
-        )}
+        ))}
 
         {page === "Dashboard" && (
           <div className="dashboard-page">
@@ -1354,238 +1275,7 @@ export default function Home() {
             ) : !projectsLoaded ? (
               <p className="small muted" role="status">Loading review…</p>
             ) : selectedReview ? (
-              <>
-                <div className="detail-heading">
-                  <div>
-                    <h2 className="section-title detail-title">{selectedReview.name}</h2>
-                    <p className="small muted">{selectedReview.type}</p>
-                  </div>
-                  <div className="detail-status-stack">
-                    <StatusBadge status={detailStatus} />
-                    {detailNotVerifiedChecks.length > 0 && (
-                      <span className="not-verified-status" role="note">
-                        {formatNotVerifiedChecks(detailNotVerifiedChecks)}
-                      </span>
-                    )}
-                  </div>
-                </div>
-                <section className="project-detail-summary" aria-label="Project overview">
-                  <div className="section-heading">
-                    <div>
-                      <h3 className="section-title">Project overview</h3>
-                      <p className="small muted">
-                        Project context, people involved and the current version.
-                      </p>
-                    </div>
-                    <StatusBadge status={detailStatus} />
-                  </div>
-                  {detailProjectState === "loading" ? (
-                    <p className="small muted" role="status">Loading project details…</p>
-                  ) : detailProjectState === "error" ? (
-                    <div className="error-message" role="alert">
-                      <p>{detailProjectError}</p>
-                      <button
-                        type="button"
-                        className="btn ghost"
-                        onClick={() => setLoadAttempt((attempt) => attempt + 1)}
-                      >
-                        Try again
-                      </button>
-                    </div>
-                  ) : (
-                    <div className="project-overview-grid">
-                      <dl className="project-context-list">
-                        <div>
-                          <dt>Objective</dt>
-                          <dd>{detailProject?.objective ?? "Unavailable"}</dd>
-                        </div>
-                        <div>
-                          <dt>Audience</dt>
-                          <dd>{detailProject?.audience ?? "Unavailable"}</dd>
-                        </div>
-                        <div>
-                          <dt>Platform and placement</dt>
-                          <dd>{detailProject?.platform_placement ?? "Unavailable"}</dd>
-                        </div>
-                        <div>
-                          <dt>Territory</dt>
-                          <dd>{detailProject?.territory ?? "Unavailable"}</dd>
-                        </div>
-                        <div>
-                          <dt>Language</dt>
-                          <dd>{detailProject?.language ?? "Unavailable"}</dd>
-                        </div>
-                        <div>
-                          <dt>Production stage</dt>
-                          <dd>{detailProject?.production_stage ?? "Unavailable"}</dd>
-                        </div>
-                      </dl>
-                      <div className="project-people-card">
-                        <span className="small muted">People involved</span>
-                        <strong>
-                          {currentUser
-                            ? `${currentUser.display_name} · ${getUserRoleLabel(currentUser.role)}`
-                            : "Workspace account unavailable"}
-                        </strong>
-                        <p>
-                          A person makes the final decision. Automated checks do not approve
-                          the video.
-                        </p>
-                      </div>
-                      <div className="project-version-summary">
-                        <span className="small muted">Versions</span>
-                        {detailVersionsState === "loading" ? (
-                          <p role="status">Loading version history…</p>
-                        ) : detailVersionsState === "error" ? (
-                          <p className="error-message" role="alert">{detailVersionsError}</p>
-                        ) : (
-                          <>
-                            <strong>
-                              {detailVersionHistory?.versions.length ?? 0}{" "}
-                              {detailVersionHistory?.versions.length === 1 ? "version" : "versions"}
-                            </strong>
-                            <p>
-                              {latestDetailVersion
-                                ? `Latest: v${latestDetailVersion.asset.version} · ${latestDetailVersion.asset.original_filename}`
-                                : "No video versions are available."}
-                            </p>
-                          </>
-                        )}
-                      </div>
-                    </div>
-                  )}
-                </section>
-                {detailError && <p className="error-message" role="alert">{detailError}</p>}
-
-                <section className="video-section" aria-label="Review video">
-                  <h3 className="section-title">Video</h3>
-                  {videoUrl ? (
-                    <video
-                      ref={videoRef}
-                      className="review-video"
-                      src={videoUrl}
-                      controls
-                      playsInline
-                      preload="metadata"
-                      onLoadedMetadata={applyPendingSeek}
-                      onDurationChange={() => {
-                        const duration = videoRef.current?.duration;
-                        if (duration && Number.isFinite(duration)) setVideoDuration(duration);
-                      }}
-                      onError={() => setVideoError("Could not play the video. Refresh the review and try again.")}
-                    />
-                  ) : videoError ? (
-                    <p className="error-message" role="alert">{videoError}</p>
-                  ) : (
-                    <p className="small muted" role="status">
-                      {detailJob || selectedReview.latestJobId
-                        ? "Loading video…"
-                        : "No video is available because this review has not been submitted."}
-                    </p>
-                  )}
-                  {videoError && videoUrl && <p className="error-message" role="alert">{videoError}</p>}
-                </section>
-
-                <section
-                  className="estimated-attention-timeline"
-                  aria-label="Estimated attention timeline"
-                >
-                  <h3 className="section-title">Estimated attention timeline</h3>
-                  <p className="small muted">
-                    Estimated interest-risk markers from the existing attention-risk notes.
-                    This is qualitative, not a virality score, probability or view prediction.
-                  </p>
-                  {estimatedAttentionNotes.length > 0 && videoDuration ? (
-                    <>
-                      <div className="attention-timeline-line" aria-label="Estimated attention markers">
-                        {estimatedAttentionNotes.map((note, index) => {
-                          const position = Math.max(
-                            0,
-                            Math.min(100, (note.start_seconds / videoDuration) * 100),
-                          );
-                          return (
-                            <button
-                              type="button"
-                              className={`attention-timeline-marker ${note.assessment}`}
-                              style={{ left: `${position}%` }}
-                              key={`${note.dimension}-${note.start_seconds}-${index}`}
-                              onClick={() => seekToFinding(note.start_seconds)}
-                              aria-label={`${note.dimension.replaceAll("_", " ")} at ${note.start_seconds.toFixed(2)} seconds: ${note.observation}`}
-                            >
-                              <span>{note.dimension === "share_rewatch" ? "Share / rewatch" : note.dimension.replaceAll("_", " ")}</span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                      <ul className="attention-timeline-reasons">
-                        {estimatedAttentionNotes.map((note, index) => (
-                          <li key={`${note.dimension}-${note.start_seconds}-${index}`}>
-                            <button
-                              type="button"
-                              className="finding-time-button"
-                              onClick={() => seekToFinding(note.start_seconds)}
-                            >
-                              {note.start_seconds.toFixed(2)}–{note.end_seconds.toFixed(2)}s
-                            </button>
-                            <span>{note.observation}</span>
-                          </li>
-                        ))}
-                      </ul>
-                    </>
-                  ) : (
-                    <p className="small muted">
-                      No estimated attention timeline is available yet.
-                    </p>
-                  )}
-                </section>
-
-                {findingsLoaded && selectedFinding && (
-                  <section className="selected-finding-panel" aria-label="Selected finding">
-                    <div className="selected-finding-frame">
-                      <FindingThumbnail
-                        src={videoUrl}
-                        seconds={selectedFinding.evidence[0]?.start_seconds ?? null}
-                        title={selectedFinding.title}
-                      />
-                    </div>
-                    <div className="selected-finding-content">
-                      <div className="selected-finding-meta">
-                        <span className={`finding-severity ${selectedFinding.severity}`}>
-                          {selectedFinding.severity.replaceAll("_", " ")}
-                        </span>
-                        <span className="small muted">
-                          {selectedFinding.evidence[0]
-                            ? `${selectedFinding.evidence[0].start_seconds.toFixed(2)}–${selectedFinding.evidence[0].end_seconds.toFixed(2)}s`
-                            : "Timestamp unavailable"}
-                        </span>
-                        {Number.isFinite(selectedFinding.confidence) && (
-                          <span className="small muted">
-                            Confidence: {Math.round(selectedFinding.confidence * 100)}%
-                          </span>
-                        )}
-                      </div>
-                      <h2>{selectedFinding.title}</h2>
-                      <p>{selectedFinding.description}</p>
-                      <p><strong>Suggested fix:</strong> {selectedFinding.suggested_fix || "Unavailable."}</p>
-                      {selectedFinding.evidence.length > 0 ? (
-                        <ul className="finding-evidence">
-                          {selectedFinding.evidence.map((evidence) => (
-                            <li key={evidence.id ?? `${selectedFinding.id}-${evidence.start_seconds}`}>
-                              {evidence.start_seconds.toFixed(2)}–{evidence.end_seconds.toFixed(2)}s · Class {evidence.evidence_class}:{" "}
-                              {evidence.quote_or_observation}
-                            </li>
-                          ))}
-                        </ul>
-                      ) : (
-                        <p className="small muted">Evidence is unavailable for this finding.</p>
-                      )}
-                    </div>
-                  </section>
-                )}
-
-                <p className="result-message" role="status">{checkStateMessage}</p>
-
-                <ReviewReport
+              <ReviewReport
                   projectId={selectedReview.id}
                   videoType={selectedReview.videoTypeId}
                   job={detailJob}
@@ -1594,6 +1284,188 @@ export default function Home() {
                   findingsError={detailError}
                   videoUrl={videoUrl}
                   videoDuration={videoDuration}
+                  projectDetails={
+                    <section className="project-detail-summary" aria-label="Project details">
+                      <div className="section-heading">
+                        <div>
+                          <h2 className="section-title">Project details</h2>
+                          <p className="small muted">Project context, people involved and the current version.</p>
+                        </div>
+                      </div>
+                      {detailProjectState === "loading" ? (
+                        <p className="small muted" role="status">Loading project details…</p>
+                      ) : detailProjectState === "error" ? (
+                        <div className="error-message" role="alert">
+                          <p>{detailProjectError}</p>
+                          <button
+                            type="button"
+                            className="btn ghost"
+                            onClick={() => setLoadAttempt((attempt) => attempt + 1)}
+                          >
+                            Try again
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="project-overview-grid">
+                          <dl className="project-context-list">
+                            <div><dt>Objective</dt><dd>{detailProject?.objective ?? "Unavailable"}</dd></div>
+                            <div><dt>Audience</dt><dd>{detailProject?.audience ?? "Unavailable"}</dd></div>
+                            <div><dt>Platform and placement</dt><dd>{detailProject?.platform_placement ?? "Unavailable"}</dd></div>
+                            <div><dt>Territory</dt><dd>{detailProject?.territory ?? "Unavailable"}</dd></div>
+                            <div><dt>Language</dt><dd>{detailProject?.language ?? "Unavailable"}</dd></div>
+                            <div><dt>Production stage</dt><dd>{detailProject?.production_stage ?? "Unavailable"}</dd></div>
+                          </dl>
+                          <div className="project-people-card">
+                            <span className="small muted">People involved</span>
+                            <strong>
+                              {currentUser
+                                ? `${currentUser.display_name} · ${getUserRoleLabel(currentUser.role)}`
+                                : "Workspace account unavailable"}
+                            </strong>
+                            <p>A person makes the final decision. Automated checks do not approve the video.</p>
+                          </div>
+                          <div className="project-version-summary">
+                            <span className="small muted">Versions</span>
+                            {detailVersionsState === "loading" ? (
+                              <p role="status">Loading version history…</p>
+                            ) : detailVersionsState === "error" ? (
+                              <p className="error-message" role="alert">{detailVersionsError}</p>
+                            ) : (
+                              <>
+                                <strong>
+                                  {detailVersionHistory?.versions.length ?? 0}{" "}
+                                  {detailVersionHistory?.versions.length === 1 ? "version" : "versions"}
+                                </strong>
+                                <p>
+                                  {latestDetailVersion
+                                    ? `Latest: v${latestDetailVersion.asset.version} · ${latestDetailVersion.asset.original_filename}`
+                                    : "No video versions are available."}
+                                </p>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </section>
+                  }
+                  playerPanel={
+                    <>
+                      <section className="video-section" aria-label="Review video">
+                        <h2 className="section-title">Video</h2>
+                        {videoUrl ? (
+                          <video
+                            ref={videoRef}
+                            className="review-video"
+                            src={videoUrl}
+                            controls
+                            playsInline
+                            preload="metadata"
+                            onLoadedMetadata={applyPendingSeek}
+                            onDurationChange={() => {
+                              const duration = videoRef.current?.duration;
+                              if (duration && Number.isFinite(duration)) setVideoDuration(duration);
+                            }}
+                            onError={() => setVideoError("Could not play the video. Refresh the review and try again.")}
+                          />
+                        ) : videoError ? (
+                          <p className="error-message" role="alert">{videoError}</p>
+                        ) : (
+                          <p className="small muted" role="status">
+                            {detailJob || selectedReview.latestJobId
+                              ? "Loading video…"
+                              : "No video is available because this review has not been submitted."}
+                          </p>
+                        )}
+                        {videoError && videoUrl && <p className="error-message" role="alert">{videoError}</p>}
+                      </section>
+                      <section
+                        className="estimated-attention-timeline"
+                        aria-label="Estimated attention timeline"
+                      >
+                        <h2 className="section-title">Estimated attention timeline</h2>
+                        <p className="small muted">
+                          Estimated interest-risk markers from the existing attention-risk notes.
+                          This is qualitative, not a virality score, probability or view prediction.
+                        </p>
+                        {estimatedAttentionNotes.length > 0 && videoDuration ? (
+                          <>
+                            <TimelineMarkerTrack
+                              duration={videoDuration}
+                              label="Estimated attention markers"
+                              markers={estimatedAttentionNotes.map((note, index) => ({
+                                id: `${note.dimension}-${note.start_seconds}-${index}`,
+                                time: note.start_seconds,
+                                tone: note.assessment,
+                                label: `${note.dimension === "share_rewatch" ? "Share / rewatch" : note.dimension.replaceAll("_", " ")} · ${note.start_seconds.toFixed(2)}s`,
+                                detail: note.observation,
+                                onSelect: () => seekToFinding(note.start_seconds),
+                              }))}
+                            />
+                            <ul className="attention-timeline-reasons">
+                              {estimatedAttentionNotes.map((note, index) => (
+                                <li key={`${note.dimension}-${note.start_seconds}-${index}`}>
+                                  <button
+                                    type="button"
+                                    className="finding-time-button"
+                                    onClick={() => seekToFinding(note.start_seconds)}
+                                  >
+                                    {note.start_seconds.toFixed(2)}–{note.end_seconds.toFixed(2)}s
+                                  </button>
+                                  <span>{note.observation}</span>
+                                </li>
+                              ))}
+                            </ul>
+                          </>
+                        ) : (
+                          <p className="small muted">No estimated attention timeline is available yet.</p>
+                        )}
+                      </section>
+                      {findingsLoaded && selectedFinding && (
+                        <section className="selected-finding-panel" aria-label="Selected finding">
+                          <div className="selected-finding-frame">
+                            <FindingThumbnail
+                              src={videoUrl}
+                              seconds={selectedFinding.evidence[0]?.start_seconds ?? null}
+                              title={selectedFinding.title}
+                            />
+                          </div>
+                          <div className="selected-finding-content">
+                            <div className="selected-finding-meta">
+                              <span className={`finding-severity ${selectedFinding.severity}`}>
+                                {selectedFinding.severity.replaceAll("_", " ")}
+                              </span>
+                              <span className="small muted">
+                                {selectedFinding.evidence[0]
+                                  ? `${selectedFinding.evidence[0].start_seconds.toFixed(2)}–${selectedFinding.evidence[0].end_seconds.toFixed(2)}s`
+                                  : "Timestamp unavailable"}
+                              </span>
+                              {Number.isFinite(selectedFinding.confidence) && (
+                                <span className="small muted">
+                                  Confidence: {Math.round(selectedFinding.confidence * 100)}%
+                                </span>
+                              )}
+                            </div>
+                            <h3>{selectedFinding.title}</h3>
+                            <p>{selectedFinding.description}</p>
+                            <p><strong>Suggested fix:</strong> {selectedFinding.suggested_fix || "Unavailable."}</p>
+                            {selectedFinding.evidence.length > 0 ? (
+                              <ul className="finding-evidence">
+                                {selectedFinding.evidence.map((evidence) => (
+                                  <li key={evidence.id ?? `${selectedFinding.id}-${evidence.start_seconds}`}>
+                                    {evidence.start_seconds.toFixed(2)}–{evidence.end_seconds.toFixed(2)}s · Class {evidence.evidence_class}:{" "}
+                                    {evidence.quote_or_observation}
+                                  </li>
+                                ))}
+                              </ul>
+                            ) : (
+                              <p className="small muted">Evidence is unavailable for this finding.</p>
+                            )}
+                          </div>
+                        </section>
+                      )}
+                      <p className="result-message" role="status">{checkStateMessage}</p>
+                    </>
+                  }
                   onSeek={seekToFinding}
                   onFindingSelected={setSelectedFindingId}
                   onFindingDecisionSaved={onFindingDecisionSaved}
@@ -1603,10 +1475,8 @@ export default function Home() {
                   currentUserRole={currentUser?.role ?? null}
                   clientId={currentUser?.workspace_id ?? null}
                   onProjectAssetsDeleted={handleProjectAssetsDeleted}
-                  onRightsChecklistState={handleRightsChecklistState}
                   onRetryFindings={() => setDetailRetry((attempt) => attempt + 1)}
                 />
-              </>
             ) : (
               <>
                 <EmptyState
