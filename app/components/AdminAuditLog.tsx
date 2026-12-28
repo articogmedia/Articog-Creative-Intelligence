@@ -7,9 +7,12 @@ export default function AdminAuditLog() {
   const [events, setEvents] = useState<AuditLogEventResponse[]>([]);
   const [error, setError] = useState("");
   const [loaded, setLoaded] = useState(false);
+  const [loadAttempt, setLoadAttempt] = useState(0);
 
   useEffect(() => {
     let active = true;
+    setError("");
+    setLoaded(false);
     getAuditLog()
       .then((response) => {
         if (active) setEvents(response.events);
@@ -25,24 +28,42 @@ export default function AdminAuditLog() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [loadAttempt]);
 
   return (
     <section className="card recent-reviews-card" aria-label="Admin audit log">
       <div className="section-heading">
         <div>
-          <h2 className="section-title">Admin audit log</h2>
+          <h2 className="section-title">Audit log</h2>
           <p className="small muted section-caption">
-            Recent logins, approvals, decision changes, rubric changes, and deletions
+            Review recent sign-ins and important workspace changes.
           </p>
         </div>
+        <button
+          type="button"
+          className="btn ghost"
+          disabled={!loaded}
+          onClick={() => {
+            setLoaded(false);
+            setLoadAttempt((attempt) => attempt + 1);
+          }}
+        >
+          {loaded ? "Refresh log" : "Loading…"}
+        </button>
       </div>
       {error ? (
-        <p className="error-message" role="alert">{error}</p>
+        <div className="error-message" role="alert">
+          <p>{error} Select Try again to reload the audit log.</p>
+          <button type="button" className="btn ghost" onClick={() => setLoadAttempt((attempt) => attempt + 1)}>
+            Try again
+          </button>
+        </div>
       ) : !loaded ? (
-        <p className="small muted" role="status">Loading audit events…</p>
+        <p className="small muted" role="status">Loading audit events. Please wait.</p>
       ) : events.length === 0 ? (
-        <p className="small muted" role="status">No audit events have been recorded yet.</p>
+        <p className="small muted" role="status">
+          No audit events have been recorded. Refresh the log to check again later.
+        </p>
       ) : (
         <div className="table-scroll" role="region" aria-label="Audit events" tabIndex={0}>
           <table className="table">

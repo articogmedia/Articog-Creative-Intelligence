@@ -6,6 +6,7 @@ type ReviewReportHeaderProps = {
   title: string;
   version: string;
   status: string;
+  instruction: string;
   loading: boolean;
   error: string;
   demoMode: boolean;
@@ -21,6 +22,7 @@ export default function ReviewReportHeader({
   title,
   version,
   status,
+  instruction,
   loading,
   error,
   demoMode,
@@ -43,6 +45,7 @@ export default function ReviewReportHeader({
     <header className="report-header">
       <div className="report-header-copy">
         <h1 className="h1">{title}</h1>
+        <p className="report-instruction">{instruction}</p>
         <p className="small muted">{version}</p>
         {demoMode && (
           <p className="small demo-sample-note" role="note">

@@ -46,65 +46,48 @@ const STEPS = [
   "Confirm",
 ];
 
-const VIDEO_TYPE_COPY: Record<VideoType, {
-  description: string;
-  purpose: string;
-}> = {
+const VIDEO_TYPE_COPY: Record<VideoType, { description: string }> = {
   "Meta Ad": {
-    description: "Performance-led creative for paid social campaigns across Meta placements.",
-    purpose: "Designed to earn attention and move a defined audience toward an action.",
+    description: "Check how well this ad earns attention and prompts action on Meta.",
   },
   "Organic Reel": {
-    description: "Will people finish and share it?",
-    purpose: "Short-form storytelling designed to earn attention and encourage sharing.",
+    description: "Check whether this short video holds attention and encourages sharing.",
   },
   "UGC-style Ad": {
-    description: "Do I believe this person?",
-    purpose: "Creator-led storytelling designed to build trust and prompt action.",
+    description: "Check whether creator-led content feels credible and prompts action.",
   },
   "YouTube Ad": {
-    description: "Does it work before and after the skip button?",
-    purpose: "A clear hook, brand presence and message that work before and after the skip point.",
+    description: "Check whether the ad works before and after the skip point.",
   },
   "Product / Demo Video": {
-    description: "Do I understand what it does?",
-    purpose: "Demonstrate the product clearly and connect its benefits to the viewer's goal.",
+    description: "Check whether viewers understand the product and its benefits.",
   },
   "Brand Film": {
-    description: "Story-led films that build brand meaning, trust and long-term recall.",
-    purpose: "Designed to express a brand point of view and create a memorable emotional connection.",
+    description: "Check how well the film communicates brand meaning and stays memorable.",
   },
   "Feature Film": {
-    description: "Scene-indexed story and continuity review for long-form narrative work.",
-    purpose: "No aggregate score; every scene remains Keep, Discuss, or Fix for human adjudication.",
+    description: "Review story order and continuity scene by scene.",
   },
   "Trailer / Teaser": {
-    description: "Do I want to see the film?",
-    purpose: "Introduce the story, build interest and leave the viewer wanting more.",
+    description: "Check whether the teaser builds interest in the film.",
   },
   "D2C Product Commercial": {
-    description: "Evidence: approved SKU and real product images.",
-    purpose: "Show the product accurately and connect evidence to the intended purchase.",
+    description: "Check product accuracy against approved images and details.",
   },
   "Corporate / B2B Film": {
-    description: "Evidence: approved company facts, people, facilities and claims.",
-    purpose: "Communicate verified company facts with credible people and places.",
+    description: "Check company facts, people, places, and claims against approved sources.",
   },
   "Education / Training": {
-    description: "Evidence: learning objectives, approved script.",
-    purpose: "Support learning objectives with clear, accurate instruction.",
+    description: "Check that the video supports its learning goals.",
   },
   "Documentary / Testimonial": {
-    description: "Evidence: source log, releases.",
-    purpose: "Present real people and events with context and source evidence.",
+    description: "Check that real people and events have clear context and sources.",
   },
   "Vertical Episodic Fiction": {
-    description: "Evidence: series bible, episode continuity.",
-    purpose: "Maintain episode continuity and story clarity in a mobile-first format.",
+    description: "Check story clarity and continuity across short mobile episodes.",
   },
   "Recruitment / Real Estate": {
-    description: "Evidence: verified role/property details and disclosures.",
-    purpose: "Present verified roles or property details with required disclosures.",
+    description: "Check role or property details and required disclosures.",
   },
 };
 
@@ -639,16 +622,22 @@ export default function ReviewWizard({
 
   return (
     <>
-      <div className="stepper" aria-label={`Review setup step ${step} of 4`}>
-        {STEPS.map((label, index) => (
-          <span
-            key={label}
-            className={`step ${step === index + 1 ? "current" : step > index + 1 ? "done" : ""}`}
-            aria-current={step === index + 1 ? "step" : undefined}
-          >
-            {String(index + 1).padStart(2, "0")} · {label}
-          </span>
-        ))}
+      <div className="wizard-progress">
+        <p className="step-current" role="status">
+          Step {step} of 4: {STEPS[step - 1]}
+        </p>
+        <div className="stepper" aria-label="Review steps">
+          {STEPS.map((label, index) => (
+            <span
+              key={label}
+              className={`step ${step === index + 1 ? "current" : step > index + 1 ? "done" : ""}`}
+              aria-current={step === index + 1 ? "step" : undefined}
+            >
+              {String(index + 1).padStart(2, "0")} · {label}
+            </span>
+          ))}
+        </div>
+        <p className="small muted required-fields-note">An asterisk (*) marks a required field.</p>
       </div>
       <section className="card wizard-card" aria-labelledby="wizard-title">
         {step === 1 && (
@@ -665,7 +654,7 @@ export default function ReviewWizard({
             <div className="grid type-grid wizard-options">
               {VIDEO_TYPE_OPTIONS
                 .filter(({ name }) => !demoMode || name !== "Feature Film")
-                .map(({ name, description, purpose }) => (
+                .map(({ name, description }) => (
                 <button
                   type="button"
                   key={name}
@@ -695,7 +684,6 @@ export default function ReviewWizard({
                 >
                   <h3>{name}</h3>
                   <p>{description}</p>
-                  <p className="type-purpose">{purpose}</p>
                   {data.videoType === name && (
                     <div className="small selected-label">Selected</div>
                   )}

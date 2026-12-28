@@ -624,7 +624,8 @@ function findingStart(finding: FindingResponse): number | null {
 }
 
 function formatCheckLabel(checkId: string): string {
-  return checkId.replaceAll("_", " ").replace(/\bocr\b/gi, "OCR");
+  const label = checkId.replaceAll("_", " ").replace(/\bocr\b/gi, "OCR");
+  return label.charAt(0).toUpperCase() + label.slice(1);
 }
 
 function checkStateClass(state: CheckDisplayState): string {
@@ -686,7 +687,6 @@ export default function ReviewReport({
   playerPanel,
   projectDetails,
   onSeek,
-  onFindingSelected,
   onFindingDecisionSaved,
   onFindingRegenerationSaved,
   onReviewJobStarted,
@@ -707,7 +707,6 @@ export default function ReviewReport({
   playerPanel: ReactNode;
   projectDetails: ReactNode;
   onSeek: (seconds: number) => void;
-  onFindingSelected: (findingId: string) => void;
   onFindingDecisionSaved: (
     findingId: string,
     status: ReviewFindingStatus,
@@ -726,6 +725,8 @@ export default function ReviewReport({
   onRetryFindings: () => void;
 }) {
   const [activeReportTab, setActiveReportTab] = useState<"checked" | "project" | "versions">("checked");
+  const [findingPresentation, setFindingPresentation] = useState<"summary" | "manage">("summary");
+  const [selectedFindingId, setSelectedFindingId] = useState<string | null>(null);
   const [demoMode, setDemoMode] = useState(false);
   const [project, setProject] = useState<ProjectResponse | null>(null);
   const [projectState, setProjectState] = useState<"loading" | "loaded" | "error">("loading");
@@ -1218,6 +1219,24 @@ export default function ReviewReport({
         labelRightsFailed: rightsFailed,
       });
   const reportVerdictTitle = verdictTitle(reviewState, Boolean(approval));
+  const reportInstruction =
+    reportVerdictTitle === "Fix first" && counts.must_fix > 0
+      ? `Fix ${counts.must_fix} serious ${counts.must_fix === 1 ? "problem" : "problems"} before publishing.`
+      : reportVerdictTitle === "Stop / hold"
+        ? "Resolve the stop or hold issue before publishing."
+        : reportVerdictTitle === "Approved"
+          ? "Review the recorded approval before sharing this video."
+          : reportVerdictTitle.toLowerCase().includes("incomplete")
+            ? "Complete the missing checks before deciding whether to publish."
+            : reportVerdictTitle === "Loading" || reportVerdictTitle === "In Progress"
+              ? "Wait for the review to finish, then check the results before publishing."
+              : reportVerdictTitle === "Checks failed"
+                ? "Retry the failed checks before making a publishing decision."
+                : reportVerdictTitle === "Ready for human approval"
+                  ? "Review the results and ask a person to approve before publishing."
+                  : reportVerdictTitle === "Not started"
+                    ? "Start the review checks before deciding whether to publish."
+                    : "Review the results and ask a person to decide before publishing.";
   const technicalChecklist = REQUIRED_CHECKS.map((checkId) => ({
     checkId,
     label: TECHNICAL_CHECK_LABELS[checkId] ?? checkId,
@@ -2517,6 +2536,7 @@ export default function ReviewReport({
               }`
         }
         status={reportVerdictTitle}
+        instruction={reportInstruction}
         loading={projectState !== "loaded"}
         error={projectState === "error" ? projectError : ""}
         demoMode={demoMode}
@@ -2624,7 +2644,7 @@ export default function ReviewReport({
                     detail: finding.title,
                     onSelect: () => {
                       onSeek(start);
-                      onFindingSelected(finding.id);
+                      setSelectedFindingId(finding.id);
                     },
                   }];
                 })}
@@ -2634,11 +2654,25 @@ export default function ReviewReport({
             )}
           </section>
         </aside>
-        <ReviewFindingCards
-          findings={sortedFindings}
-          onSeek={onSeek}
-          onFindingSelected={onFindingSelected}
-        />
+        {findingPresentation === "summary" ? (
+          <ReviewFindingCards
+            findings={sortedFindings}
+            selectedFindingId={selectedFindingId}
+            onSeek={onSeek}
+            onFindingSelected={setSelectedFindingId}
+            onManage={() => {
+              setActiveReportTab("checked");
+              setFindingPresentation("manage");
+            }}
+          />
+        ) : (
+          <section className="finding-management-notice" aria-live="polite">
+            <p>Finding decisions are open under “What was checked” below.</p>
+            <button type="button" className="btn ghost" onClick={() => setFindingPresentation("summary")}>
+              Return to finding summary
+            </button>
+          </section>
+        )}
       </div>
       <nav className="report-tabs" role="tablist" aria-label="Report details">
         <button
@@ -2739,8 +2773,7 @@ export default function ReviewReport({
 
           <section className="report-honesty" aria-label="What was and was not checked">
         <div className="section-heading">
-          <h3 className="section-title">What was and was not checked</h3>
-          <span className="small muted">Honest limits</span>
+          <h3 className="section-title">Check results</h3>
         </div>
         <div className="honesty-grid">
           <div>
@@ -2768,8 +2801,11 @@ export default function ReviewReport({
                     {formatCheckLabel(check.check_id)}
                   </li>
                 )) ?? []}
+              {!attentionRiskCheck && (
+                <li>Estimated attention risk (not run)</li>
+              )}
               {!job?.check_results_json.some((check) => check.status !== "complete") && (
-                <li>No incomplete checks are recorded.</li>
+                attentionRiskCheck && <li>No incomplete checks are recorded.</li>
               )}
             </ul>
           </div>
@@ -2783,9 +2819,12 @@ export default function ReviewReport({
         </div>
       </section>
 
-      <section className="report-findings" aria-label="Findings">
+      {findingPresentation === "manage" && <section className="report-findings" aria-label="Findings">
         <div className="section-heading">
           <h3 className="section-title">Findings</h3>
+          <button type="button" className="btn ghost" onClick={() => setFindingPresentation("summary")}>
+            Return to finding summary
+          </button>
         </div>
         {decisionError && <p className="error-message" role="alert">{decisionError}</p>}
         {demoMode && (
@@ -2920,7 +2959,7 @@ export default function ReviewReport({
                                     className="finding-time-button"
                                     onClick={() => {
                                       onSeek(start);
-                                      onFindingSelected(finding.id);
+                                      setSelectedFindingId(finding.id);
                                     }}
                                     aria-label={`Jump video to ${start.toFixed(2)} seconds`}
                                   >
@@ -2942,7 +2981,7 @@ export default function ReviewReport({
                                   className="finding-select-button"
                                   onClick={() => {
                                     if (start !== null) onSeek(start);
-                                    onFindingSelected(finding.id);
+                                    setSelectedFindingId(finding.id);
                                   }}
                                 >
                                   {finding.title}
@@ -3157,7 +3196,7 @@ export default function ReviewReport({
             ))}
           </>
         )}
-      </section>
+      </section>}
 
       <section className="report-checks" aria-label="Review checks">
         {job?.review_mode === "quick_scan" && (
@@ -3256,6 +3295,15 @@ export default function ReviewReport({
               detail:
                 getCheck(job, "order_of_events")?.message ??
                 "Order-of-events review has not run.",
+            },
+            {
+              title: "Estimated attention risk",
+              state: attentionRiskState,
+              detail: attentionRiskNotes.length
+                ? "Time-coded notes are shown in the report."
+                : attentionRiskCheck?.status === "complete"
+                  ? "The check ran but returned no notes."
+                  : attentionRiskCheck?.message ?? "This check has not run. Review the report when it is available.",
             },
             {
               title: "Creative effectiveness",
@@ -3384,7 +3432,7 @@ export default function ReviewReport({
         )}
       </section>
 
-      <section className="report-rubric attention-risk-panel" aria-label="Estimated attention risk">
+      {attentionRiskNotes.length > 0 && <section className="report-rubric attention-risk-panel" aria-label="Estimated attention risk">
         <div className="attention-risk-heading">
           <h3 className="section-title">Attention risk (estimated)</h3>
           <span className={`check-state ${checkStateClass(attentionRiskState)}`}>{attentionRiskState}</span>
@@ -3392,36 +3440,29 @@ export default function ReviewReport({
         <p className="small muted">
           Qualitative, time-coded notes on hook timing, information density, repetitive beats, payoff, and share/rewatch potential. This is not a virality score, probability, or view prediction.
         </p>
-        {attentionRiskNotes.length ? (
-          <ul className="attention-risk-notes">
-            {attentionRiskNotes.map((note, index) => (
-              <li className="attention-risk-note" key={`${note.dimension}-${note.start_seconds}-${index}`}>
-                <div className="attention-risk-heading">
-                  <h4>{note.dimension === "share_rewatch" ? "Share / rewatch" : note.dimension.replaceAll("_", " ")}</h4>
-                  <span className={`attention-risk-assessment ${note.assessment}`}>
-                    {note.assessment.replaceAll("_", " ")}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  className="finding-time-button"
-                  onClick={() => onSeek(note.start_seconds)}
-                  aria-label={`Jump video to ${note.start_seconds.toFixed(2)} seconds`}
-                >
-                  {note.start_seconds.toFixed(2)}–{note.end_seconds.toFixed(2)}s
-                </button>
-                <p>{note.observation}</p>
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <p className="small muted">
-            {attentionRiskCheck?.status === "complete"
-              ? "The completed check did not return any attention notes."
-              : attentionRiskCheck?.message ?? "Attention-risk assessment has not run."}
-          </p>
-        )}
+        <ul className="attention-risk-notes">
+          {attentionRiskNotes.map((note, index) => (
+            <li className="attention-risk-note" key={`${note.dimension}-${note.start_seconds}-${index}`}>
+              <div className="attention-risk-heading">
+                <h4>{note.dimension === "share_rewatch" ? "Share / rewatch" : note.dimension.replaceAll("_", " ")}</h4>
+                <span className={`attention-risk-assessment ${note.assessment}`}>
+                  {note.assessment.replaceAll("_", " ")}
+                </span>
+              </div>
+              <button
+                type="button"
+                className="finding-time-button"
+                onClick={() => onSeek(note.start_seconds)}
+                aria-label={`Jump video to ${note.start_seconds.toFixed(2)} seconds`}
+              >
+                {note.start_seconds.toFixed(2)}–{note.end_seconds.toFixed(2)}s
+              </button>
+              <p>{note.observation}</p>
+            </li>
+          ))}
+        </ul>
       </section>
+      }
 
       {job?.review_mode !== "film" && (
       <section className="report-rubric creative-effectiveness" aria-label="Creative effectiveness">
@@ -3436,7 +3477,7 @@ export default function ReviewReport({
         </p>
         {SECTION_3_SEVERITY_COLUMN[videoType] && (
           <p className="small muted">
-            Section 3 severity mapping: {SECTION_3_SEVERITY_COLUMN[videoType]}. Listed consistency faults use this severity; other faults keep their finding severity.
+            Severity mapping: {SECTION_3_SEVERITY_COLUMN[videoType]}. Listed consistency faults use this severity; other faults keep their finding severity.
           </p>
         )}
         <div className="creative-score-summary">
@@ -3672,7 +3713,7 @@ export default function ReviewReport({
 
       <section className="report-rights" aria-label="Label and rights checks">
         <div className="section-heading">
-          <h3 className="section-title">Label and rights · Section 7</h3>
+          <h3 className="section-title">Label and rights checks</h3>
           <span className="small muted">
             {rightsLoadState === "loaded"
               ? rightsComplete

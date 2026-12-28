@@ -34,10 +34,12 @@ export default function ReviewSummaryRow({
       <div className="report-summary-item">
         <span>Score</span>
         <strong>{score}</strong>
+        <span className="report-summary-help">A score is not approval.</span>
       </div>
       <div className="report-summary-item">
         <span>Coverage</span>
         <strong>{coverage}</strong>
+        <span className="report-summary-help">How much was checked.</span>
       </div>
       {warnings.map((warning) => (
         <p className="report-summary-warning" role="note" key={warning}>{warning}</p>

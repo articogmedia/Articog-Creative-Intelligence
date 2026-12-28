@@ -100,7 +100,7 @@ export default function DeliveryProfileEditor({
       setProfile(null);
       setCreating(false);
     } catch {
-      setError("Delivery profiles could not be loaded.");
+      setError("Delivery profiles could not be loaded. Select Reload profiles to try again.");
     } finally {
       setLoading(false);
     }
@@ -151,7 +151,7 @@ export default function DeliveryProfileEditor({
       setCreating(false);
       setMessage(`Saved profile version ${saved.profile_version ?? saved.version ?? "1"}. Existing jobs retain their pinned profile.`);
     } catch {
-      setError("The delivery profile could not be saved.");
+      setError("The delivery profile could not be saved. Check the required fields and try again.");
     } finally {
       setSaving(false);
     }
@@ -166,7 +166,7 @@ export default function DeliveryProfileEditor({
       setProfile(null);
       setMessage("The workspace profile was archived. Existing job snapshots are unchanged.");
     } catch {
-      setError("The delivery profile could not be archived.");
+      setError("The delivery profile could not be archived. Try again or keep the current profile.");
     }
   }
 
@@ -175,13 +175,13 @@ export default function DeliveryProfileEditor({
       <section className="card" aria-label="Delivery profile access">
         <h2 className="section-title">Delivery profile management unavailable</h2>
         <p className="small muted">
-          Only workspace admins and QC leads can manage buyer delivery profiles.
+          Ask a workspace admin or QC lead to manage buyer delivery profiles.
         </p>
       </section>
     );
   }
 
-  if (loading) return <p className="small muted" role="status">Loading delivery profiles…</p>;
+  if (loading) return <p className="small muted" role="status">Loading delivery profiles. Please wait.</p>;
 
   const field = (
     label: string,
@@ -208,8 +208,16 @@ export default function DeliveryProfileEditor({
     <section className="projects-section" aria-label="Delivery profile management">
       <div className="projects-toolbar">
         <p className="small muted">
-          Unknown requirements stay unspecified and are reported as not verified. Built-in example profiles are read-only.
+          Unknown requirements stay unspecified, and built-in example profiles are read-only.
         </p>
+        <button
+          type="button"
+          className="btn ghost"
+          onClick={() => void loadProfiles()}
+          disabled={loading || saving}
+        >
+          Reload profiles
+        </button>
         <button
           type="button"
           className="btn primary"
@@ -231,7 +239,15 @@ export default function DeliveryProfileEditor({
             <tr><th>Buyer</th><th>Profile</th><th>Version</th><th>Management</th><th>Actions</th></tr>
           </thead>
           <tbody>
-            {profiles.map((item) => (
+            {profiles.length === 0 ? (
+              <tr>
+                <td colSpan={5}>
+                  {error
+                    ? "The profile list is unavailable. Select Reload profiles to try again."
+                    : "No profiles yet. Select Create profile to add buyer requirements."}
+                </td>
+              </tr>
+            ) : profiles.map((item) => (
               <tr key={item.profile_id}>
                 <td>{item.buyer}</td>
                 <td>{item.name}</td>
