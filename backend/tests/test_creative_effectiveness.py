@@ -124,7 +124,14 @@ class CreativeEffectivenessTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.status, TechnicalCheckStatus.COMPLETE)
         self.assertEqual(result.measured_values["score"], 63.75)
         self.assertEqual(result.measured_values["coverage"]["percent"], 100)
+        self.assertEqual(result.measured_values["evidence_class"], "C")
         self.assertEqual(len(result.measured_values["criteria"]), 7)
+        self.assertTrue(
+            all(
+                criterion["evidence_class"] == "C"
+                for criterion in result.measured_values["criteria"]
+            )
+        )
         self.assertEqual(result.measured_values["rubric_id"], "meta_ad")
         self.assertEqual(result.measured_values["rubric_version"], 1)
         self.assertEqual(len(result.measured_values["stop_hold_flags"]), 1)

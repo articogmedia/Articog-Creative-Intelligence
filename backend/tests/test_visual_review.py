@@ -305,7 +305,15 @@ class VisualReviewTests(unittest.IsolatedAsyncioTestCase):
 
         result = await run_visual_review(Path("video.mp4"), 10.0, self.project, provider)
 
-        self.assertEqual(result.status, TechnicalCheckStatus.COMPLETE)
+        self.assertEqual(result.status, TechnicalCheckStatus.INCOMPLETE)
+        self.assertEqual(
+            next(
+                check
+                for check in result.checks
+                if check.check_id == "visual_safe_zone"
+            ).error_code,
+            "SAFE_ZONE_PROFILE_UNVERIFIED",
+        )
         character_prompt = provider.calls[0][0]
         self.assertIn('"Hook"', character_prompt)
         self.assertIn('"Brand and memorability"', character_prompt)
@@ -362,9 +370,12 @@ class VisualReviewTests(unittest.IsolatedAsyncioTestCase):
         provider = self.Provider()
         settings = Settings(
             safe_zone_config_json=(
-                '{"reels":{"top":10,"bottom":30,"side":4},'
-                '"stories":{"top":8,"bottom":20,"side":3},'
-                '"feed":{"top":0,"bottom":0,"side":0}}'
+                '{"reels":{"top":10,"bottom":30,"side":4,'
+                '"source_url":"https://example.test/reels","verified_at":"2026-12-29"},'
+                '"stories":{"top":8,"bottom":20,"side":3,'
+                '"source_url":"https://example.test/stories","verified_at":"2026-12-29"},'
+                '"feed":{"top":0,"bottom":0,"side":0,'
+                '"source_url":"https://example.test/feed","verified_at":"2026-12-29"}}'
             )
         )
 
@@ -382,6 +393,10 @@ class VisualReviewTests(unittest.IsolatedAsyncioTestCase):
             check for check in reels_result.checks if check.check_id == "visual_safe_zone"
         )
         self.assertEqual(safe_zone_check.status, TechnicalCheckStatus.COMPLETE)
+        self.assertEqual(
+            safe_zone_check.measured_values["profile_provenance"]["status"],
+            "provenance_supplied",
+        )
         self.assertEqual(safe_zone_check.measured_values["margins_percent"], {
             "top": 10,
             "bottom": 30,
@@ -497,6 +512,18 @@ class VisualReviewTests(unittest.IsolatedAsyncioTestCase):
         settings = Settings(
             safe_zone_config_json=(
                 '{"reels":{"top":80,"bottom":20,"side":6},'
+                '"stories":{"top":10,"bottom":10,"side":6},'
+                '"feed":{"top":0,"bottom":0,"side":0}}'
+            )
+        )
+        with self.assertRaises(ValueError):
+            settings.safe_zone_by_placement
+
+    def test_safe_zone_provenance_requires_source_and_verification_date_together(self) -> None:
+        settings = Settings(
+            safe_zone_config_json=(
+                '{"reels":{"top":14,"bottom":35,"side":6,'
+                '"source_url":"https://example.test/reels"},'
                 '"stories":{"top":10,"bottom":10,"side":6},'
                 '"feed":{"top":0,"bottom":0,"side":0}}'
             )
@@ -865,7 +892,12 @@ class VisualReviewTests(unittest.IsolatedAsyncioTestCase):
         checks = {check.check_id: check for check in result.checks}
         self.assertEqual(checks["scene_detection"].status, TechnicalCheckStatus.COMPLETE)
         self.assertEqual(checks["on_screen_text"].status, TechnicalCheckStatus.COMPLETE)
-        self.assertEqual(checks["visual_safe_zone"].status, TechnicalCheckStatus.COMPLETE)
+        self.assertEqual(checks["visual_safe_zone"].status, TechnicalCheckStatus.INCOMPLETE)
+        self.assertEqual(
+            checks["visual_safe_zone"].error_code,
+            "SAFE_ZONE_PROFILE_UNVERIFIED",
+        )
+        self.assertIn("current placement guidance is not verified", checks["visual_safe_zone"].message)
         self.assertTrue(all(
             check.status == TechnicalCheckStatus.INCOMPLETE
             for check in result.checks

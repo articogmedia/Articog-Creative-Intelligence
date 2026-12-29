@@ -254,6 +254,11 @@ class Finding(Base):
     human_verification_required: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     speech_language: Mapped[str | None] = mapped_column(String(24), nullable=True)
     merged_sources: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    reviewer_assessments: Mapped[list[dict[str, object]]] = mapped_column(
+        JSON,
+        default=list,
+        nullable=False,
+    )
     verification_status: Mapped[str] = mapped_column(String(24), default="not_required", nullable=False)
     verification_source: Mapped[str] = mapped_column(String(24), default="original", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)

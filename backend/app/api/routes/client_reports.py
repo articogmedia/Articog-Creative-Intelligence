@@ -347,6 +347,21 @@ def _render_finding(finding: ClientReportFinding) -> str:
         "</p>"
         for evidence in finding.evidence
     )
+    assessments_html = "".join(
+        "<li>"
+        f"<strong>{html.escape(assessment.reviewer)}</strong> · "
+        f"{html.escape(assessment.severity.value)} · "
+        f"{assessment.confidence:.0%}<br>"
+        f"{html.escape(assessment.description)}"
+        "</li>"
+        for assessment in finding.reviewer_assessments
+    )
+    assessments_section = (
+        "<details><summary>Reviewer assessments</summary>"
+        f"<ul>{assessments_html}</ul></details>"
+        if assessments_html
+        else ""
+    )
     regeneration_html = (
         "<p><strong>Optional regeneration guidance:</strong> "
         f"{html.escape(finding.regeneration_prompt)}</p>"
@@ -360,7 +375,7 @@ def _render_finding(finding: ClientReportFinding) -> str:
         f"{finding.evidence_coverage_count} time-coded item(s)</p>"
         f"<p>{html.escape(finding.description)}</p>"
         f"<p><strong>Suggested fix:</strong> {html.escape(finding.suggested_fix)}</p>"
-        f"{evidence_html}{regeneration_html}"
+        f"{evidence_html}{assessments_section}{regeneration_html}"
         "</article></li>"
     )
 
@@ -391,6 +406,7 @@ def _client_findings(
             severity=record["severity"],
             confidence=record["confidence"],
             evidence_coverage_count=record["evidence_coverage_count"],
+            reviewer_assessments=record["reviewer_assessments"],
             human_verification_required=record["human_verification_required"],
             speech_language=record["speech_language"],
             verification_status=record["verification_status"],

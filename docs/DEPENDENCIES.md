@@ -1,5 +1,56 @@
 # Backend runtime dependencies
 
+## Direct application dependency register
+
+The Python entries list the version constraints declared in
+[`backend/requirements.txt`](../backend/requirements.txt), not a single
+reproducible lock resolution. The frontend entries use the versions resolved
+in `package-lock.json`. A licence is marked **Unverified** unless this project
+has checked the corresponding package's licence record; a package name or
+manifest alone is not evidence of licence terms.
+
+| Ecosystem | Dependency | Declared/resolved version | License | Use |
+|---|---|---:|---|---|
+| Python | FastAPI | `>=0.115,<1` | Unverified | HTTP API framework and routing. |
+| Python | Uvicorn `[standard]` | `>=0.30,<1` | Unverified | ASGI application server. |
+| Python | Pydantic | `>=2.8,<3` | Unverified | Request, response and settings validation. |
+| Python | pydantic-settings | `>=2.5,<3` | Unverified | Environment-backed application configuration. |
+| Python | SQLAlchemy | `>=2,<3` | Unverified | ORM and database access. |
+| Python | Alembic | `1.14.1` | MIT | Versioned database migrations; licence is recorded below. |
+| Python | boto3 | `1.35.99` | Apache-2.0 | Optional S3-compatible storage adapter; licence is recorded below. |
+| Python | psycopg `[binary]` | `>=3.2,<4` | Unverified | PostgreSQL driver. |
+| Python | python-multipart | `>=0.0.12,<1` | Unverified | Multipart upload parsing. |
+| Python | httpx | `>=0.27,<1` | Unverified | Outbound HTTP requests to configured AI providers. |
+| Python | Celery `[redis]` | `>=5.4,<6` | Unverified | Asynchronous job queue and Redis transport. |
+| Python | pypdf | `>=5,<7` | Unverified | Reading uploaded PDF scripts and documents. |
+| Python | PySceneDetect (`scenedetect`) | `0.7.4` | BSD-3-Clause | Local shot-boundary detection; licence is recorded below. |
+| Python | Faster Whisper (`faster-whisper`) | `1.2.1` | MIT | Local timestamped speech transcription; licence is recorded below. |
+| Python | PaddleOCR (`paddleocr`) | `3.8.0` | Apache-2.0 | Local image text detection/recognition; licence is recorded below. |
+| Python | PaddlePaddle CPU (`paddlepaddle`) | `3.3.1` | Apache-2.0 | Runtime for local PaddleOCR inference; licence is recorded below. |
+| Python | opencv-python | `>=4.9,<6` | Unverified | Video frame decoding and picture-signal measurements. |
+| Python | NumPy | `>=1.26,<3` | Unverified | Array operations for local media analysis. |
+| npm | jspdf | `4.2.1` | MIT | Browser-side PDF report export. |
+| npm | lucide-react | `0.468.0` | ISC | Frontend interface icons. |
+| npm | next | `15.5.31` | MIT | Next.js application framework. |
+| npm | react | `19.3.1` | MIT | Frontend component runtime. |
+| npm | react-dom | `19.3.1` | MIT | Browser DOM renderer. |
+| npm dev | @tailwindcss/postcss | `4.3.5` | MIT | Tailwind CSS build integration. |
+| npm dev | @types/node | `22.20.8` | MIT | Node.js TypeScript declarations. |
+| npm dev | @types/react | `19.3.3` | MIT | React TypeScript declarations. |
+| npm dev | @types/react-dom | `19.3.0` | MIT | React DOM TypeScript declarations. |
+| npm dev | eslint | `9.39.5` | MIT | JavaScript/TypeScript linting. |
+| npm dev | eslint-config-next | `15.5.31` | MIT | Next.js lint rules. |
+| npm dev | tailwindcss | `4.3.5` | MIT | Utility CSS framework and build-time processing. |
+| npm dev | TypeScript | `5.9.3` | Apache-2.0 | Type checking and JavaScript compilation. |
+| npm override | postcss | `8.5.35` | Unverified | Pinned transitive CSS processor version. |
+
+Frontend package versions and licences above were read from the checked-in
+lockfile metadata. The Python licence entries marked unverified need
+verification against the installed/resolved package versions before production
+approval. This table records direct dependencies, not every transitive
+dependency; see `package-lock.json` and the Python environment lock/export
+when one is created.
+
 ## Database migrations
 
 | Library | Version | License | Purpose | Source |

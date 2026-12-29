@@ -47,7 +47,10 @@ class AttentionRiskOutcome:
             "status": self.status.value,
             "message": self.message,
             "measured_values": {
-                "notes": [note.model_dump(mode="json") for note in self.notes],
+                "notes": [
+                    {**note.model_dump(mode="json"), "evidence_class": "E"}
+                    for note in self.notes
+                ],
                 "qualitative_only": True,
             },
             "error_code": self.error_code,

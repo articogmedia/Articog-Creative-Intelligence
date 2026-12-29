@@ -89,6 +89,7 @@ def _read_finding(
         human_verification_required=finding.human_verification_required,
         speech_language=finding.speech_language,
         merged_sources=finding.merged_sources,
+        reviewer_assessments=finding.reviewer_assessments or [],
         verification_status=finding.verification_status,
         verification_source=finding.verification_source,
         evidence=[
@@ -231,6 +232,7 @@ def export_findings_csv(
             "status",
             "human_verification_required",
             "speech_language",
+            "reviewer_assessments",
             "verification_status",
         ]
     )
@@ -264,6 +266,7 @@ def export_findings_csv(
                     finding["status"],
                     finding["human_verification_required"],
                     finding["speech_language"],
+                    json.dumps(finding["reviewer_assessments"], ensure_ascii=True),
                     finding["verification_status"],
                 )
             )
@@ -333,6 +336,10 @@ def _findings_export_records(
                 "status": read.review_status.value,
                 "human_verification_required": finding.human_verification_required,
                 "speech_language": finding.speech_language,
+                "reviewer_assessments": [
+                    assessment.model_dump(mode="json")
+                    for assessment in read.reviewer_assessments
+                ],
                 "verification_status": finding.verification_status,
                 "evidence": [
                     {

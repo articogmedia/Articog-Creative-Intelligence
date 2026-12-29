@@ -672,6 +672,7 @@ def _incomplete_local_text_checks(
                 measured_values={
                     "placement_profile": profile_key,
                     "margins_percent": _safe_zone_summary(project, settings),
+                    "profile_provenance": _safe_zone_provenance(project, settings),
                 },
             )
         )
@@ -804,6 +805,7 @@ async def _run_local_text_checks(
                 measured_values={
                     "placement_profile": placement_profile,
                     "margins_percent": None,
+                    "profile_provenance": _safe_zone_provenance(project, settings),
                 },
             )
         elif margins_error is not None:
@@ -817,6 +819,7 @@ async def _run_local_text_checks(
                 measured_values={
                     "placement_profile": placement_profile,
                     "margins_percent": None,
+                    "profile_provenance": _safe_zone_provenance(project, settings),
                 },
             )
         elif ocr_error is not None:
@@ -830,23 +833,47 @@ async def _run_local_text_checks(
                 measured_values={
                     "placement_profile": placement_profile,
                     "margins_percent": _safe_zone_summary(project, settings),
+                    "profile_provenance": _safe_zone_provenance(project, settings),
                 },
             )
         else:
+            profile_provenance = _safe_zone_provenance(project, settings)
+            profile_has_verification_record = (
+                profile_provenance["status"] == "provenance_supplied"
+            )
             safe_zone_check = VisualCheckOutcome(
                 check_id="visual_safe_zone",
-                status=TechnicalCheckStatus.COMPLETE,
+                status=(
+                    TechnicalCheckStatus.COMPLETE
+                    if profile_has_verification_record
+                    else TechnicalCheckStatus.INCOMPLETE
+                ),
                 message=(
                     f"{placement_profile.title()} safe-zone check reviewed {len(text_blocks)} OCR text block(s); "
-                    f"{len(safe_zone_findings)} overlap(s) were found."
+                    f"{len(safe_zone_findings)} overlap(s) were found using a profile with verification metadata."
+                    if profile_has_verification_record
+                    else (
+                        f"{placement_profile.title()} safe-zone check used pilot margins; "
+                        "current placement guidance is not verified. Configure source_url and verified_at "
+                        "for this placement before treating the check as complete."
+                    )
                 ),
-                error_code=None,
+                error_code=(
+                    None
+                    if profile_has_verification_record
+                    else "SAFE_ZONE_PROFILE_UNVERIFIED"
+                ),
                 finding_count=len(safe_zone_findings),
-                verification_status="local_model",
+                verification_status=(
+                    "local_model"
+                    if profile_has_verification_record
+                    else "not_verified"
+                ),
                 measured_values={
                     "placement_profile": placement_profile,
                     "margins_percent": _safe_zone_summary(project, settings),
                     "reviewed_text_blocks": len(text_blocks),
+                    "profile_provenance": profile_provenance,
                 },
             )
         checks.append(safe_zone_check)
@@ -905,6 +932,26 @@ def _safe_zone_summary(
         "top": margins.top,
         "bottom": margins.bottom,
         "side": margins.side,
+    }
+
+
+def _safe_zone_provenance(
+    project: Project,
+    settings: Settings,
+) -> dict[str, str | None]:
+    try:
+        margins = _safe_zone_margins(project, settings)
+    except (ValueError, KeyError):
+        return {"status": "invalid", "source_url": None, "verified_at": None}
+    if margins is None:
+        return {"status": "unavailable", "source_url": None, "verified_at": None}
+    has_verification_record = (
+        margins.source_url is not None and margins.verified_at is not None
+    )
+    return {
+        "status": "provenance_supplied" if has_verification_record else "pilot_unverified",
+        "source_url": str(margins.source_url) if margins.source_url is not None else None,
+        "verified_at": margins.verified_at.isoformat() if margins.verified_at is not None else None,
     }
 
 

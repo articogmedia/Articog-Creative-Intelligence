@@ -403,6 +403,7 @@ def _build_assessment_values(
     criteria = {
         criterion.criterion_id: {
             "criterion_id": criterion.criterion_id,
+            "evidence_class": "C",
             "label": criterion.label,
             "description": criterion.description,
             "weight": criterion.weight,
@@ -536,6 +537,7 @@ def _build_assessment_values(
         stop_hold_flags.extend(policy_risk_flags)
 
     values: dict[str, object] = {
+        "evidence_class": "C",
         "video_type": video_type,
         "objective_profile": objective_profile_key(objective),
         "rubric_id": rubric.rubric_id,

@@ -140,6 +140,8 @@ class FullVideoReviewTests(unittest.IsolatedAsyncioTestCase):
         fake_provider.generate_attention_risk_with_video.assert_awaited_once()
         fake_provider.delete_uploaded_video.assert_awaited_once_with(uploaded)
         self.assertEqual(result.attention_risk.status, TechnicalCheckStatus.COMPLETE)
+        attention_notes = result.attention_risk.as_check_result()["measured_values"]["notes"]
+        self.assertTrue(all(note["evidence_class"] == "E" for note in attention_notes))
         self.assertEqual(result.creative_effectiveness.error_code, "QUICK_SCAN_ONLY")
         self.assertEqual(result.reviewers.order_of_events.error_code, "QUICK_SCAN_ONLY")
         self.assertEqual(result.reviewers.speech_lip_sync.error_code, "QUICK_SCAN_ONLY")

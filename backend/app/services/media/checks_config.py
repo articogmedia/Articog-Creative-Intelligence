@@ -32,6 +32,7 @@ class TechnicalThresholds:
     loudness_target_lufs: float
     loudness_tolerance_lu: float
     true_peak_max_dbfs: float
+    audio_sample_peak_max_dbfs: float
 
 
 PILOT_THRESHOLDS: dict[str, TechnicalThresholds] = {
@@ -57,6 +58,7 @@ PILOT_THRESHOLDS: dict[str, TechnicalThresholds] = {
         loudness_target_lufs=-16.0,
         loudness_tolerance_lu=3.0,
         true_peak_max_dbfs=-1.0,
+        audio_sample_peak_max_dbfs=-0.1,
     ),
     "brand_film": TechnicalThresholds(
         minimum_duration_seconds=5.0,
@@ -80,6 +82,7 @@ PILOT_THRESHOLDS: dict[str, TechnicalThresholds] = {
         loudness_target_lufs=-23.0,
         loudness_tolerance_lu=4.0,
         true_peak_max_dbfs=-1.0,
+        audio_sample_peak_max_dbfs=-0.1,
     ),
     # These are the existing short-ad pilot thresholds, not YouTube delivery requirements.
     # Buyer requirements remain a separate, pinned Delivery QC profile.
@@ -105,5 +108,6 @@ PILOT_THRESHOLDS: dict[str, TechnicalThresholds] = {
         loudness_target_lufs=-16.0,
         loudness_tolerance_lu=3.0,
         true_peak_max_dbfs=-1.0,
+        audio_sample_peak_max_dbfs=-0.1,
     ),
 }

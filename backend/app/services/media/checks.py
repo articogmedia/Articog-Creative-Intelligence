@@ -15,6 +15,14 @@ from app.schemas.reviews import FindingSeverity, VideoType
 from app.services.media.checks_config import PILOT_THRESHOLDS, TechnicalThresholds
 from app.services.media.ffmpeg import probe_video
 from app.services.media.motion import MotionCutRhythmFailure, measure_motion_cut_rhythm
+from app.services.media.video_signals import (
+    CLIPPED_PIXEL_RATIO,
+    FLICKER_MEAN_LUMA_DELTA,
+    FLICKER_TRANSITIONS_PER_SECOND,
+    REPEATED_FRAME_MEAN_DELTA,
+    VideoSignalFailure,
+    analyze_video_signals,
+)
 
 
 @dataclass(frozen=True)
@@ -28,6 +36,7 @@ class TechnicalFindingDraft:
     start_seconds: float
     end_seconds: float
     measured_evidence: str
+    human_verification_required: bool = False
 
 
 @dataclass(frozen=True)
@@ -81,10 +90,14 @@ def run_technical_checks(
             _incomplete(check_id, "METADATA_UNAVAILABLE", "This check requires video metadata.")
             for check_id in (
                 "motion_cut_rhythm",
+                "exposure_clipping",
+                "repeated_frames_cadence",
+                "flicker",
                 "black_frames",
                 "frozen_frames",
                 "silence",
                 "loudness",
+                "audio_sample_clipping",
             )
         )
         return TechnicalChecksReport(metadata={}, findings=[], checks=checks)
@@ -114,6 +127,11 @@ def run_technical_checks(
 
     on_stage("checking_motion_cut_rhythm", 20)
     checks.append(_motion_cut_rhythm_check(video_path))
+
+    on_stage("checking_picture_signals", 28)
+    picture_checks, picture_findings = _picture_signal_checks(video_path)
+    checks.extend(picture_checks)
+    findings.extend(picture_findings)
 
     on_stage("checking_black_frames", 38)
     try:
@@ -157,6 +175,7 @@ def run_technical_checks(
                         f"Measured black interval: {interval['duration_seconds']:.3f}s "
                         f"from {interval['start_seconds']:.3f}s to {interval['end_seconds']:.3f}s."
                     ),
+                    human_verification_required=True,
                 )
             )
     except MediaCheckFailure as error:
@@ -203,6 +222,7 @@ def run_technical_checks(
                         f"Measured frozen interval: {interval['duration_seconds']:.3f}s "
                         f"from {interval['start_seconds']:.3f}s to {interval['end_seconds']:.3f}s."
                     ),
+                    human_verification_required=True,
                 )
             )
     except MediaCheckFailure as error:
@@ -342,11 +362,208 @@ def run_technical_checks(
         except MediaCheckFailure as error:
             checks.append(_incomplete("loudness", error.code, str(error)))
 
+    on_stage("checking_audio_sample_clipping", 84)
+    if not metadata.get("has_audio", bool(metadata.get("audio_codec"))):
+        checks.append(
+            _incomplete(
+                "audio_sample_clipping",
+                "AUDIO_STREAM_MISSING",
+                "No audio stream is available for sample-clipping checks.",
+            )
+        )
+    else:
+        try:
+            sample_peak_log = _run_filter(
+                video_path,
+                "audio",
+                "astats=metadata=0:reset=0:measure_perchannel=Peak_level:measure_overall=Peak_level",
+            )
+            sample_peak = _parse_sample_peak(sample_peak_log)
+            checks.append(
+                TechnicalCheckResult(
+                    check_id="audio_sample_clipping",
+                    status="complete",
+                    message="Decoded audio sample peak measured with FFmpeg astats.",
+                    measured_values={
+                        "sample_peak_dbfs": sample_peak,
+                        "sample_peak_threshold_dbfs": thresholds.audio_sample_peak_max_dbfs,
+                    },
+                )
+            )
+            if (
+                sample_peak is not None
+                and sample_peak >= thresholds.audio_sample_peak_max_dbfs
+            ):
+                findings.append(
+                    _finding(
+                        code="AUDIO_SAMPLE_CLIPPING_CANDIDATE",
+                        severity=FindingSeverity.SHOULD_FIX,
+                        title="Audio sample peak is at the clipping threshold",
+                        description=(
+                            "Decoded audio samples reached the configured sample-peak threshold. "
+                            "This is a clipping candidate and requires human listening review."
+                        ),
+                        suggested_fix=(
+                            "Listen to the flagged audio and inspect the source waveform before "
+                            "changing the mix."
+                        ),
+                        evidence_type="ffmpeg_astats_sample_peak",
+                        start_seconds=0.0,
+                        end_seconds=duration,
+                        measured_evidence=(
+                            f"Measured sample peak: {sample_peak:.2f} dBFS; "
+                            f"pilot review threshold: {thresholds.audio_sample_peak_max_dbfs:.2f} dBFS."
+                        ),
+                        human_verification_required=True,
+                    )
+                )
+        except MediaCheckFailure as error:
+            checks.append(_incomplete("audio_sample_clipping", error.code, str(error)))
+
     return TechnicalChecksReport(
         metadata=metadata,
         findings=findings,
         checks=checks,
     )
+
+
+def _picture_signal_checks(
+    video_path: Path,
+) -> tuple[list[TechnicalCheckResult], list[TechnicalFindingDraft]]:
+    try:
+        signals = analyze_video_signals(video_path)
+    except VideoSignalFailure as error:
+        return (
+            [
+                _incomplete(check_id, error.code, str(error))
+                for check_id in (
+                    "exposure_clipping",
+                    "repeated_frames_cadence",
+                    "flicker",
+                )
+            ],
+            [],
+        )
+
+    exposure_values = {
+        "intervals": signals.exposure_intervals,
+        "analyzed_frames": signals.frame_count,
+        "frame_rate": signals.frame_rate,
+        "clipped_pixel_ratio_threshold": CLIPPED_PIXEL_RATIO,
+    }
+    repeated_values = {
+        "repeated_frame_count": signals.repeated_frame_count,
+        "repeated_frame_ratio": signals.repeated_frame_ratio,
+        "intervals": signals.repeated_frame_intervals,
+        "mean_frame_delta_threshold": REPEATED_FRAME_MEAN_DELTA,
+        "analyzed_frames": signals.frame_count,
+    }
+    flicker_values = {
+        "intervals": signals.flicker_intervals,
+        "mean_luma_delta_threshold": FLICKER_MEAN_LUMA_DELTA,
+        "transitions_per_second_threshold": FLICKER_TRANSITIONS_PER_SECOND,
+        "analyzed_frames": signals.frame_count,
+        "frame_rate": signals.frame_rate,
+    }
+    checks = [
+        TechnicalCheckResult(
+            "exposure_clipping",
+            "complete",
+            f"Exposure clipping signal check analyzed {signals.frame_count} decoded frames.",
+            exposure_values,
+        ),
+        TechnicalCheckResult(
+            "repeated_frames_cadence",
+            "complete",
+            f"Repeated-frame signal check measured {signals.repeated_frame_count} near-identical adjacent frame(s).",
+            repeated_values,
+        ),
+        TechnicalCheckResult(
+            "flicker",
+            "complete",
+            f"Flicker signal check analyzed {signals.frame_count} decoded frames.",
+            flicker_values,
+        ),
+    ]
+    findings: list[TechnicalFindingDraft] = []
+    for interval in signals.exposure_intervals:
+        kind = str(interval["kind"])
+        start = float(interval["start_seconds"])
+        end = float(interval["end_seconds"])
+        ratio = float(interval["max_clipped_pixel_ratio"])
+        findings.append(
+            _finding(
+                code="VIDEO_EXPOSURE_CLIPPING_CANDIDATE",
+                severity=FindingSeverity.SHOULD_FIX,
+                title=f"Possible clipped {kind} detail requires review",
+                description=(
+                    "A sampled frame contains a concentrated near-black or near-white region. "
+                    "This is a signal only; lighting and intentional graphic choices require human review."
+                ),
+                suggested_fix="Inspect the flagged frames on the intended display before changing exposure.",
+                evidence_type="opencv_luma_clipping_signal",
+                start_seconds=start,
+                end_seconds=end,
+                measured_evidence=(
+                    f"Measured {interval['flagged_frame_count']} frame(s) with up to "
+                    f"{ratio:.1%} of sampled pixels at the {kind} clipping threshold, "
+                    f"from {start:.3f}s to {end:.3f}s."
+                ),
+                human_verification_required=True,
+            )
+        )
+    if (
+        signals.repeated_frame_count >= 3
+        and signals.repeated_frame_ratio >= 0.01
+        and signals.repeated_frame_intervals
+    ):
+        start = signals.repeated_frame_intervals[0]["start_seconds"]
+        end = signals.repeated_frame_intervals[-1]["end_seconds"]
+        findings.append(
+            _finding(
+                code="VIDEO_REPEATED_FRAME_CADENCE_CANDIDATE",
+                severity=FindingSeverity.SHOULD_FIX,
+                title="Repeated-frame or cadence signal requires review",
+                description=(
+                    "Adjacent decoded frames were identical or nearly identical more often than "
+                    "the pilot signal threshold. Intentional stills and cadence conversions require human review."
+                ),
+                suggested_fix="Inspect the source frames and delivery cadence before changing the edit.",
+                evidence_type="opencv_adjacent_frame_similarity",
+                start_seconds=start,
+                end_seconds=end,
+                measured_evidence=(
+                    f"Measured {signals.repeated_frame_count} repeated adjacent frame(s) "
+                    f"({signals.repeated_frame_ratio:.1%} of analyzed frame pairs) across "
+                    f"{start:.3f}s to {end:.3f}s."
+                ),
+                human_verification_required=True,
+            )
+        )
+    for interval in signals.flicker_intervals:
+        start = interval["start_seconds"]
+        end = interval["end_seconds"]
+        findings.append(
+            _finding(
+                code="VIDEO_FLICKER_CANDIDATE",
+                severity=FindingSeverity.SHOULD_FIX,
+                title="Rapid luminance-change signal requires review",
+                description=(
+                    "Several consecutive frame-to-frame luminance changes exceeded the pilot signal threshold. "
+                    "This may be intentional cutting or lighting and requires human review."
+                ),
+                suggested_fix="Review the flagged sequence at playback speed and on the intended display.",
+                evidence_type="opencv_frame_luminance_delta",
+                start_seconds=start,
+                end_seconds=end,
+                measured_evidence=(
+                    f"Measured rapid luminance changes from {start:.3f}s to {end:.3f}s; "
+                    f"mean frame delta threshold: {FLICKER_MEAN_LUMA_DELTA:.1f}/255."
+                ),
+                human_verification_required=True,
+            )
+        )
+    return checks, findings
 
 
 def serialize_check_results(checks: list[TechnicalCheckResult]) -> list[dict[str, object]]:
@@ -555,6 +772,29 @@ def _parse_loudness(log: str) -> tuple[float, float | str]:
     return float(loudness_values[-1]), true_peak
 
 
+def _parse_sample_peak(log: str) -> float | None:
+    peak_values = re.findall(
+        r"\bPeak level dB:\s*(-?(?:\d+(?:\.\d+)?|inf))",
+        log,
+        re.IGNORECASE,
+    )
+    if not peak_values:
+        raise MediaCheckFailure(
+            "SAMPLE_PEAK_MEASUREMENT_UNAVAILABLE",
+            "FFmpeg astats output did not contain a sample-peak measurement.",
+        )
+    peak_value = peak_values[-1].lower()
+    if peak_value == "-inf":
+        return None
+    peak = float(peak_value)
+    if not math.isfinite(peak):
+        raise MediaCheckFailure(
+            "SAMPLE_PEAK_MEASUREMENT_INVALID",
+            "FFmpeg astats returned an invalid sample-peak measurement.",
+        )
+    return peak
+
+
 def _finding(
     *,
     code: str,
@@ -566,6 +806,7 @@ def _finding(
     start_seconds: float,
     end_seconds: float,
     measured_evidence: str,
+    human_verification_required: bool = False,
 ) -> TechnicalFindingDraft:
     start = max(0.0, round(start_seconds, 3))
     end = max(start, round(end_seconds, 3))
@@ -579,6 +820,7 @@ def _finding(
         start_seconds=start,
         end_seconds=end,
         measured_evidence=measured_evidence,
+        human_verification_required=human_verification_required,
     )
 
 

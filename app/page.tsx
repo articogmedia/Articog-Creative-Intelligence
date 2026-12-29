@@ -23,6 +23,7 @@ import AdminAuditLog from "./components/AdminAuditLog";
 import RubricEditor from "./components/RubricEditor";
 import DeliveryProfileEditor from "./components/DeliveryProfileEditor";
 import TimelineMarkerTrack from "./components/TimelineMarkerTrack";
+import { formatEvidenceClass } from "./reviews/evidence";
 import {
   Button,
   Card,
@@ -93,6 +94,7 @@ type DashboardStatusFilter = "all" | "ready" | "must-fix" | "failed" | "incomple
 type ReviewTypeFilter = "all" | VideoType;
 type ProjectStatusFilter = "all" | "fix" | "hold" | "ready" | "incomplete" | "in_progress";
 type EstimatedAttentionNote = {
+  evidence_class: "E";
   dimension:
     | "hook_timing"
     | "information_density"
@@ -152,6 +154,7 @@ function parseEstimatedAttentionNotes(value: unknown): EstimatedAttentionNote[] 
     return [{
       dimension: item.dimension,
       assessment: item.assessment,
+      evidence_class: "E",
       start_seconds: item.start_seconds,
       end_seconds: item.end_seconds,
       observation: item.observation,
@@ -1590,7 +1593,7 @@ export default function Home() {
                                   >
                                     {note.start_seconds.toFixed(2)}–{note.end_seconds.toFixed(2)}s
                                   </button>
-                                  <span>{note.observation}</span>
+                                  <span>{formatEvidenceClass(note.evidence_class)}: {note.observation}</span>
                                 </li>
                               ))}
                             </ul>

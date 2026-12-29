@@ -36,6 +36,7 @@ from app.services.ai.visual_review import (
     VisualReviewReference,
 )
 from app.services.media.ffmpeg import extract_timestamped_frames
+from app.services.media.checks import TechnicalChecksReport, TechnicalFindingDraft
 from app.services.media.scenes import SceneFramePlan
 from video_fixtures import generate_video_fixtures
 
@@ -630,6 +631,7 @@ class ReviewJobProcessingTests(unittest.TestCase):
                 *,
                 severity: FindingSeverity = FindingSeverity.SHOULD_FIX,
                 confidence: float = 0.9,
+                additional_intervals: tuple[tuple[float, float], ...] = (),
             ) -> FindingOutput:
                 return FindingOutput(
                     code=code,
@@ -646,6 +648,18 @@ class ReviewJobProcessingTests(unittest.TestCase):
                             evidence_class=EvidenceClass.MODEL_OBSERVATION,
                             quote_or_observation=f"Logo is missing from {start} to {end} seconds.",
                         )
+                    ]
+                    + [
+                        Evidence(
+                            start_seconds=interval_start,
+                            end_seconds=interval_end,
+                            evidence_type="gemini_video_observation",
+                            evidence_class=EvidenceClass.MODEL_OBSERVATION,
+                            quote_or_observation=(
+                                f"Logo is missing from {interval_start} to {interval_end} seconds."
+                            ),
+                        )
+                        for interval_start, interval_end in additional_intervals
                     ],
                 )
 
@@ -677,7 +691,15 @@ class ReviewJobProcessingTests(unittest.TestCase):
                 session,
                 job,
                 asset,
-                [draft("ORDER_OF_EVENTS_BRAND_LOGO", 10.0, 12.0)],
+                [
+                    draft(
+                        "VISUAL_PLACE_LIGHT_SHADOW",
+                        30.0,
+                        32.0,
+                        additional_intervals=((3.5, 4.0),),
+                    ),
+                    draft("ORDER_OF_EVENTS_BRAND_LOGO", 10.0, 12.0),
+                ],
                 set(),
                 category="visual",
             )
@@ -689,12 +711,13 @@ class ReviewJobProcessingTests(unittest.TestCase):
                 .order_by(Finding.created_at, Finding.id)
             ).all()
             self.assertEqual(len(findings), 2)
-            merged = next(finding for finding in findings if len(finding.evidence) == 2)
+            merged = next(finding for finding in findings if len(finding.evidence) >= 2)
             self.assertEqual(
                 {item.reviewer for item in merged.evidence},
                 {
                     "Visual reviewer: Visual: product and brand",
                     "Visual reviewer: Full video: order of events",
+                    "Visual reviewer: Visual: place and light",
                 },
             )
             self.assertEqual(
@@ -702,10 +725,159 @@ class ReviewJobProcessingTests(unittest.TestCase):
                 {
                     "Visual reviewer: Visual: product and brand",
                     "Visual reviewer: Full video: order of events",
+                    "Visual reviewer: Visual: place and light",
                 },
             )
             self.assertEqual(merged.severity, FindingSeverity.MUST_FIX.value)
             self.assertEqual(merged.confidence, 0.95)
+            self.assertEqual(len(merged.evidence), 4)
+            self.assertTrue(merged.human_verification_required)
+            self.assertEqual(merged.verification_status, "disagreed")
+            self.assertEqual(
+                {assessment["reviewer"] for assessment in merged.reviewer_assessments},
+                {
+                    "Visual reviewer: Visual: product and brand",
+                    "Visual reviewer: Full video: order of events",
+                    "Visual reviewer: Visual: place and light",
+                },
+            )
+
+    def test_same_code_does_not_merge_unrelated_overlapping_faults(self) -> None:
+        job_id, _ = self._create_job(source=self.videos["clean"])
+        with self.session_factory() as session:
+            job = session.get(ReviewJob, job_id)
+            if job is None:
+                raise AssertionError("Expected the test review job to exist.")
+            finding = Finding(
+                workspace_id=job.workspace_id,
+                job_id=job.id,
+                dedupe_key="same-code-first-fault",
+                code="VISUAL_PRODUCT_BRAND_LOGO",
+                category="visual",
+                severity=FindingSeverity.SHOULD_FIX.value,
+                title="Brand logo disappears after a cut",
+                description="The brand logo is absent after the scene changes.",
+                suggested_fix="Keep the brand mark visible through the cut.",
+                confidence=0.9,
+                verification_source="original",
+                rubric_version=job.rubric_version,
+            )
+            session.add(finding)
+            session.flush()
+            session.add(
+                EvidenceRecord(
+                    workspace_id=job.workspace_id,
+                    finding_id=finding.id,
+                    asset_id=job.main_asset_id,
+                    start_seconds=1,
+                    end_seconds=3,
+                    evidence_type="gemini_video_observation",
+                    evidence_class=EvidenceClass.MODEL_OBSERVATION.value,
+                    quote_or_observation="The logo is missing.",
+                    reviewer="Visual reviewer: Visual: product and brand",
+                )
+            )
+            session.add(
+                EvidenceRecord(
+                    workspace_id=job.workspace_id,
+                    finding_id=finding.id,
+                    asset_id=job.main_asset_id,
+                    start_seconds=10,
+                    end_seconds=12,
+                    evidence_type="gemini_video_observation",
+                    evidence_class=EvidenceClass.MODEL_OBSERVATION.value,
+                    quote_or_observation="The logo is missing later in the video.",
+                    reviewer="Visual reviewer: Full video: order of events",
+                )
+            )
+            session.flush()
+
+            same_issue_outside_overlap = tasks._overlapping_finding_from_another_reviewer(
+                session,
+                job,
+                finding.title,
+                finding.description,
+                1,
+                3,
+                "Visual reviewer: Visual: product and brand",
+                "visual",
+                "original",
+            )
+            match = tasks._overlapping_finding_from_another_reviewer(
+                session,
+                job,
+                "The subtitle is difficult to read",
+                "A subtitle overlaps the product label and has low contrast.",
+                2,
+                4,
+                "Visual reviewer: Visual: visible text",
+                "visual",
+                "original",
+            )
+
+            self.assertIsNone(same_issue_outside_overlap)
+            self.assertIsNone(match)
+
+    def test_saving_technical_signal_persists_human_review_gate(self) -> None:
+        job_id, _ = self._create_job(source=self.videos["clean"])
+        with self.session_factory() as session:
+            job = session.get(ReviewJob, job_id)
+            asset = session.get(Asset, job.main_asset_id)
+            self.assertIsNotNone(job)
+            self.assertIsNotNone(asset)
+            report = TechnicalChecksReport(
+                metadata={"duration_seconds": 5.0},
+                checks=[],
+                findings=[
+                    TechnicalFindingDraft(
+                        code="VIDEO_EXPOSURE_CLIPPING_CANDIDATE",
+                        severity=FindingSeverity.SHOULD_FIX,
+                        title="Exposure clipping candidate",
+                        description="A sampled interval may contain clipped highlights.",
+                        suggested_fix="Review the interval in context.",
+                        evidence_type="opencv_picture_signal",
+                        start_seconds=1.0,
+                        end_seconds=2.0,
+                        measured_evidence="Measured clipped highlight pixels.",
+                        human_verification_required=True,
+                    )
+                ],
+            )
+            visual_review = SimpleNamespace(
+                as_check_results=lambda: [],
+                findings=[],
+            )
+            full_video_assessment = SimpleNamespace(
+                as_check_results=lambda: [],
+                reviewers=SimpleNamespace(findings=[]),
+            )
+            creative_effectiveness = SimpleNamespace(
+                as_check_result=lambda: {
+                    "check_id": "creative_effectiveness",
+                    "status": "incomplete",
+                    "measured_values": {},
+                }
+            )
+
+            tasks._save_report(
+                session,
+                job,
+                asset,
+                report,
+                visual_review,
+                creative_effectiveness,
+                full_video_assessment,
+            )
+
+            finding = session.scalar(
+                select(Finding).where(
+                    Finding.job_id == job_id,
+                    Finding.code == "VIDEO_EXPOSURE_CLIPPING_CANDIDATE",
+                )
+            )
+            self.assertIsNotNone(finding)
+            self.assertTrue(finding.human_verification_required)
+            self.assertEqual(finding.verification_status, "incomplete")
 
     def test_saving_report_marks_job_incomplete_when_cost_limit_is_reached(self) -> None:
         job_id, _ = self._create_job(source=self.videos["clean"])

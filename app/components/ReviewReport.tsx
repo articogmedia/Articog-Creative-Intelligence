@@ -80,6 +80,11 @@ import {
   formatEvidenceTimecode,
   getStoredEvidenceFrameUrl,
 } from "../lib/version-evidence-comparison";
+import {
+  formatEvidenceClass,
+  isEvidenceClass,
+  type EvidenceClass,
+} from "../reviews/evidence";
 
 type VideoType = VideoTypeId;
 type ReviewFindingStatus = FindingResponse["review_status"];
@@ -138,6 +143,7 @@ const SECTION_3_SEVERITY_COLUMN: Partial<Record<VideoType, string>> = {
 };
 type CreativeCriterionAssessment = {
   criterion_id: string;
+  evidence_class: EvidenceClass;
   label: string;
   description: string;
   weight: number;
@@ -160,6 +166,7 @@ type CreativeStopHoldFlag = {
   evidence: CreativeMoment[];
 };
 type CreativeEffectivenessAssessment = {
+  evidence_class: EvidenceClass;
   rubric_id: string | null;
   rubric_version: number | null;
   objective_profile: string | null;
@@ -174,6 +181,7 @@ type CreativeEffectivenessAssessment = {
   assessment_issues: string[];
 };
 type AttentionRiskNote = {
+  evidence_class: "E";
   dimension: "hook_timing" | "information_density" | "repetitive_beats" | "payoff" | "share_rewatch";
   assessment: "attention_risk" | "potential_strength" | "unclear";
   start_seconds: number;
@@ -223,18 +231,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function evidenceLabel(evidence: FindingResponse["evidence"][number]): string {
-  if (evidence.reviewer) return "Reviewer judgement";
-  switch (evidence.evidence_class) {
-    case "A":
-      return "Measured";
-    case "B":
-      return "Observed in the video";
-    case "C":
-      return "Reviewer judgement";
-    case "D":
-    case "E":
-      return "Estimate";
-  }
+  return formatEvidenceClass(evidence.evidence_class);
 }
 
 function verdictTitle(
@@ -321,6 +318,7 @@ function parseCreativeAssessment(value: unknown): CreativeEffectivenessAssessmen
     if (rating !== null && typeof rating !== "number") continue;
     criteria.push({
       criterion_id: item.criterion_id,
+      evidence_class: isEvidenceClass(item.evidence_class) ? item.evidence_class : "C",
       label: item.label,
       description: item.description,
       weight: item.weight,
@@ -362,6 +360,7 @@ function parseCreativeAssessment(value: unknown): CreativeEffectivenessAssessmen
     : [];
 
   return {
+    evidence_class: isEvidenceClass(value.evidence_class) ? value.evidence_class : "C",
     rubric_id: typeof value.rubric_id === "string" ? value.rubric_id : null,
     rubric_version:
       typeof value.rubric_version === "number" ? value.rubric_version : null,
@@ -397,6 +396,7 @@ function parseAttentionRiskNotes(value: unknown): AttentionRiskNote[] {
     return [{
       dimension: item.dimension,
       assessment: item.assessment,
+      evidence_class: "E",
       start_seconds: item.start_seconds,
       end_seconds: item.end_seconds,
       observation: item.observation,
@@ -1768,10 +1768,10 @@ export default function ReviewReport({
       onRetryFindings();
       setApproval(null);
       setApprovalRefresh((current) => current + 1);
-      setLanguageVerificationMessage("Finding language text was verified and saved.");
+      setLanguageVerificationMessage("Human review was recorded for the finding.");
     } catch (error) {
       setLanguageVerificationError(
-        displayError(error, "Could not save language verification. Try again."),
+        displayError(error, "Could not save human verification. Try again."),
       );
     } finally {
       setLanguageVerificationSaving(null);
@@ -3003,12 +3003,41 @@ export default function ReviewReport({
                                 >
                                   {finding.title}
                                 </button>
+                                {finding.verification_status === "disagreed" && (
+                                  <p className="small muted">
+                                    Reviewers disagreed. Their individual assessments are retained below.
+                                  </p>
+                                )}
+                                {(finding.reviewer_assessments?.length ?? 0) > 1 && (
+                                  <details className="reviewer-assessment-details">
+                                    <summary>
+                                      Reviewer assessments ({finding.reviewer_assessments?.length})
+                                    </summary>
+                                    <ul>
+                                      {finding.reviewer_assessments?.map((assessment, index) => (
+                                        <li key={`${assessment.reviewer}-${assessment.start_seconds}-${index}`}>
+                                          <strong>{assessment.reviewer}</strong>
+                                          {" · "}
+                                          {sentenceCaseLabel(assessment.severity)}
+                                          {" · "}
+                                          {Math.round(assessment.confidence * 100)}% confidence
+                                          <p>{assessment.description}</p>
+                                          <p className="small muted">
+                                            {assessment.start_seconds.toFixed(2)}–{assessment.end_seconds.toFixed(2)}s
+                                            {" · "}
+                                            Suggested fix: {assessment.suggested_fix}
+                                          </p>
+                                        </li>
+                                      ))}
+                                    </ul>
+                                  </details>
+                                )}
                                 {finding.human_verification_required && (
                                   <div className="field">
                                     <p className="small muted">
-                                      Human verification required for {finding.speech_language ?? "detected"} language text.
+                                      Human verification is required before this finding can be cleared or the review approved.
                                     </p>
-                                    <label htmlFor={`language-correction-${finding.id}`}>Confirm or correct the text</label>
+                                    <label htmlFor={`language-correction-${finding.id}`}>Reviewer note or correction</label>
                                     <textarea
                                       id={`language-correction-${finding.id}`}
                                       className="textarea"
@@ -3029,7 +3058,7 @@ export default function ReviewReport({
                                     >
                                       {languageVerificationSaving === finding.id
                                         ? "Saving..."
-                                        : "Confirm / correct finding"}
+                                        : "Confirm human review"}
                                     </button>
                                   </div>
                                 )}
@@ -3358,7 +3387,7 @@ export default function ReviewReport({
                       {check.evidence_frame_seconds === null
                         ? "Evidence frame not available"
                         : `Frame ${check.evidence_frame_seconds.toFixed(2)}s`}
-                      {` · Evidence class ${check.evidence_class}`}
+                      {` · ${formatEvidenceClass(check.evidence_class)}`}
                     </p>
                   </li>
                 ))}
@@ -3440,7 +3469,7 @@ export default function ReviewReport({
               >
                 {note.start_seconds.toFixed(2)}–{note.end_seconds.toFixed(2)}s
               </button>
-              <p>{note.observation}</p>
+              <p>{formatEvidenceClass(note.evidence_class)}: {note.observation}</p>
             </li>
           ))}
         </ul>
@@ -3501,6 +3530,10 @@ export default function ReviewReport({
         <p className="small muted">
           Pilot bands: 85+ ready candidate, 70–84 targeted revision, below 70 deeper review. Human review is always required.
         </p>
+        <p className="small muted" aria-label="Evidence class definitions">
+          Evidence classes: A measured; B verified visual or transcript observation; C subjective rubric judgment;
+          D validated statistical prediction (not available until validated); E hypothesis.
+        </p>
         {creativeCheck?.message && <p className="small muted" role="status">{creativeCheck.message}</p>}
         {creativeAssessment?.stop_hold_flags.length ? (
           <div className="creative-stop-hold" role="alert">
@@ -3559,6 +3592,7 @@ export default function ReviewReport({
                   </div>
                   <div className="creative-criterion-meta">
                     <span>{criterion.weight}%</span>
+                    <span className="small muted">{formatEvidenceClass(criterion.evidence_class)}</span>
                     <span className={`check-state ${criterion.assessment_status === "scored" || criterion.assessment_status === "not_applicable" ? "checked" : "incomplete"}`}>
                       {statusText}
                     </span>

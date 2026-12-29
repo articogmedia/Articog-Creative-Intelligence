@@ -50,7 +50,7 @@ from app.db.models import (
 from app.db.session import SessionLocal, engine
 from app.api.routes.findings import _safe_csv_cell
 from app.main import _safe_log_path, app
-from app.schemas.reviews import VideoType
+from app.schemas.reviews import ClientReportEvidence, Evidence, EvidenceClass, VideoType
 from app.services.ai.providers import (
     AIProviderInvalidResponse,
     AIProviderRateLimited,
@@ -73,6 +73,25 @@ TEST_PASSWORD_HASH = hash_password(TEST_PASSWORD)
 
 
 class ReviewApiTests(unittest.TestCase):
+    def test_evidence_schema_accepts_all_specification_classes(self) -> None:
+        for evidence_class in EvidenceClass:
+            with self.subTest(evidence_class=evidence_class.value):
+                evidence = Evidence(
+                    start_seconds=1,
+                    end_seconds=2,
+                    evidence_type="test",
+                    evidence_class=evidence_class,
+                    quote_or_observation="Evidence text",
+                )
+                public_evidence = ClientReportEvidence(
+                    start_seconds=1,
+                    end_seconds=2,
+                    evidence_class=evidence_class,
+                    quote_or_observation="Evidence text",
+                )
+                self.assertEqual(evidence.evidence_class, evidence_class)
+                self.assertEqual(public_evidence.evidence_class, evidence_class)
+
     def setUp(self) -> None:
         Base.metadata.drop_all(bind=engine)
         Base.metadata.create_all(bind=engine)
@@ -1484,8 +1503,12 @@ class ReviewApiTests(unittest.TestCase):
                                 "metadata",
                                 "black_frames",
                                 "frozen_frames",
+                                "exposure_clipping",
+                                "repeated_frames_cadence",
+                                "flicker",
                                 "silence",
                                 "loudness",
+                                "audio_sample_clipping",
                                 "visual_safe_zone",
                             )
                         ]
@@ -1576,8 +1599,12 @@ class ReviewApiTests(unittest.TestCase):
                         "metadata",
                         "black_frames",
                         "frozen_frames",
+                        "exposure_clipping",
+                        "repeated_frames_cadence",
+                        "flicker",
                         "silence",
                         "loudness",
+                        "audio_sample_clipping",
                         "visual_safe_zone",
                     )
                 ]
@@ -1764,8 +1791,12 @@ class ReviewApiTests(unittest.TestCase):
                 "metadata",
                 "black_frames",
                 "frozen_frames",
+                "exposure_clipping",
+                "repeated_frames_cadence",
+                "flicker",
                 "silence",
                 "loudness",
+                "audio_sample_clipping",
                 "visual_safe_zone",
                 "visual_review",
                 "visual_country_details",
@@ -2019,8 +2050,12 @@ class ReviewApiTests(unittest.TestCase):
                 "metadata",
                 "black_frames",
                 "frozen_frames",
+                "exposure_clipping",
+                "repeated_frames_cadence",
+                "flicker",
                 "silence",
                 "loudness",
+                "audio_sample_clipping",
                 "visual_safe_zone",
                 "visual_review",
                 "visual_safe_zone",

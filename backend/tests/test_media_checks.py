@@ -55,6 +55,13 @@ class FFmpegTechnicalChecksTests(unittest.TestCase):
                 for finding in report.findings
             )
         )
+        self.assertTrue(
+            all(
+                finding.human_verification_required
+                for finding in report.findings
+                if finding.code in {"VIDEO_BLACK_INTERVAL", "VIDEO_FROZEN_INTERVAL"}
+            )
+        )
         missing_audio = next(
             finding for finding in report.findings if finding.code == "AUDIO_STREAM_MISSING"
         )
@@ -98,6 +105,49 @@ class FFmpegTechnicalChecksTests(unittest.TestCase):
         self.assertNotIn("VIDEO_FROZEN_INTERVAL", finding_codes)
         self.assertNotIn("AUDIO_SILENCE_INTERVAL", finding_codes)
         self.assertNotIn("AUDIO_STREAM_MISSING", finding_codes)
+        self.assertNotIn("VIDEO_EXPOSURE_CLIPPING_CANDIDATE", finding_codes)
+        self.assertNotIn("VIDEO_REPEATED_FRAME_CADENCE_CANDIDATE", finding_codes)
+        self.assertNotIn("VIDEO_FLICKER_CANDIDATE", finding_codes)
+
+    def test_picture_signal_checks_flag_exposure_repeats_and_flicker_for_human_review(self) -> None:
+        exposure = self._check(self.videos["exposure"])
+        repeated = self._check(self.videos["repeated"])
+        flicker = self._check(self.videos["flicker"])
+
+        exposure_finding = next(
+            finding for finding in exposure.findings
+            if finding.code == "VIDEO_EXPOSURE_CLIPPING_CANDIDATE"
+        )
+        repeated_finding = next(
+            finding for finding in repeated.findings
+            if finding.code == "VIDEO_REPEATED_FRAME_CADENCE_CANDIDATE"
+        )
+        flicker_finding = next(
+            finding for finding in flicker.findings
+            if finding.code == "VIDEO_FLICKER_CANDIDATE"
+        )
+        for finding in (exposure_finding, repeated_finding, flicker_finding):
+            self.assertTrue(finding.human_verification_required)
+            self.assertGreater(finding.end_seconds, finding.start_seconds)
+        self.assertIn("clipping threshold", exposure_finding.measured_evidence)
+        self.assertIn("repeated adjacent frame", repeated_finding.measured_evidence)
+        self.assertIn("luminance changes", flicker_finding.description)
+
+    def test_audio_sample_peak_candidate_requires_human_listening_review(self) -> None:
+        report = self._check(self.videos["clipped_audio"])
+        checks = {check.check_id: check for check in report.checks}
+        finding = next(
+            finding for finding in report.findings
+            if finding.code == "AUDIO_SAMPLE_CLIPPING_CANDIDATE"
+        )
+
+        self.assertEqual(checks["audio_sample_clipping"].status, "complete")
+        self.assertGreaterEqual(
+            checks["audio_sample_clipping"].measured_values["sample_peak_dbfs"],
+            checks["audio_sample_clipping"].measured_values["sample_peak_threshold_dbfs"],
+        )
+        self.assertTrue(finding.human_verification_required)
+        self.assertIn("human listening review", finding.description)
 
     def test_unavailable_ffmpeg_checks_are_reported_incomplete_without_findings(self) -> None:
         settings = SimpleNamespace(

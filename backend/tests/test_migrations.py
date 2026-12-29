@@ -12,7 +12,7 @@ from app.db.models import Base
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 BASELINE_REVISION = "64e4a1daee25"
-HEAD_REVISION = "c4f6e8a0b2d1"
+HEAD_REVISION = "d1e5a7c9f3b2"
 
 
 class AlembicInitializationTests(unittest.TestCase):
@@ -81,7 +81,7 @@ class AlembicInitializationTests(unittest.TestCase):
                 finding = connection.execute(
                     text(
                         "SELECT category, severity, dedupe_key, human_verification_required, "
-                        "merged_sources, verification_status, verification_source "
+                        "merged_sources, reviewer_assessments, verification_status, verification_source "
                         "FROM findings WHERE id = 'finding-1'"
                     )
                 ).one()
@@ -117,6 +117,7 @@ class AlembicInitializationTests(unittest.TestCase):
             self.assertEqual(finding.dedupe_key, "finding-1")
             self.assertFalse(finding.human_verification_required)
             self.assertEqual(finding.merged_sources, "[]")
+            self.assertEqual(finding.reviewer_assessments, "[]")
             self.assertEqual(finding.verification_status, "not_required")
             self.assertEqual(finding.verification_source, "original")
             self.assertEqual(evidence.evidence_class, "A")

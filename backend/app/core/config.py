@@ -1,10 +1,11 @@
+from datetime import date
 from functools import lru_cache
 import json
 from pathlib import Path
 import re
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -14,11 +15,25 @@ class SafeZoneMargins(BaseModel):
     top: int = Field(ge=0, le=100)
     bottom: int = Field(ge=0, le=100)
     side: int = Field(ge=0, lt=50)
+    source_url: HttpUrl | None = None
+    verified_at: date | None = None
+
+    @field_validator("verified_at", mode="before")
+    @classmethod
+    def parse_verified_at(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            try:
+                return date.fromisoformat(value)
+            except ValueError as error:
+                raise ValueError("verified_at must be an ISO 8601 date.") from error
+        return value
 
     @model_validator(mode="after")
     def validate_vertical_margins(self) -> "SafeZoneMargins":
         if self.top + self.bottom >= 100:
             raise ValueError("Safe-zone top and bottom margins must leave visible video area.")
+        if (self.source_url is None) != (self.verified_at is None):
+            raise ValueError("Safe-zone source_url and verified_at must be configured together.")
         return self
 
 

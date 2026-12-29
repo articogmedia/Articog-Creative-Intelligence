@@ -639,6 +639,12 @@ def _save_report(
             description=draft.description,
             suggested_fix=draft.suggested_fix,
             confidence=1.0,
+            human_verification_required=draft.human_verification_required,
+            verification_status=(
+                "incomplete"
+                if draft.human_verification_required
+                else "not_required"
+            ),
             rubric_version=job.rubric_version,
         )
         session.add(finding)
@@ -712,25 +718,47 @@ def _save_visual_findings(
     for draft in findings:
         first_evidence = draft.evidence[0]
         reviewer = _finding_reviewer(draft.code, category)
+        reviewer_assessment = {
+            "reviewer": reviewer,
+            "code": draft.code,
+            "severity": draft.severity.value,
+            "confidence": draft.confidence,
+            "title": draft.title,
+            "description": draft.description,
+            "suggested_fix": draft.suggested_fix,
+            "start_seconds": first_evidence.start_seconds,
+            "end_seconds": first_evidence.end_seconds,
+            "verification_source": draft.verification_source,
+        }
         dedupe_key = _finding_key(
             draft.code,
             first_evidence.start_seconds,
             first_evidence.end_seconds,
             draft.verification_source,
         )
-        matching_finding = _overlapping_finding_from_another_reviewer(
-            session,
-            job,
-            draft.code,
-            draft.title,
-            draft.description,
-            first_evidence.start_seconds,
-            first_evidence.end_seconds,
-            reviewer,
-            category,
-            draft.verification_source,
-        )
+        matching_finding = None
+        for item in draft.evidence:
+            matching_finding = _overlapping_finding_from_another_reviewer(
+                session,
+                job,
+                draft.title,
+                draft.description,
+                item.start_seconds,
+                item.end_seconds,
+                reviewer,
+                category,
+                draft.verification_source,
+            )
+            if matching_finding is not None:
+                break
         if matching_finding is not None:
+            assessments = list(matching_finding.reviewer_assessments or [])
+            if reviewer_assessment not in assessments:
+                assessments.append(reviewer_assessment)
+            matching_finding.reviewer_assessments = assessments
+            if draft.severity.value != matching_finding.severity:
+                matching_finding.human_verification_required = True
+                matching_finding.verification_status = "disagreed"
             for item in draft.evidence:
                 if not any(
                     existing.reviewer == reviewer
@@ -769,7 +797,10 @@ def _save_visual_findings(
             matching_finding.speech_language = (
                 draft.speech_language or matching_finding.speech_language
             )
-            if draft.verification_status != "not_required":
+            if (
+                draft.verification_status != "not_required"
+                and matching_finding.verification_status != "disagreed"
+            ):
                 matching_finding.verification_status = draft.verification_status
             existing_keys.add(dedupe_key)
             continue
@@ -789,6 +820,7 @@ def _save_visual_findings(
             human_verification_required=draft.human_verification_required,
             speech_language=draft.speech_language,
             merged_sources=[reviewer] if draft.verification_source == "original" else [],
+            reviewer_assessments=[reviewer_assessment],
             verification_status=draft.verification_status,
             verification_source=draft.verification_source,
             rubric_version=job.rubric_version,
@@ -815,7 +847,6 @@ def _save_visual_findings(
 def _overlapping_finding_from_another_reviewer(
     session: Session,
     job: ReviewJob,
-    code: str,
     title: str,
     description: str,
     start_seconds: float,
@@ -844,14 +875,17 @@ def _overlapping_finding_from_another_reviewer(
         (
             candidate
             for candidate in candidates
-            if (
-                candidate.code == code
-                or similar_issue_text(
-                    f"{candidate.title} {candidate.description}",
-                    f"{title} {description}",
-                )
+            if similar_issue_text(
+                f"{candidate.title} {candidate.description}",
+                f"{title} {description}",
             )
-            and any(item.reviewer is not None and item.reviewer != reviewer for item in candidate.evidence)
+            and any(
+                item.reviewer is not None
+                and item.reviewer != reviewer
+                and item.start_seconds <= end_seconds
+                and item.end_seconds >= start_seconds
+                for item in candidate.evidence
+            )
         ),
         None,
     )

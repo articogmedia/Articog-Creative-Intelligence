@@ -128,7 +128,7 @@ def verify_transcript_or_ocr(
         if not finding.human_verification_required:
             raise HTTPException(
                 status_code=409,
-                detail={"code": "LANGUAGE_VERIFICATION_NOT_REQUIRED"},
+                detail={"code": "FINDING_HUMAN_REVIEW_NOT_REQUIRED"},
             )
         if payload.correction_text is not None:
             finding.description = payload.correction_text
@@ -140,7 +140,7 @@ def verify_transcript_or_ocr(
         session,
         workspace_id=reviewer.workspace_id,
         actor_user_id=reviewer.user_id,
-        action="language_verification.recorded",
+        action="human_verification.recorded",
         entity_type="review_job",
         entity_id=job.id,
         details={

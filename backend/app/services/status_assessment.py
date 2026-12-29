@@ -5,8 +5,12 @@ REQUIRED_TECHNICAL_CHECKS = {
     "metadata",
     "black_frames",
     "frozen_frames",
+    "exposure_clipping",
+    "repeated_frames_cadence",
+    "flicker",
     "silence",
     "loudness",
+    "audio_sample_clipping",
 }
 AUDIENCE_RISK_CODE_TOKENS = {
     "claim",

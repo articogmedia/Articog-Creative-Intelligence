@@ -1229,6 +1229,18 @@ export type FindingResponse = {
   rubric_version: number;
   human_verification_required: boolean;
   speech_language?: "telugu" | "hindi" | "hinglish" | "other" | "unknown" | null;
+  reviewer_assessments?: Array<{
+    reviewer: string;
+    code: string;
+    severity: "must_fix" | "should_fix" | "can_accept";
+    confidence: number;
+    title: string;
+    description: string;
+    suggested_fix: string;
+    start_seconds: number;
+    end_seconds: number;
+    verification_source: "original" | "second_pass";
+  }>;
   verification_status?: "not_required" | "verified" | "disagreed" | "incomplete";
   evidence: Array<{
     id: string | null;

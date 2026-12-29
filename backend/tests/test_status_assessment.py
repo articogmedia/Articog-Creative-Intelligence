@@ -18,8 +18,12 @@ def complete_checks() -> list[dict[str, str]]:
             "metadata",
             "black_frames",
             "frozen_frames",
+            "exposure_clipping",
+            "repeated_frames_cadence",
+            "flicker",
             "silence",
             "loudness",
+            "audio_sample_clipping",
             "visual_safe_zone",
         )
     ]
@@ -32,6 +36,28 @@ class StatusAssessmentTests(unittest.TestCase):
             derive_technical_status(checks, [], video_type="brand_film", review_mode="standard"),
             "incomplete",
         )
+
+    def test_missing_picture_or_sample_peak_signal_check_is_incomplete(self) -> None:
+        for check_id in (
+            "exposure_clipping",
+            "repeated_frames_cadence",
+            "flicker",
+            "audio_sample_clipping",
+        ):
+            with self.subTest(check_id=check_id):
+                checks = [
+                    check for check in complete_checks()
+                    if check["check_id"] != check_id
+                ]
+                self.assertEqual(
+                    derive_technical_status(
+                        checks,
+                        [],
+                        video_type="brand_film",
+                        review_mode="standard",
+                    ),
+                    "incomplete",
+                )
 
     def test_completed_deterministic_checks_pass_without_using_creative_score(self) -> None:
         checks = complete_checks()
@@ -128,8 +154,12 @@ class StatusAssessmentTests(unittest.TestCase):
                 "metadata",
                 "black_frames",
                 "frozen_frames",
+                "exposure_clipping",
+                "repeated_frames_cadence",
+                "flicker",
                 "silence",
                 "loudness",
+                "audio_sample_clipping",
                 "visual_review",
                 "visual_country_details",
                 "order_of_events",
@@ -140,6 +170,23 @@ class StatusAssessmentTests(unittest.TestCase):
             )
         ]
         self.assertTrue(all_required_checks_complete(complete, review_mode="standard"))
+        for check_id in (
+            "exposure_clipping",
+            "repeated_frames_cadence",
+            "flicker",
+            "audio_sample_clipping",
+        ):
+            with self.subTest(required_review_check=check_id):
+                self.assertFalse(
+                    all_required_checks_complete(
+                        [
+                            check
+                            for check in complete
+                            if check["check_id"] != check_id
+                        ],
+                        review_mode="standard",
+                    )
+                )
         for mode in ("quick_scan", "delivery_qc", "film"):
             self.assertFalse(all_required_checks_complete(complete, review_mode=mode))
 

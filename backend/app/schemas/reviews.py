@@ -55,6 +55,9 @@ class FindingSeverity(StrEnum):
 class EvidenceClass(StrEnum):
     MEASURED = "A"
     MODEL_OBSERVATION = "B"
+    SUBJECTIVE_RUBRIC = "C"
+    VALIDATED_PREDICTION = "D"
+    HYPOTHESIS = "E"
 
 
 class TechnicalCheckStatus(StrEnum):
@@ -786,6 +789,19 @@ class Evidence(ApiSchema):
         return self
 
 
+class ReviewerAssessment(ApiSchema):
+    reviewer: str = Field(min_length=1, max_length=120)
+    code: str = Field(min_length=1, max_length=100)
+    severity: FindingSeverity
+    confidence: float = Field(ge=0, le=1)
+    title: str = Field(min_length=1, max_length=240)
+    description: str = Field(min_length=1)
+    suggested_fix: str = Field(min_length=1)
+    start_seconds: float = Field(ge=0)
+    end_seconds: float = Field(ge=0)
+    verification_source: Literal["original", "second_pass"] = "original"
+
+
 class FindingRead(ApiSchema):
     id: UUID
     job_id: UUID
@@ -811,6 +827,7 @@ class FindingRead(ApiSchema):
     human_verification_required: bool = False
     speech_language: Literal["telugu", "hindi", "hinglish", "other", "unknown"] | None = None
     merged_sources: list[str] = Field(default_factory=list)
+    reviewer_assessments: list[ReviewerAssessment] = Field(default_factory=list)
     verification_status: Literal[
         "not_required",
         "verified",
@@ -916,7 +933,7 @@ class ClientReportLinksResponse(ApiSchema):
 class ClientReportEvidence(ApiSchema):
     start_seconds: float
     end_seconds: float
-    evidence_class: Literal["A", "B"]
+    evidence_class: EvidenceClass
     quote_or_observation: str
 
 
@@ -926,6 +943,7 @@ class ClientReportFinding(ApiSchema):
     severity: FindingSeverity
     confidence: float = Field(ge=0, le=1)
     evidence_coverage_count: int = Field(ge=0)
+    reviewer_assessments: list[ReviewerAssessment] = Field(default_factory=list)
     human_verification_required: bool = False
     speech_language: Literal["telugu", "hindi", "hinglish", "other", "unknown"] | None = None
     verification_status: Literal[
