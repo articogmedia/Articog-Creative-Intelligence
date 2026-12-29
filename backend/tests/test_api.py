@@ -1612,7 +1612,11 @@ class ReviewApiTests(unittest.TestCase):
         self.assertEqual(approval.status_code, 409)
         self.assertEqual(
             approval.json()["detail"]["code"],
-            "HUMAN_REVIEW_NOT_REQUIRED",
+            "REVIEW_NOT_READY",
+        )
+        self.assertIn(
+            "visual_characters",
+            approval.json()["detail"]["incomplete_checks"],
         )
 
         with SessionLocal() as session:
@@ -3708,7 +3712,7 @@ class GeminiAdapterTests(unittest.IsolatedAsyncioTestCase):
 
     class Client:
         def __init__(self, response: object | Exception) -> None:
-            self.response = response
+            self.responses = response if isinstance(response, list) else [response]
             self.calls = []
 
         async def __aenter__(self) -> "GeminiAdapterTests.Client":
@@ -3720,9 +3724,10 @@ class GeminiAdapterTests(unittest.IsolatedAsyncioTestCase):
 
         async def post(self, *args, **kwargs):
             self.calls.append((args, kwargs))
-            if isinstance(self.response, Exception):
-                raise self.response
-            return self.response
+            response = self.responses.pop(0)
+            if isinstance(response, Exception):
+                raise response
+            return response
 
     class FilesClient:
         def __init__(self, post_responses, get_responses=None, delete_response=None) -> None:
@@ -3763,6 +3768,14 @@ class GeminiAdapterTests(unittest.IsolatedAsyncioTestCase):
             gemini_file_upload_timeout_seconds=1,
             gemini_file_processing_timeout_seconds=1,
             gemini_creative_timeout_seconds=1,
+            gemini_max_retries=0,
+            gemini_video_fps=1.0,
+            gemini_media_resolution="MEDIA_RESOLUTION_LOW",
+            media_resolution_for_duration=lambda duration: (
+                "MEDIA_RESOLUTION_HIGH"
+                if duration is not None and duration <= 30
+                else "MEDIA_RESOLUTION_LOW"
+            ),
             max_video_bytes=1000,
         )
 
@@ -3855,10 +3868,14 @@ class GeminiAdapterTests(unittest.IsolatedAsyncioTestCase):
         request = client.calls[0][1]["json"]
         parts = request["contents"][0]["parts"]
         self.assertEqual(len(batch.findings), 1)
-        self.assertEqual(parts[0]["text"], "visual review prompt")
-        self.assertEqual(parts[2]["inline_data"]["mime_type"], "image/jpeg")
-        self.assertEqual(parts[2]["inline_data"]["data"], "ZnJhbWUtYnl0ZXM=")
+        self.assertEqual(parts[0]["inline_data"]["mime_type"], "image/jpeg")
+        self.assertEqual(parts[0]["inline_data"]["data"], "ZnJhbWUtYnl0ZXM=")
+        self.assertEqual(parts[-1]["text"], "visual review prompt")
         self.assertEqual(request["generationConfig"]["responseMimeType"], "application/json")
+        self.assertEqual(
+            request["generationConfig"]["mediaResolution"],
+            "MEDIA_RESOLUTION_LOW",
+        )
         self.assertIn("evidence", request["generationConfig"]["responseSchema"]["properties"]["findings"]["items"]["properties"])
 
     @patch("app.services.ai.gemini.get_settings")
@@ -3892,12 +3909,53 @@ class GeminiAdapterTests(unittest.IsolatedAsyncioTestCase):
 
         parts = client.calls[0][1]["json"]["contents"][0]["parts"]
         self.assertEqual(batch.findings, [])
-        self.assertIn(image_reference.label, parts[1]["text"])
-        self.assertEqual(parts[2]["inline_data"]["mime_type"], "image/png")
-        self.assertEqual(parts[2]["inline_data"]["data"], "cmVmZXJlbmNlLWJ5dGVz")
+        self.assertEqual(parts[0]["inline_data"]["mime_type"], "image/png")
+        self.assertEqual(parts[0]["inline_data"]["data"], "cmVmZXJlbmNlLWJ5dGVz")
+        self.assertEqual(parts[1]["inline_data"]["mime_type"], "image/jpeg")
+        self.assertIn(image_reference.label, parts[2]["text"])
         self.assertIn(script_reference.label, parts[3]["text"])
         self.assertIn("Show the product clearly.", parts[4]["text"])
-        self.assertEqual(parts[6]["inline_data"]["mime_type"], "image/jpeg")
+        self.assertEqual(parts[-1]["text"], "focused review prompt")
+
+    @patch("app.services.ai.gemini.before_paid_call")
+    @patch("app.services.ai.gemini.get_settings")
+    @patch("app.services.ai.gemini.httpx.AsyncClient")
+    @patch("app.services.ai.gemini.asyncio.sleep", new_callable=AsyncMock)
+    async def test_gemini_retries_429_and_503_with_exponential_backoff(
+        self,
+        sleep,
+        client_factory,
+        settings_factory,
+        _before_paid_call,
+    ) -> None:
+        settings = self.settings()
+        settings.gemini_max_retries = 2
+        settings_factory.return_value = settings
+        client = self.Client(
+            [
+                self.Response(429, headers={}),
+                self.Response(503, headers={}),
+                self.Response(
+                    200,
+                    {
+                        "candidates": [
+                            {"content": {"parts": [{"text": '{"findings":[]}'}]}}
+                        ]
+                    },
+                ),
+            ]
+        )
+        client_factory.return_value = client
+
+        result = await GeminiProvider().generate_findings("retry test prompt")
+
+        self.assertEqual(result.findings, [])
+        self.assertEqual(len(client.calls), 3)
+        self.assertEqual(
+            [call.args[0] for call in sleep.await_args_list],
+            [1.0, 2.0],
+        )
+        self.assertEqual(_before_paid_call.call_count, 3)
 
     @patch("app.services.ai.gemini.get_settings")
     @patch("app.services.ai.gemini.httpx.AsyncClient")
@@ -3969,15 +4027,21 @@ class GeminiAdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([call[0] for call in client.calls], ["POST", "POST", "GET", "POST", "DELETE"])
         generation_request = client.calls[3][2]["json"]
         parts = generation_request["contents"][0]["parts"]
-        self.assertEqual(parts[0]["text"], "full video prompt")
+        self.assertEqual(parts[0]["file_data"]["mime_type"], "video/mp4")
+        self.assertEqual(parts[1]["text"], "full video prompt")
         self.assertEqual(
-            parts[1]["file_data"],
+            parts[0]["file_data"],
             {
                 "mime_type": "video/mp4",
                 "file_uri": "https://generativelanguage.googleapis.com/v1beta/files/test-video",
             },
         )
-        self.assertNotIn("inline_data", parts[1])
+        self.assertEqual(parts[0]["videoMetadata"]["fps"], 1.0)
+        self.assertEqual(
+            generation_request["generationConfig"]["mediaResolution"],
+            "MEDIA_RESOLUTION_LOW",
+        )
+        self.assertNotIn("inline_data", parts[0])
         self.assertEqual(
             generation_request["generationConfig"]["responseMimeType"],
             "application/json",
@@ -4041,7 +4105,10 @@ class GeminiAdapterTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory(prefix="articog-gemini-shared-video-") as directory:
             video_path = Path(directory) / "creative.mp4"
             video_path.write_bytes(b"whole-video-with-audio")
-            uploaded_video = await provider.upload_video(video_path)
+            uploaded_video = await provider.upload_video(
+                video_path,
+                duration_seconds=15,
+            )
             await provider.generate_creative_assessment_with_video("creative prompt", uploaded_video)
             await provider.generate_full_video_findings_with_video("order prompt", uploaded_video)
             await provider.generate_full_video_findings_with_video("speech prompt", uploaded_video)
@@ -4061,10 +4128,22 @@ class GeminiAdapterTests(unittest.IsolatedAsyncioTestCase):
             and "generationConfig" in call[2]["json"]
         ]
         self.assertEqual(len(requests), 4)
-        for request in requests:
-            file_part = request["contents"][0]["parts"][1]["file_data"]
+        expected_prompts = [
+            "creative prompt",
+            "order prompt",
+            "speech prompt",
+            "attention prompt",
+        ]
+        for request, expected_prompt in zip(requests, expected_prompts):
+            parts = request["contents"][0]["parts"]
+            file_part = parts[0]["file_data"]
             self.assertEqual(file_part["file_uri"], uploaded_video.file_uri)
             self.assertEqual(file_part["mime_type"], "video/mp4")
+            self.assertEqual(parts[1]["text"], expected_prompt)
+            self.assertEqual(
+                request["generationConfig"]["mediaResolution"],
+                "MEDIA_RESOLUTION_HIGH",
+            )
         self.assertEqual(client.calls[-1][1], "https://generativelanguage.googleapis.com/v1beta/files/shared-video")
 
 

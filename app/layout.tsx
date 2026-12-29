@@ -1,8 +1,13 @@
 import type { Metadata } from "next";
-import { Sora } from "next/font/google";
+import localFont from "next/font/local";
 import "./globals.css";
 
-const sora = Sora({ subsets: ["latin"], variable: "--font-sora", display: "swap" });
+const sora = localFont({
+  src: "../public/fonts/Sora[wght].ttf",
+  variable: "--font-sora",
+  display: "swap",
+  weight: "100 800",
+});
 export const metadata: Metadata = {
   title: "Articog Creative Intelligence",
   description: "Purpose-aware video evaluation and creative quality assurance.",

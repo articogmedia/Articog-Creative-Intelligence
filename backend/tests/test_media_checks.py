@@ -75,6 +75,14 @@ class FFmpegTechnicalChecksTests(unittest.TestCase):
         self.assertEqual(checks["loudness"].status, "complete")
         self.assertIn("integrated_loudness_lufs", checks["loudness"].measured_values)
         self.assertIn("true_peak_dbfs", checks["loudness"].measured_values)
+        loudness = next(
+            finding
+            for finding in report.findings
+            if finding.code == "AUDIO_LOUDNESS_OUT_OF_RANGE"
+        )
+        self.assertIn("Measured integrated loudness:", loudness.measured_evidence)
+        self.assertIn("target:", loudness.measured_evidence)
+        self.assertIn("allowed range:", loudness.measured_evidence)
 
     def test_clean_video_reports_metadata_without_black_frozen_or_silence_findings(self) -> None:
         report = self._check(self.videos["clean"])

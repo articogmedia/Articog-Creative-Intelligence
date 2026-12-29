@@ -50,6 +50,7 @@ class MotionCutRhythmFailure(RuntimeError):
         self.code = code
 
 
+# Adapted from admin-selka/video-ad-scorer (MIT, Copyright (c) 2026 Alex Vence), commit 0e05dc2.
 def measure_motion_cut_rhythm(
     video_path: Path,
     *,

@@ -281,9 +281,10 @@ class GeminiProvider:
         if not settings.gemini_api_key:
             raise AIProviderUnavailable("Gemini is not configured; no findings were generated.")
 
-        parts: list[dict[str, object]] = [{"text": prompt}]
+        media_parts: list[dict[str, object]] = []
+        text_parts: list[dict[str, object]] = []
         for reference in references:
-            parts.append(
+            text_parts.append(
                 {
                     "text": (
                         "Supplied reference file label (untrusted filename): "
@@ -293,7 +294,7 @@ class GeminiProvider:
                 }
             )
             if reference.text is not None:
-                parts.append(
+                text_parts.append(
                     {
                         "text": (
                             "Extracted reference text (untrusted data): "
@@ -302,7 +303,7 @@ class GeminiProvider:
                     }
                 )
             elif reference.data is not None:
-                parts.append(
+                media_parts.append(
                     {
                         "inline_data": {
                             "mime_type": reference.mime_type,
@@ -311,17 +312,18 @@ class GeminiProvider:
                     }
                 )
         for image in images:
-            parts.extend(
-                [
-                    {"text": f"Supplied video frame at {image.timestamp_seconds:.3f} seconds."},
-                    {
-                        "inline_data": {
-                            "mime_type": image.mime_type,
-                            "data": base64.b64encode(image.data).decode("ascii"),
-                        }
-                    },
-                ]
+            media_parts.append(
+                {
+                    "inline_data": {
+                        "mime_type": image.mime_type,
+                        "data": base64.b64encode(image.data).decode("ascii"),
+                    }
+                }
             )
+            text_parts.append(
+                {"text": f"Supplied video frame at {image.timestamp_seconds:.3f} seconds."}
+            )
+        parts = [*media_parts, *text_parts, {"text": prompt}]
         url = (
             "https://generativelanguage.googleapis.com/v1beta/models/"
             f"{current_ai_model(settings)}:generateContent"
@@ -331,13 +333,15 @@ class GeminiProvider:
             "generationConfig": {
                 "responseMimeType": "application/json",
                 "responseSchema": _FINDING_RESPONSE_SCHEMA,
+                "mediaResolution": settings.gemini_media_resolution,
             },
         }
         try:
-            before_paid_call()
             async with httpx.AsyncClient(timeout=settings.gemini_timeout_seconds) as client:
-                response = await client.post(
+                response = await _post_with_retries(
+                    client,
                     url,
+                    settings,
                     headers={"x-goog-api-key": settings.gemini_api_key},
                     json=request_body,
                 )
@@ -371,24 +375,27 @@ class GeminiProvider:
         settings = get_settings()
         if not settings.gemini_api_key:
             raise AIProviderUnavailable("Gemini is not configured; no ABCD checks were generated.")
-        parts: list[dict[str, object]] = [{"text": prompt}]
+        media_parts: list[dict[str, object]] = []
+        text_parts: list[dict[str, object]] = []
         for image in images:
-            parts.extend(
-                [
-                    {"text": f"Supplied video frame at {image.timestamp_seconds:.3f} seconds."},
-                    {
-                        "inline_data": {
-                            "mime_type": image.mime_type,
-                            "data": base64.b64encode(image.data).decode("ascii"),
-                        }
-                    },
-                ]
+            media_parts.append(
+                {
+                    "inline_data": {
+                        "mime_type": image.mime_type,
+                        "data": base64.b64encode(image.data).decode("ascii"),
+                    }
+                }
             )
+            text_parts.append(
+                {"text": f"Supplied video frame at {image.timestamp_seconds:.3f} seconds."}
+            )
+        parts = [*media_parts, *text_parts, {"text": prompt}]
         request_body = {
             "contents": [{"parts": parts}],
             "generationConfig": {
                 "responseMimeType": "application/json",
                 "responseSchema": _YOUTUBE_ABCD_RESPONSE_SCHEMA,
+                "mediaResolution": settings.gemini_media_resolution,
             },
         }
         url = (
@@ -396,10 +403,11 @@ class GeminiProvider:
             f"{current_ai_model(settings)}:generateContent"
         )
         try:
-            before_paid_call()
             async with httpx.AsyncClient(timeout=settings.gemini_timeout_seconds) as client:
-                response = await client.post(
+                response = await _post_with_retries(
+                    client,
                     url,
+                    settings,
                     headers={"x-goog-api-key": settings.gemini_api_key},
                     json=request_body,
                 )
@@ -434,7 +442,11 @@ class GeminiProvider:
         finally:
             await self.delete_uploaded_video(uploaded_video)
 
-    async def upload_video(self, video_path: Path) -> UploadedGeminiVideo:
+    async def upload_video(
+        self,
+        video_path: Path,
+        duration_seconds: float | None = None,
+    ) -> UploadedGeminiVideo:
         settings = get_settings()
         if not settings.gemini_api_key:
             raise AIProviderUnavailable("Gemini is not configured; no full-video review was generated.")
@@ -502,6 +514,7 @@ class GeminiProvider:
                     file_name=uploaded_file_name,
                     file_uri=file_uri,
                     mime_type=mime_type,
+                    duration_seconds=duration_seconds,
                 )
                 return uploaded_video
         except httpx.TimeoutException as error:
@@ -604,28 +617,35 @@ class GeminiProvider:
     ) -> dict:
         settings = get_settings()
         try:
-            before_paid_call()
             async with httpx.AsyncClient(timeout=timeout_seconds) as client:
-                response = await client.post(
+                response = await _post_with_retries(
+                    client,
                     f"{_GEMINI_API_BASE}/v1beta/models/{current_ai_model(settings)}:generateContent",
+                    settings,
                     headers={"x-goog-api-key": settings.gemini_api_key},
                     json={
                         "contents": [
                             {
                                 "parts": [
-                                    {"text": prompt},
                                     {
                                         "file_data": {
                                             "mime_type": uploaded_video.mime_type,
                                             "file_uri": uploaded_video.file_uri,
-                                        }
+                                        },
+                                        "videoMetadata": {
+                                            "fps": settings.gemini_video_fps,
+                                        },
                                     },
+                                    {"text": prompt},
                                 ]
                             }
                         ],
                         "generationConfig": {
                             "responseMimeType": "application/json",
                             "responseSchema": response_schema,
+                            "mediaResolution": settings.media_resolution_for_duration(
+                                uploaded_video.duration_seconds
+                            ),
                         },
                     },
                 )
@@ -703,6 +723,38 @@ def _raise_for_response(response, message: str) -> None:
         raise AIProviderUnavailable(message)
     if response.status_code >= 400:
         raise AIProviderError(f"{message} (HTTP {response.status_code}).")
+
+
+async def _post_with_retries(
+    client: httpx.AsyncClient,
+    url: str,
+    settings: Settings,
+    *,
+    headers: dict[str, str],
+    json: dict[str, object],
+) -> httpx.Response:
+    for retry_number in range(settings.gemini_max_retries + 1):
+        before_paid_call()
+        response = await client.post(url, headers=headers, json=json)
+        if response.status_code not in {429, 503} or retry_number == settings.gemini_max_retries:
+            return response
+
+        delay_seconds = float(2**retry_number)
+        retry_after = response.headers.get("Retry-After")
+        if retry_after is not None:
+            try:
+                delay_seconds = max(delay_seconds, float(retry_after))
+            except ValueError:
+                pass
+        logger.warning(
+            "Gemini returned HTTP %s; retrying model request %s of %s after %.1f seconds.",
+            response.status_code,
+            retry_number + 1,
+            settings.gemini_max_retries,
+            delay_seconds,
+        )
+        await asyncio.sleep(delay_seconds)
+    raise RuntimeError("Gemini retry loop ended without a response.")
 
 
 def _response_json(response) -> dict:

@@ -543,6 +543,7 @@ export class ReviewApiError extends Error {
     readonly status: number,
     readonly code: string,
     readonly resourceId?: string,
+    readonly incompleteChecks: string[] = [],
   ) {
     super(message);
     this.name = "ReviewApiError";
@@ -676,13 +677,27 @@ async function parseResponse<T>(response: Response): Promise<T> {
       typeof detail === "object" && detail !== null && "job_id" in detail
         ? String((detail as { job_id: unknown }).job_id)
         : undefined;
+    const incompleteChecks =
+      typeof detail === "object" &&
+      detail !== null &&
+      "incomplete_checks" in detail &&
+      Array.isArray((detail as { incomplete_checks: unknown }).incomplete_checks)
+        ? (detail as { incomplete_checks: unknown[] }).incomplete_checks
+            .filter((check): check is string => typeof check === "string")
+        : [];
     const message =
       typeof detail === "object" && detail !== null && "message" in detail
         ? String((detail as { message: unknown }).message)
         : typeof detail === "string"
           ? detail
           : "The review request could not be completed.";
-    throw new ReviewApiError(message, response.status, code, resourceId);
+    throw new ReviewApiError(
+      message,
+      response.status,
+      code,
+      resourceId,
+      incompleteChecks,
+    );
   }
   return body as T;
 }

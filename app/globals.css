@@ -3361,6 +3361,57 @@ summary:focus-visible,
   min-width: 1120px;
 }
 
+@media (min-width: 1200px) {
+  .findings-table {
+    min-width: 100%;
+    table-layout: fixed;
+  }
+
+  .findings-table td {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .findings-table th:nth-child(1),
+  .findings-table td:nth-child(1) {
+    width: 8%;
+  }
+
+  .findings-table th:nth-child(2),
+  .findings-table td:nth-child(2) {
+    width: 8%;
+  }
+
+  .findings-table th:nth-child(3),
+  .findings-table td:nth-child(3) {
+    width: 9%;
+  }
+
+  .findings-table th:nth-child(4),
+  .findings-table td:nth-child(4),
+  .findings-table th:nth-child(5),
+  .findings-table td:nth-child(5),
+  .findings-table th:nth-child(6),
+  .findings-table td:nth-child(6) {
+    width: 13%;
+  }
+
+  .findings-table th:nth-child(7),
+  .findings-table td:nth-child(7) {
+    width: 8%;
+  }
+
+  .findings-table th:nth-child(8),
+  .findings-table td:nth-child(8) {
+    width: 13%;
+  }
+
+  .findings-table th:nth-child(9),
+  .findings-table td:nth-child(9) {
+    width: 10%;
+  }
+}
+
 .findings-table th,
 .findings-table td {
   vertical-align: top;
@@ -3390,6 +3441,12 @@ summary:focus-visible,
 .findings-table td:nth-child(4),
 .findings-table td:nth-child(5) {
   min-width: 190px;
+}
+
+@media (min-width: 1200px) {
+  .findings-table td {
+    min-width: 0;
+  }
 }
 
 .finding-time-button {

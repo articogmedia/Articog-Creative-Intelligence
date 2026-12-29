@@ -186,13 +186,18 @@ class LocalAIProvider:
                 "The local AI endpoint response did not match the creative assessment schema."
             ) from error
 
-    async def upload_video(self, video_path: Path) -> ProviderVideo:
+    async def upload_video(
+        self,
+        video_path: Path,
+        duration_seconds: float | None = None,
+    ) -> ProviderVideo:
         if not video_path.is_file():
             raise AIProviderUnavailable("The local review video is unavailable.")
         return ProviderVideo(
             file_name=video_path.name,
             file_uri=str(video_path.resolve()),
             mime_type="video/local-frame-sample",
+            duration_seconds=duration_seconds,
         )
 
     async def delete_uploaded_video(self, uploaded_video: ProviderVideo) -> None:

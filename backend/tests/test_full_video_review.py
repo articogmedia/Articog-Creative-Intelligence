@@ -248,8 +248,12 @@ class FullVideoReviewTests(unittest.IsolatedAsyncioTestCase):
         )
 
         class FakeGeminiProvider:
-            async def upload_video(self, video_path: Path) -> UploadedGeminiVideo:
-                calls.append(("upload", str(video_path)))
+            async def upload_video(
+                self,
+                video_path: Path,
+                duration_seconds: float | None = None,
+            ) -> UploadedGeminiVideo:
+                calls.append(("upload", f"{video_path}|{duration_seconds}"))
                 return video
 
             async def delete_uploaded_video(self, uploaded: UploadedGeminiVideo) -> None:
@@ -350,6 +354,7 @@ class FullVideoReviewTests(unittest.IsolatedAsyncioTestCase):
             )
 
         self.assertEqual([name for name, _ in calls if name == "upload"], ["upload"])
+        self.assertEqual(calls[0], ("upload", "video.mp4|10.0"))
         self.assertEqual([name for name, _ in calls if name == "delete"], ["delete"])
         self.assertEqual(
             [

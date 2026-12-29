@@ -1792,7 +1792,13 @@ export default function ReviewReport({
       setApprovalState("loaded");
     } catch (error) {
       setApprovalState("error");
-      setApprovalError(displayError(error, "Could not save human approval. Try again."));
+      setApprovalError(
+        error instanceof ReviewApiError &&
+          error.code === "REVIEW_NOT_READY" &&
+          error.incompleteChecks.length > 0
+          ? `Review not ready. Incomplete checks: ${error.incompleteChecks.join(", ")}.`
+          : displayError(error, "Could not save human approval. Try again."),
+      );
     } finally {
       setApprovalSaving(false);
     }

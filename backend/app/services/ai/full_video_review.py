@@ -400,7 +400,10 @@ async def run_full_video_assessments(
     if ai_provider_unavailable_reason(settings) is None:
         selected_provider = get_ai_provider()
         try:
-            uploaded_video = await selected_provider.upload_video(video_path)
+            uploaded_video = await selected_provider.upload_video(
+                video_path,
+                duration_seconds=duration_seconds,
+            )
             upload_provider = selected_provider
             provider = _SharedProviderVideo(selected_provider, uploaded_video)
             if cache_session is not None and workspace_id is not None:

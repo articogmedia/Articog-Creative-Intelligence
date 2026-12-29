@@ -303,7 +303,11 @@ def run_technical_checks(
                         code="AUDIO_LOUDNESS_OUT_OF_RANGE",
                         severity=FindingSeverity.SHOULD_FIX,
                         title="Integrated loudness is outside the pilot range",
-                        description="Measured integrated loudness falls outside the configured pilot range.",
+                        description=(
+                            f"Measured integrated loudness is {integrated_loudness:.1f} LUFS; "
+                            f"target is {thresholds.loudness_target_lufs:.1f} LUFS, with an "
+                            f"allowed range of {loudness_low:.1f} to {loudness_high:.1f} LUFS."
+                        ),
                         suggested_fix=(
                             f"Review the mix against the pilot target of "
                             f"{thresholds.loudness_target_lufs:.1f} LUFS."
@@ -313,7 +317,8 @@ def run_technical_checks(
                         end_seconds=duration,
                         measured_evidence=(
                             f"Measured integrated loudness: {integrated_loudness:.1f} LUFS; "
-                            f"pilot range: {loudness_low:.1f} to {loudness_high:.1f} LUFS."
+                            f"target: {thresholds.loudness_target_lufs:.1f} LUFS; "
+                            f"allowed range: {loudness_low:.1f} to {loudness_high:.1f} LUFS."
                         ),
                     )
                 )

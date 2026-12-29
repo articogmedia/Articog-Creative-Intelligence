@@ -108,6 +108,7 @@ class ProviderVideo:
     file_name: str
     file_uri: str
     mime_type: str
+    duration_seconds: float | None = None
 
 
 class AIProviderError(RuntimeError):
@@ -148,7 +149,11 @@ class AIProvider(Protocol):
     ) -> CreativeAssessmentBatch:
         """Return a validated creative assessment for a video."""
 
-    async def upload_video(self, video_path: Path) -> ProviderVideo:
+    async def upload_video(
+        self,
+        video_path: Path,
+        duration_seconds: float | None = None,
+    ) -> ProviderVideo:
         """Make a video available to the provider and return its opaque handle."""
 
     async def delete_uploaded_video(self, uploaded_video: ProviderVideo) -> None:
@@ -223,8 +228,12 @@ class LocalAIProviderStub:
         del prompt, video_path
         self._not_implemented()
 
-    async def upload_video(self, video_path: Path) -> ProviderVideo:
-        del video_path
+    async def upload_video(
+        self,
+        video_path: Path,
+        duration_seconds: float | None = None,
+    ) -> ProviderVideo:
+        del video_path, duration_seconds
         self._not_implemented()
 
     async def delete_uploaded_video(self, uploaded_video: ProviderVideo) -> None:

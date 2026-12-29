@@ -98,7 +98,19 @@ class Settings(BaseSettings):
     gemini_file_upload_timeout_seconds: float = 1800.0
     gemini_file_processing_timeout_seconds: float = 180.0
     gemini_creative_timeout_seconds: float = 300.0
-    gemini_max_retries: int = 0
+    gemini_video_fps: float = Field(default=1.0, gt=0, le=24)
+    gemini_media_resolution: Literal[
+        "MEDIA_RESOLUTION_LOW",
+        "MEDIA_RESOLUTION_MEDIUM",
+        "MEDIA_RESOLUTION_HIGH",
+    ] = "MEDIA_RESOLUTION_LOW"
+    gemini_short_ad_media_resolution: Literal[
+        "MEDIA_RESOLUTION_LOW",
+        "MEDIA_RESOLUTION_MEDIUM",
+        "MEDIA_RESOLUTION_HIGH",
+    ] = "MEDIA_RESOLUTION_HIGH"
+    gemini_short_ad_max_duration_seconds: float = Field(default=30.0, gt=0)
+    gemini_max_retries: int = Field(default=3, ge=0)
 
     @field_validator("gemini_film_cost_limit_usd", mode="before")
     @classmethod
@@ -121,6 +133,14 @@ class Settings(BaseSettings):
         if review_mode == "quick_scan":
             return self.gemini_model
         return self.gemini_detailed_model.strip() or self.gemini_model
+
+    def media_resolution_for_duration(self, duration_seconds: float | None) -> str:
+        if (
+            duration_seconds is not None
+            and duration_seconds <= self.gemini_short_ad_max_duration_seconds
+        ):
+            return self.gemini_short_ad_media_resolution
+        return self.gemini_media_resolution
 
     @property
     def safe_zone_by_placement(self) -> dict[str, SafeZoneMargins]:

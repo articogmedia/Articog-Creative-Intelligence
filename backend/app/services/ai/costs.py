@@ -13,8 +13,7 @@ from sqlalchemy.orm import Session
 from app.db.models import ReviewJob
 from app.services.ai.providers import AIProviderError
 
-VIDEO_TOKENS_PER_SECOND = 263
-IMAGE_TOKENS_PER_FRAME = 258
+IMAGE_TOKENS_PER_FRAME = 256
 MAX_REVIEW_FRAMES = 8
 VIDEO_REVIEW_CALLS = 4
 VIDEO_PROMPT_TOKENS_PER_CALL = 1_500
@@ -162,6 +161,16 @@ def film_pass_chunk_sizes(scene_count: int) -> list[int]:
         min(FILM_PASS_CHUNK_SIZE, scene_count - start)
         for start in range(0, scene_count, step)
     ]
+
+
+def _image_tokens_per_frame(media_resolution: str) -> int:
+    return 64 if media_resolution == "MEDIA_RESOLUTION_LOW" else IMAGE_TOKENS_PER_FRAME
+
+
+def _video_tokens_per_second(media_resolution: str) -> int:
+    # Google documents about 100 tokens/s at low and 300 at high; estimate
+    # medium conservatively at the high rate.
+    return 100 if media_resolution == "MEDIA_RESOLUTION_LOW" else 300
 
 
 def set_cost_tracker(tracker: ReviewJobCostTracker) -> Token:
@@ -340,23 +349,37 @@ def estimate_review_cost(
                 ),
             )
         prices = _model_prices(settings, model=settings.model_for_review_mode(review_mode))
+        image_tokens_per_frame = _image_tokens_per_frame(
+            settings.gemini_media_resolution
+        )
         input_tokens = sum(
             2 * VIDEO_PROMPT_TOKENS_PER_CALL
             + 2 * chunk_size * FILM_SCENE_PROMPT_TOKENS
-            + chunk_size * IMAGE_TOKENS_PER_FRAME
+            + chunk_size * image_tokens_per_frame
             for chunk_size in chunk_sizes
         )
         output_tokens = 2 * len(chunk_sizes) * VIDEO_OUTPUT_TOKENS_PER_CALL
     else:
         prices = _model_prices(settings, model=settings.model_for_review_mode(review_mode))
+        media_resolution = settings.media_resolution_for_duration(duration_seconds)
+        video_tokens_per_second = _video_tokens_per_second(media_resolution)
         frame_count = min(MAX_REVIEW_FRAMES, max(1, math.ceil(duration_seconds / 10)))
         input_tokens = (
-            VIDEO_REVIEW_CALLS
-            * (math.ceil(duration_seconds * VIDEO_TOKENS_PER_SECOND) + VIDEO_PROMPT_TOKENS_PER_CALL)
-            + frame_count * IMAGE_TOKENS_PER_FRAME
+            VIDEO_REVIEW_CALLS * (
+                math.ceil(
+                    duration_seconds
+                    * settings.gemini_video_fps
+                    * video_tokens_per_second
+                )
+                + VIDEO_PROMPT_TOKENS_PER_CALL
+            )
+            + frame_count * _image_tokens_per_frame(settings.gemini_media_resolution)
             + VISUAL_PROMPT_TOKENS
         )
         output_tokens = VIDEO_REVIEW_CALLS * VIDEO_OUTPUT_TOKENS_PER_CALL + VISUAL_OUTPUT_TOKENS
+    # Budget worst-case billed usage across every configured attempt.
+    input_tokens *= 1 + settings.gemini_max_retries
+    output_tokens *= 1 + settings.gemini_max_retries
     estimated_cost_micros = int(
         (
             Decimal(input_tokens) * prices.input_usd_per_million_tokens

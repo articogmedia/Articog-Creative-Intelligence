@@ -10,6 +10,10 @@ REQUIRED_TECHNICAL_CHECKS = {
     "silence",
     "loudness",
 }
+REQUIRED_APPROVAL_CHECKS = {
+    "visual_review",
+    "creative_effectiveness",
+}
 REQUIRED_AI_REVIEW_CHECKS = {
     "visual_country_details",
     "order_of_events",
@@ -103,6 +107,73 @@ def all_required_checks_complete(
         and not language_verification_pending(check_results)
         and not not_verified_checks(check_results)
     )
+
+
+def incomplete_approval_checks(
+    check_results: list[dict] | None,
+    *,
+    video_type: str | None,
+    review_mode: str,
+) -> list[str]:
+    required_checks = (
+        REQUIRED_TECHNICAL_CHECKS
+        | REQUIRED_AI_REVIEW_CHECKS
+        | REQUIRED_APPROVAL_CHECKS
+    )
+    if video_type == "meta_ad":
+        required_checks = required_checks | {"visual_safe_zone"}
+    statuses = {
+        result.get("check_id"): result.get("status")
+        for result in check_results or []
+        if isinstance(result, dict)
+    }
+    incomplete = {
+        check_id
+        for check_id in required_checks
+        if statuses.get(check_id) != "complete"
+    }
+    if not all_required_checks_complete(
+        check_results,
+        video_type=video_type,
+        review_mode=review_mode,
+    ):
+        creative_check = next(
+            (
+                result
+                for result in check_results or []
+                if isinstance(result, dict)
+                and result.get("check_id") == "creative_effectiveness"
+            ),
+            None,
+        )
+        measured_values = (
+            creative_check.get("measured_values")
+            if isinstance(creative_check, dict)
+            else None
+        )
+        coverage = (
+            measured_values.get("coverage")
+            if isinstance(measured_values, dict)
+            else None
+        )
+        if (
+            not isinstance(coverage, dict)
+            or coverage.get("percent") != 100
+            or not isinstance(coverage.get("scored_weight"), (int, float))
+            or isinstance(coverage.get("scored_weight"), bool)
+            or coverage.get("scored_weight", 0) <= 0
+            or not isinstance(measured_values, dict)
+            or not isinstance(measured_values.get("score"), (int, float))
+            or isinstance(measured_values.get("score"), bool)
+            or measured_values.get("stop_hold_flags")
+        ):
+            incomplete.add("creative_effectiveness")
+    if review_mode != "standard":
+        incomplete.add("review_mode")
+    incomplete.update(not_verified_checks(check_results))
+    if language_verification_pending(check_results):
+        incomplete.add("language_verification")
+    return sorted(incomplete)
 
 
 def language_verification_pending(check_results: list[dict] | None) -> bool:

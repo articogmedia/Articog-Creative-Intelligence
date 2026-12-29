@@ -8,7 +8,7 @@ from app.api.deps import CreativeDirectorDep, SessionDep, WorkspaceDep
 from app.services.readiness import (
     LABEL_RIGHTS_CONSENT_TYPE,
     NON_ACTIONABLE_DECISIONS,
-    all_required_checks_complete,
+    incomplete_approval_checks,
     label_rights_complete,
     label_rights_has_failure,
 )
@@ -52,19 +52,26 @@ def _job_is_ready_for_approval(
     workspace_id: str,
     session: SessionDep,
 ) -> bool:
-    if (
-        job.review_mode != "standard"
-        or job.status != "completed"
-        or job.technical_status not in {"pass", "conditional"}
-    ):
-        return False
+    return not _approval_incomplete_checks(job, workspace_id, session)
+
+
+def _approval_incomplete_checks(
+    job: ReviewJob,
+    workspace_id: str,
+    session: SessionDep,
+) -> list[str]:
     project = get_project(session, workspace_id, UUID(job.project_id))
-    if not all_required_checks_complete(
-        job.check_results_json,
-        video_type=project.video_type,
-        review_mode=job.review_mode,
-    ):
-        return False
+    incomplete = set(
+        incomplete_approval_checks(
+            job.check_results_json,
+            video_type=project.video_type,
+            review_mode=job.review_mode,
+        )
+    )
+    if job.status != "completed":
+        incomplete.add("review_status")
+    if job.technical_status not in {"pass", "conditional"}:
+        incomplete.add("technical_status")
 
     latest_job = session.scalar(
         select(ReviewJob)
@@ -76,10 +83,10 @@ def _job_is_ready_for_approval(
         .limit(1)
     )
     latest_asset = _latest_main_asset(workspace_id, job.project_id, session)
-    if latest_job is None or latest_job.id != job.id or latest_asset is None:
-        return False
-    if job.main_asset_id != latest_asset.id:
-        return False
+    if latest_job is None or latest_job.id != job.id:
+        incomplete.add("current_review")
+    if latest_asset is None or job.main_asset_id != latest_asset.id:
+        incomplete.add("current_video")
 
     rights_record = session.scalar(
         select(ConsentRecord).where(
@@ -88,11 +95,10 @@ def _job_is_ready_for_approval(
             ConsentRecord.consent_type == LABEL_RIGHTS_CONSENT_TYPE,
         )
     )
-    if (
-        not label_rights_complete(rights_record)
-        or label_rights_has_failure(rights_record)
-    ):
-        return False
+    if not label_rights_complete(rights_record):
+        incomplete.add("label_rights_checklist")
+    if label_rights_has_failure(rights_record):
+        incomplete.add("label_rights_failure")
 
     excluded_decision = (
         select(ReviewerDecision.id)
@@ -113,6 +119,9 @@ def _job_is_ready_for_approval(
         )
         .limit(1)
     )
+    if unresolved_must_fix is not None:
+        incomplete.add("must_fix_findings")
+
     pending_language_verification = session.scalar(
         select(Finding.id)
         .where(
@@ -123,7 +132,9 @@ def _job_is_ready_for_approval(
         )
         .limit(1)
     )
-    return unresolved_must_fix is None and pending_language_verification is None
+    if pending_language_verification is not None:
+        incomplete.add("language_verification")
+    return sorted(incomplete)
 
 
 @router.get(
@@ -201,12 +212,21 @@ def approve_review(
     if job is None:
         raise HTTPException(status_code=404, detail={"code": "JOB_NOT_FOUND"})
     get_project(session, workspace.workspace_id, UUID(job.project_id))
-    if not _job_is_ready_for_approval(job, workspace.workspace_id, session):
+    incomplete_checks = _approval_incomplete_checks(
+        job,
+        workspace.workspace_id,
+        session,
+    )
+    if incomplete_checks:
         raise HTTPException(
             status_code=409,
             detail={
-                "code": "HUMAN_REVIEW_NOT_REQUIRED",
-                "message": "Approval is available only when the current review is ready for human approval.",
+                "code": "REVIEW_NOT_READY",
+                "message": (
+                    "Approval is unavailable until these checks are complete: "
+                    f"{', '.join(incomplete_checks)}."
+                ),
+                "incomplete_checks": incomplete_checks,
             },
         )
 

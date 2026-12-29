@@ -86,6 +86,44 @@ class ReviewCostTests(unittest.TestCase):
         self.assertGreater(detailed.estimated_cost_micros, quick_scan.estimated_cost_micros)
         self.assertGreater(film.estimated_cost_micros, fallback.estimated_cost_micros)
 
+    def test_estimate_accounts_for_video_detail_fps_and_retries(self) -> None:
+        prices = (
+            '{"estimate-model":{"input_usd_per_million_tokens":1,'
+            '"output_usd_per_million_tokens":1}}'
+        )
+        low_detail = Settings(
+            _env_file=None,
+            gemini_model="estimate-model",
+            gemini_model_prices_json=prices,
+            gemini_video_fps=1,
+            gemini_media_resolution="MEDIA_RESOLUTION_LOW",
+            gemini_short_ad_media_resolution="MEDIA_RESOLUTION_LOW",
+            gemini_max_retries=0,
+            gemini_job_cost_limit_usd=1,
+        )
+        higher_detail = low_detail.model_copy(
+            update={
+                "gemini_short_ad_media_resolution": "MEDIA_RESOLUTION_HIGH",
+            }
+        )
+        higher_fps = low_detail.model_copy(
+            update={"gemini_video_fps": 2},
+        )
+        retries = low_detail.model_copy(update={"gemini_max_retries": 2})
+
+        low_estimate = estimate_review_cost(20, low_detail)
+        detail_estimate = estimate_review_cost(20, higher_detail)
+        fps_estimate = estimate_review_cost(20, higher_fps)
+        retry_estimate = estimate_review_cost(20, retries)
+
+        self.assertGreater(detail_estimate.estimated_cost_micros, low_estimate.estimated_cost_micros)
+        self.assertGreater(fps_estimate.estimated_cost_micros, low_estimate.estimated_cost_micros)
+        self.assertEqual(
+            retry_estimate.estimated_cost_micros,
+            low_estimate.estimated_cost_micros * 3,
+        )
+        self.assertEqual(retry_estimate.cost_limit_micros, low_estimate.cost_limit_micros)
+
     def test_film_estimate_uses_scene_chunks_and_film_limit(self) -> None:
         settings = Settings(
             _env_file=None,
