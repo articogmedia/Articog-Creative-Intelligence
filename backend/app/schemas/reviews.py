@@ -251,11 +251,78 @@ class FilmTakeCheck(ApiSchema):
     message: str
 
 
+class FilmTakeVisualAssessment(ApiSchema):
+    field: Literal["props", "hair", "costume", "eye_line", "screen_direction"]
+    decision: Literal["consistent", "difference"]
+    note: str | None = Field(default=None, max_length=1000)
+
+    @model_validator(mode="after")
+    def require_note_for_difference(self) -> "FilmTakeVisualAssessment":
+        if self.decision == "difference" and (
+            self.note is None or not self.note.strip()
+        ):
+            raise ValueError("A note is required to record a visual difference.")
+        if self.note is not None:
+            self.note = self.note.strip() or None
+        return self
+
+
+class FilmTakeVisualReviewUpdate(ApiSchema):
+    previous_take_number: int | None = Field(default=None, ge=1)
+    assessments: list[FilmTakeVisualAssessment] = Field(min_length=5, max_length=5)
+
+    @model_validator(mode="after")
+    def require_each_visual_field_once(self) -> "FilmTakeVisualReviewUpdate":
+        expected = {"props", "hair", "costume", "eye_line", "screen_direction"}
+        fields = [assessment.field for assessment in self.assessments]
+        if len(set(fields)) != len(fields) or set(fields) != expected:
+            raise ValueError("Assess all five visual continuity fields exactly once.")
+        return self
+
+
+class FilmTakeVisualReviewRead(FilmTakeVisualReviewUpdate):
+    take_number: int = Field(ge=1)
+    reviewer_id: str
+    reviewer_name: str
+    reviewed_at: datetime
+
+
+class FilmCutReviewAssessment(ApiSchema):
+    timestamp_seconds: float = Field(ge=0, allow_inf_nan=False)
+    decision: Literal["no_issue", "continuity_issue"]
+    note: str | None = Field(default=None, max_length=1000)
+
+    @model_validator(mode="after")
+    def require_note_for_continuity_issue(self) -> "FilmCutReviewAssessment":
+        if self.decision == "continuity_issue" and (
+            self.note is None or not self.note.strip()
+        ):
+            raise ValueError("A note is required to record a cut-continuity issue.")
+        if self.note is not None:
+            self.note = self.note.strip() or None
+        return self
+
+
+class FilmMasterSyncVerificationUpdate(ApiSchema):
+    verified: bool = Field(strict=True)
+    note: str | None = Field(default=None, max_length=2000)
+    cut_reviews: list[FilmCutReviewAssessment] = Field(default_factory=list, max_length=1000)
+
+    @model_validator(mode="after")
+    def require_note_when_verified(self) -> "FilmMasterSyncVerificationUpdate":
+        if self.verified and (self.note is None or not self.note.strip()):
+            raise ValueError("A reviewer note is required to verify synchronization.")
+        if self.note is not None:
+            self.note = self.note.strip() or None
+        return self
+
+
 class FilmDailyFootageRead(ApiSchema):
     scene_id: str
     takes: list[FilmTakeRead]
     differences: list[FilmTakeDifference]
     checks: list[FilmTakeCheck]
+    visual_reviews: list[FilmTakeVisualReviewRead] = Field(default_factory=list)
 
 
 class FilmSceneDecisionUpdate(ApiSchema):

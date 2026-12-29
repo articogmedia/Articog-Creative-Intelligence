@@ -448,7 +448,7 @@ class ReviewApiTests(unittest.TestCase):
             {event["action"] for event in audit.json()["events"]},
         )
 
-    def test_daily_footage_take_uploads_are_consent_gated_scoped_and_incomplete(self) -> None:
+    def test_daily_footage_visual_review_requires_authorized_human_adjudication(self) -> None:
         project = self.client.post(
             "/api/v1/projects",
             headers={"Idempotency-Key": "film-takes-project-key-0001"},
@@ -580,10 +580,253 @@ class ReviewApiTests(unittest.TestCase):
         self.assertEqual(hair_difference["status"], "incomplete")
         self.assertTrue(hair_difference["needs_visual_review"])
         self.assertEqual(dialogue_difference["status"], "complete")
+        review_endpoint = (
+            f"/api/v1/projects/{project_id}/film-scenes/scene-01/"
+            "takes/1/visual-review"
+        )
+        review_payload = {
+            "previous_take_number": None,
+            "assessments": [
+                {"field": "props", "decision": "consistent"},
+                {"field": "hair", "decision": "difference", "note": "Hair is shorter."},
+                {"field": "costume", "decision": "consistent"},
+                {"field": "eye_line", "decision": "consistent"},
+                {"field": "screen_direction", "decision": "consistent"},
+            ],
+        }
+        self.assertEqual(
+            self.editor_client.post(review_endpoint, json=review_payload).status_code,
+            403,
+        )
+        invalid_review = self.client.post(
+            review_endpoint,
+            json={
+                **review_payload,
+                "assessments": review_payload["assessments"][:-1],
+            },
+        )
+        self.assertEqual(invalid_review.status_code, 422)
+        reviewed = self.client.post(review_endpoint, json=review_payload)
+        self.assertEqual(reviewed.status_code, 200, reviewed.text)
+        reviewed_body = reviewed.json()
+        self.assertEqual(len(reviewed_body["visual_reviews"]), 1)
+        self.assertEqual(
+            reviewed_body["visual_reviews"][0]["assessments"][1]["note"],
+            "Hair is shorter.",
+        )
+        self.assertTrue(
+            any(
+                check["field"] == "hair"
+                and check["status"] == "complete"
+                and "Human visual review recorded as difference" in check["message"]
+                for check in reviewed_body["checks"]
+            )
+        )
+        stale = self.client.post(
+            review_endpoint,
+            json={**review_payload, "previous_take_number": 2},
+        )
+        self.assertEqual(stale.status_code, 409)
         audit = self.client.get("/api/v1/audit-logs")
         actions = {event["action"] for event in audit.json()["events"]}
         self.assertIn("film.take.uploaded", actions)
         self.assertIn("film.takes.read", actions)
+        self.assertIn("film.take.visual_reviewed", actions)
+
+    def test_film_sync_verification_requires_a_reviewer_note_and_can_be_revoked(self) -> None:
+        project_response = self.client.post(
+            "/api/v1/projects",
+            headers={"Idempotency-Key": "film-sync-project-key-0001"},
+            json={
+                "name": "Film sync fixture",
+                "video_type": "feature_film",
+                "objective": "Verify final-master synchronization",
+                "audience": "Internal",
+                "platform_placement": "Internal",
+                "territory": "Global",
+                "language": "English",
+                "production_stage": "final_master",
+            },
+        )
+        self.assertEqual(project_response.status_code, 201, project_response.text)
+        project = project_response.json()
+        with SessionLocal() as session:
+            asset = Asset(
+                workspace_id="workspace-a",
+                project_id=project["id"],
+                idempotency_key="film-sync-asset-key-0001",
+                category="main_video",
+                original_filename="master.mp4",
+                storage_key="film-sync-master.mp4",
+                media_type="video/mp4",
+                size_bytes=64,
+            )
+            session.add(asset)
+            session.flush()
+            job = ReviewJob(
+                workspace_id="workspace-a",
+                project_id=project["id"],
+                main_asset_id=asset.id,
+                idempotency_key="film-sync-job-key-0001",
+                status="completed",
+                review_mode="film",
+                check_results_json=[
+                    {
+                        "check_id": "film_subtitle_audio_sync",
+                        "status": "incomplete",
+                        "message": "Transcript comparison needs a human review.",
+                        "measured_values": {"alignment_verified": False},
+                        "error_code": "SUBTITLE_SYNC_REQUIRES_HUMAN_REVIEW",
+                    },
+                    {
+                        "check_id": "film_caption_audio_sync",
+                        "status": "incomplete",
+                        "message": "Caption synchronization is not verified.",
+                        "measured_values": {"alignment_verified": False},
+                        "error_code": "CAPTION_CONTENT_SYNC_REQUIRES_REVIEW",
+                    },
+                    {
+                        "check_id": "film_credits_presence",
+                        "status": "incomplete",
+                        "message": "OCR screening needs human confirmation.",
+                        "measured_values": {
+                            "text_detected_frame_count": 1,
+                            "presence_verified": False,
+                        },
+                        "error_code": "CREDITS_REVIEW_REQUIRED",
+                    },
+                    {
+                        "check_id": "film_cut_continuity",
+                        "status": "incomplete",
+                        "message": "Possible cut flags require a human review.",
+                        "measured_values": {
+                            "cut_timestamps": [0.0, 4.25, 8.5],
+                            "possible_flags": [
+                                {"cut_time_seconds": 4.25, "estimated_change_time_seconds": 4.0}
+                            ],
+                            "heuristic_only": True,
+                        },
+                        "error_code": None,
+                    },
+                ],
+            )
+            session.add(job)
+            session.commit()
+            job_id = job.id
+
+        endpoint = (
+            f"/api/v1/jobs/{job_id}/film-master-checks/"
+            "film_subtitle_audio_sync/verification"
+        )
+        self.assertEqual(
+            self.editor_client.post(
+                endpoint,
+                json={"verified": True, "note": "Inspected the subtitle cues against speech."},
+            ).status_code,
+            403,
+        )
+        missing_note = self.client.post(endpoint, json={"verified": True, "note": " "})
+        self.assertEqual(missing_note.status_code, 422)
+
+        verified = self.client.post(
+            endpoint,
+            json={"verified": True, "note": "Inspected the subtitle cues against speech."},
+        )
+        self.assertEqual(verified.status_code, 200, verified.text)
+        verified_checks = {
+            check["check_id"]: check
+            for check in verified.json()["check_results"]
+        }
+        self.assertEqual(verified_checks["film_subtitle_audio_sync"]["status"], "complete")
+        self.assertEqual(verified_checks["film_caption_audio_sync"]["status"], "incomplete")
+        self.assertTrue(
+            verified_checks["film_subtitle_audio_sync"]["measured_values"][
+                "manual_verification"
+            ]["verified"]
+        )
+
+        credits_endpoint = (
+            f"/api/v1/jobs/{job_id}/film-master-checks/"
+            "film_credits_presence/verification"
+        )
+        verified_credits = self.client.post(
+            credits_endpoint,
+            json={
+                "verified": True,
+                "note": "Reviewed the ending and confirmed the expected credits are present.",
+            },
+        )
+        self.assertEqual(verified_credits.status_code, 200, verified_credits.text)
+        credits_check = next(
+            check
+            for check in verified_credits.json()["check_results"]
+            if check["check_id"] == "film_credits_presence"
+        )
+        self.assertEqual(credits_check["status"], "complete")
+        self.assertEqual(
+            credits_check["measured_values"]["text_detected_frame_count"],
+            1,
+        )
+
+        cut_endpoint = (
+            f"/api/v1/jobs/{job_id}/film-master-checks/"
+            "film_cut_continuity/verification"
+        )
+        incomplete_cuts = self.client.post(
+            cut_endpoint,
+            json={
+                "verified": True,
+                "note": "Reviewed the flagged edit.",
+                "cut_reviews": [
+                    {
+                        "timestamp_seconds": 4.25,
+                        "decision": "continuity_issue",
+                        "note": "The prop changes across the cut.",
+                    }
+                ],
+            },
+        )
+        self.assertEqual(incomplete_cuts.status_code, 422)
+        reviewed_cuts = self.client.post(
+            cut_endpoint,
+            json={
+                "verified": True,
+                "note": "Inspected each detected edit in the master.",
+                "cut_reviews": [
+                    {"timestamp_seconds": 4.25, "decision": "no_issue"},
+                    {
+                        "timestamp_seconds": 8.5,
+                        "decision": "continuity_issue",
+                        "note": "The screen direction reverses without an establishing shot.",
+                    },
+                ],
+            },
+        )
+        self.assertEqual(reviewed_cuts.status_code, 200, reviewed_cuts.text)
+        cut_check = next(
+            check
+            for check in reviewed_cuts.json()["check_results"]
+            if check["check_id"] == "film_cut_continuity"
+        )
+        self.assertEqual(cut_check["status"], "complete")
+        self.assertEqual(
+            len(cut_check["measured_values"]["manual_verification"]["cut_reviews"]),
+            2,
+        )
+
+        revoked = self.client.post(endpoint, json={"verified": False})
+        self.assertEqual(revoked.status_code, 200, revoked.text)
+        revoked_check = next(
+            check
+            for check in revoked.json()["check_results"]
+            if check["check_id"] == "film_subtitle_audio_sync"
+        )
+        self.assertEqual(revoked_check["status"], "incomplete")
+        self.assertNotIn("manual_verification", revoked_check["measured_values"])
+        audit = self.client.get("/api/v1/audit-logs")
+        actions = {event["action"] for event in audit.json()["events"]}
+        self.assertIn("film.master_check.verified", actions)
+        self.assertIn("film.master_check.unverified", actions)
 
     def test_film_scene_split_preview_requires_consent_and_preserves_pts(self) -> None:
         project = self.client.post(
@@ -2247,6 +2490,15 @@ class ReviewApiTests(unittest.TestCase):
         self.assertEqual(ranged_file.headers["accept-ranges"], "bytes")
         self.assertEqual(ranged_file.headers["content-length"], "5")
         self.assertEqual(ranged_file.content, payload[:5])
+        inline_signed = self.client.get(
+            f"/api/v1/assets/{asset['id']}/signed-url?inline=true",
+            headers=self.auth,
+        )
+        self.assertEqual(inline_signed.status_code, 200, inline_signed.text)
+        inline_path = urlsplit(inline_signed.json()["url"])
+        inline_response = self.client.get(inline_path.path + "?" + inline_path.query)
+        self.assertEqual(inline_response.status_code, 200, inline_response.text)
+        self.assertTrue(inline_response.headers["content-disposition"].startswith("inline;"))
 
         reference = self.client.post(
             f"/api/v1/projects/{project['id']}/assets",

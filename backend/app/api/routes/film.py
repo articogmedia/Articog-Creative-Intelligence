@@ -1,6 +1,7 @@
 import csv
 import io
 import json
+import math
 import re
 import zipfile
 from xml.etree import ElementTree
@@ -17,6 +18,7 @@ from sqlalchemy import select
 from app.api.deps import (
     AssetUploadDep,
     FilmConsentRecordDep,
+    FilmSceneAdjudicateDep,
     FilmSceneManageDep,
     SessionDep,
     WorkspaceDep,
@@ -24,12 +26,22 @@ from app.api.deps import (
 from app.core.config import get_settings
 from app.core.permissions import Permission, has_permission
 from app.core.security import AuthenticatedUser
-from app.db.models import Asset, ConsentRecord, FilmScene, Project, ProjectReference
+from app.db.models import (
+    Asset,
+    ConsentRecord,
+    FilmScene,
+    Finding,
+    Project,
+    ProjectReference,
+    ReviewJob,
+    utc_now,
+)
 from app.schemas.reviews import (
     AssetCategory,
     FilmConsentRead,
     FilmContinuityConflict,
     FilmDailyFootageRead,
+    FilmMasterSyncVerificationUpdate,
     FilmProcessingConsentRequest,
     FilmSceneDecisionUpdate,
     FilmSceneRead,
@@ -39,6 +51,8 @@ from app.schemas.reviews import (
     FilmScreenplayParseResponse,
     FilmTakeObservations,
     FilmTakeRead,
+    FilmTakeVisualReviewRead,
+    FilmTakeVisualReviewUpdate,
     VideoType,
 )
 from app.services.approvals import invalidate_project_approval
@@ -50,6 +64,7 @@ from app.services.film_timecodes import split_film_source
 from app.services.projects import get_project
 from app.services.ai.visual_review import _extract_document_text
 from app.services.approvals import invalidate_project_approval
+from app.services.status_assessment import derive_technical_status
 from app.services.storage import StorageError
 from app.services.uploads import delete_storage_file, store_upload
 
@@ -154,12 +169,64 @@ def _film_daily_footage_response(
     scene: FilmScene,
 ) -> FilmDailyFootageRead:
     takes = _load_film_takes(session, workspace_id, project_id, scene.scene_id)
-    differences, checks = compare_film_takes(scene.scene_id, scene.data_json, takes)
+    visual_reviews = _load_film_take_visual_reviews(
+        session,
+        workspace_id,
+        project_id,
+        scene.scene_id,
+    )
+    differences, checks = compare_film_takes(
+        scene.scene_id,
+        scene.data_json,
+        takes,
+        visual_reviews,
+    )
     return FilmDailyFootageRead(
         scene_id=scene.scene_id,
         takes=takes,
         differences=differences,
         checks=checks,
+        visual_reviews=visual_reviews,
+    )
+
+
+def _load_film_take_visual_reviews(
+    session: SessionDep,
+    workspace_id: str,
+    project_id: str,
+    scene_id: str,
+) -> list[FilmTakeVisualReviewRead]:
+    assets = session.scalars(
+        select(Asset).where(
+            Asset.workspace_id == workspace_id,
+            Asset.project_id == project_id,
+            Asset.deleted_at.is_(None),
+            Asset.category == AssetCategory.OTHER_SUPPORTING_MATERIALS.value,
+        )
+    ).all()
+    reviews: list[FilmTakeVisualReviewRead] = []
+    for asset in assets:
+        take = _film_take_metadata(asset)
+        if take is None or take.get("scene_id") != scene_id:
+            continue
+        stored_reviews = take.get("visual_reviews", [])
+        if not isinstance(stored_reviews, list):
+            continue
+        for stored_review in stored_reviews:
+            try:
+                reviews.append(
+                    FilmTakeVisualReviewRead.model_validate(
+                        {**stored_review, "take_number": take["take_number"]}
+                    )
+                )
+            except (TypeError, ValueError, ValidationError):
+                continue
+    return sorted(
+        reviews,
+        key=lambda review: (
+            review.take_number,
+            review.previous_take_number or 0,
+        ),
     )
 
 
@@ -563,6 +630,273 @@ def list_film_takes(
     _audit(session, user, "film.takes.read", "film_scene", f"{project.id}:{scene_id}")
     session.commit()
     return response
+
+
+@router.post(
+    "/projects/{project_id}/film-scenes/{scene_id}/takes/{take_number}/visual-review",
+    response_model=FilmDailyFootageRead,
+)
+def review_film_take_visual_continuity(
+    project_id: UUID,
+    scene_id: str,
+    take_number: int,
+    payload: FilmTakeVisualReviewUpdate,
+    user: FilmSceneAdjudicateDep,
+    session: SessionDep,
+) -> FilmDailyFootageRead:
+    project = _film_project(session, user.workspace_id, project_id)
+    consent = _consent_record(session, user.workspace_id, project.id)
+    if consent is None or not consent.granted or not isinstance(consent.details_json, dict):
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "FILM_CONSENT_REQUIRED",
+                "message": "Written processing consent is required before reviewing film takes.",
+            },
+        )
+    scene = session.scalar(
+        select(FilmScene).where(
+            FilmScene.workspace_id == user.workspace_id,
+            FilmScene.project_id == project.id,
+            FilmScene.scene_id == scene_id,
+        )
+    )
+    if scene is None:
+        raise HTTPException(status_code=404, detail={"code": "FILM_SCENE_NOT_FOUND"})
+
+    takes = _load_film_takes(session, user.workspace_id, project.id, scene_id)
+    current_index = next(
+        (index for index, take in enumerate(takes) if take.take_number == take_number),
+        None,
+    )
+    if current_index is None:
+        raise HTTPException(status_code=404, detail={"code": "FILM_TAKE_NOT_FOUND"})
+    expected_previous_take = (
+        takes[current_index - 1].take_number if current_index > 0 else None
+    )
+    if payload.previous_take_number != expected_previous_take:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "FILM_TAKE_COMPARISON_STALE",
+                "message": "Review the current adjacent take pair and try again.",
+            },
+        )
+
+    current_asset = session.scalar(
+        select(Asset).where(
+            Asset.id == str(takes[current_index].asset_id),
+            Asset.workspace_id == user.workspace_id,
+            Asset.project_id == project.id,
+            Asset.deleted_at.is_(None),
+        )
+    )
+    if current_asset is None:
+        raise HTTPException(status_code=404, detail={"code": "FILM_TAKE_NOT_FOUND"})
+    take_metadata = _film_take_metadata(current_asset)
+    if take_metadata is None:
+        raise HTTPException(status_code=409, detail={"code": "FILM_TAKE_METADATA_INVALID"})
+
+    reviewed_at = utc_now()
+    review_data = {
+        **payload.model_dump(mode="json"),
+        "reviewer_id": user.user_id,
+        "reviewer_name": user.display_name,
+        "reviewed_at": reviewed_at.isoformat(),
+    }
+    existing_reviews = take_metadata.get("visual_reviews", [])
+    if not isinstance(existing_reviews, list):
+        existing_reviews = []
+    current_asset.metadata_json = {
+        **(current_asset.metadata_json or {}),
+        "film_take": {
+            **take_metadata,
+            "visual_reviews": [
+                review
+                for review in existing_reviews
+                if not isinstance(review, dict)
+                or review.get("previous_take_number") != payload.previous_take_number
+            ]
+            + [review_data],
+        },
+    }
+    invalidate_project_approval(session, user.workspace_id, project.id)
+    _audit(
+        session,
+        user,
+        "film.take.visual_reviewed",
+        "film_take",
+        f"{project.id}:{scene_id}:{take_number}",
+        {
+            "previous_take_number": payload.previous_take_number,
+            "assessment_count": len(payload.assessments),
+            "difference_count": sum(
+                assessment.decision == "difference"
+                for assessment in payload.assessments
+            ),
+        },
+    )
+    session.commit()
+    return _film_daily_footage_response(
+        session,
+        user.workspace_id,
+        project.id,
+        scene,
+    )
+
+
+@router.post("/jobs/{job_id}/film-master-checks/{check_id}/verification")
+def verify_film_master_check(
+    job_id: UUID,
+    check_id: Literal[
+        "film_subtitle_audio_sync",
+        "film_caption_audio_sync",
+        "film_credits_presence",
+        "film_cut_continuity",
+    ],
+    payload: FilmMasterSyncVerificationUpdate,
+    user: FilmSceneAdjudicateDep,
+    session: SessionDep,
+) -> dict:
+    job = session.scalar(
+        select(ReviewJob).where(
+            ReviewJob.id == str(job_id),
+            ReviewJob.workspace_id == user.workspace_id,
+        )
+    )
+    if job is None:
+        raise HTTPException(status_code=404, detail={"code": "JOB_NOT_FOUND"})
+    project = get_project(session, user.workspace_id, UUID(job.project_id))
+    if project.video_type != VideoType.FEATURE_FILM.value or job.review_mode != "film":
+        raise HTTPException(status_code=409, detail={"code": "FILM_REVIEW_REQUIRED"})
+
+    check_results = list(job.check_results_json or [])
+    target_checks = [
+        check
+        for check in check_results
+        if isinstance(check, dict) and check.get("check_id") == check_id
+    ]
+    if not target_checks:
+        raise HTTPException(status_code=409, detail={"code": "FILM_MASTER_CHECK_NOT_AVAILABLE"})
+
+    check_labels = {
+        "film_subtitle_audio_sync": "subtitle synchronization",
+        "film_caption_audio_sync": "closed-caption synchronization",
+        "film_credits_presence": "ending-credit presence",
+        "film_cut_continuity": "visual cut continuity",
+    }
+    if payload.verified and check_id == "film_cut_continuity":
+        measured_values = target_checks[0].get("measured_values")
+        raw_cut_times = (
+            measured_values.get("cut_timestamps")
+            if isinstance(measured_values, dict)
+            and measured_values.get("heuristic_only") is True
+            else None
+        )
+        if not isinstance(raw_cut_times, list) or any(
+            not isinstance(timestamp, (int, float))
+            or isinstance(timestamp, bool)
+            or not math.isfinite(float(timestamp))
+            or timestamp < 0
+            for timestamp in raw_cut_times
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "FILM_CUT_TIMESTAMPS_NOT_AVAILABLE"},
+            )
+        expected_cut_times = sorted(
+            {round(float(timestamp), 2) for timestamp in raw_cut_times if timestamp > 0}
+        )
+        submitted_cut_times = [
+            round(assessment.timestamp_seconds, 2)
+            for assessment in payload.cut_reviews
+        ]
+        if (
+            len(submitted_cut_times) != len(set(submitted_cut_times))
+            or sorted(submitted_cut_times) != expected_cut_times
+        ):
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "code": "FILM_CUT_REVIEW_INCOMPLETE",
+                    "message": "Review every detected cut exactly once before marking the check complete.",
+                },
+            )
+    elif payload.cut_reviews:
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "FILM_CUT_REVIEWS_NOT_APPLICABLE"},
+        )
+
+    reviewed_at = utc_now()
+    for check in target_checks:
+        measured_values = check.get("measured_values")
+        if not isinstance(measured_values, dict):
+            measured_values = {}
+        existing_review = measured_values.get("manual_verification")
+        original_message = (
+            existing_review.get("original_message")
+            if isinstance(existing_review, dict)
+            and isinstance(existing_review.get("original_message"), str)
+            else check.get("message", "This check remains incomplete.")
+        )
+        if payload.verified:
+            measured_values["manual_verification"] = {
+                "verified": True,
+                "reviewer_id": user.user_id,
+                "reviewer_name": user.display_name,
+                "reviewed_at": reviewed_at.isoformat(),
+                "note": payload.note,
+                "original_message": original_message,
+                "cut_reviews": [
+                    assessment.model_dump(mode="json")
+                    for assessment in payload.cut_reviews
+                ],
+            }
+            check["status"] = "complete"
+            check["message"] = (
+                f"Human reviewer {user.display_name} verified "
+                f"{check_labels[check_id]}: {payload.note}"
+            )
+        else:
+            measured_values.pop("manual_verification", None)
+            check["status"] = "incomplete"
+            check["message"] = original_message
+        check["measured_values"] = measured_values
+
+    job.check_results_json = check_results
+    findings = session.scalars(
+        select(Finding).where(
+            Finding.workspace_id == user.workspace_id,
+            Finding.job_id == job.id,
+        )
+    ).all()
+    job.technical_status = derive_technical_status(
+        check_results,
+        [{"severity": finding.severity} for finding in findings],
+        video_type=project.video_type,
+        review_mode=job.review_mode,
+    )
+    invalidate_project_approval(session, user.workspace_id, project.id)
+    _audit(
+        session,
+        user,
+        "film.master_check.verified" if payload.verified else "film.master_check.unverified",
+        "review_job",
+        job.id,
+        {
+            "check_id": check_id,
+            "verified": payload.verified,
+            "cut_review_count": len(payload.cut_reviews),
+        },
+    )
+    session.commit()
+    return {
+        "job_id": job.id,
+        "check_id": check_id,
+        "check_results": check_results,
+        "technical_status": job.technical_status,
+    }
 
 
 @router.post(

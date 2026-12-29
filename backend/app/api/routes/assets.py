@@ -143,7 +143,12 @@ def validate_video(asset_id: UUID, workspace: AssetValidateDep, session: Session
 
 
 @router.get("/assets/{asset_id}/signed-url", response_model=SignedAssetUrl)
-def create_signed_asset_url(asset_id: UUID, workspace: AssetReadDep, session: SessionDep) -> SignedAssetUrl:
+def create_signed_asset_url(
+    asset_id: UUID,
+    workspace: AssetReadDep,
+    session: SessionDep,
+    inline: bool = Query(default=False),
+) -> SignedAssetUrl:
     settings = get_settings()
     if len(settings.asset_signing_secret) < 32:
         raise HTTPException(
@@ -159,6 +164,7 @@ def create_signed_asset_url(asset_id: UUID, workspace: AssetReadDep, session: Se
                 asset.storage_key,
                 SIGNED_URL_TTL_SECONDS,
                 asset.original_filename,
+                inline=inline,
             )
             if signed_url is not None:
                 url, expires_at = signed_url
@@ -169,10 +175,20 @@ def create_signed_asset_url(asset_id: UUID, workspace: AssetReadDep, session: Se
             detail={"code": "ASSET_STORAGE_UNAVAILABLE"},
         ) from error
     expiry = int((datetime.now(timezone.utc) + timedelta(seconds=SIGNED_URL_TTL_SECONDS)).timestamp())
-    message = f"{asset.id}.{workspace.workspace_id}.{expiry}".encode()
+    message = (
+        f"{asset.id}.{workspace.workspace_id}.{expiry}"
+        f"{'.inline' if inline else ''}"
+    ).encode()
     signature = hmac.new(settings.asset_signing_secret.encode(), message, hashlib.sha256).hexdigest()
+    query = {
+        "workspace": workspace.workspace_id,
+        "expires": expiry,
+        "signature": signature,
+    }
+    if inline:
+        query["inline"] = "true"
     return SignedAssetUrl(
-        url=f"/api/v1/assets/{asset.id}/download?{urlencode({'workspace': workspace.workspace_id, 'expires': expiry, 'signature': signature})}",
+        url=f"/api/v1/assets/{asset.id}/download?{urlencode(query)}",
         expires_at=datetime.fromtimestamp(expiry, tz=timezone.utc),
     )
 
@@ -185,6 +201,7 @@ def download_asset(
     workspace_id: str | None = Query(default=None, alias="workspace"),
     expires: int | None = None,
     signature: str | None = None,
+    inline: bool = Query(default=False),
 ) -> FileResponse:
     settings = get_settings()
     if (
@@ -196,7 +213,10 @@ def download_asset(
         or expires > int(datetime.now(timezone.utc).timestamp()) + SIGNED_URL_TTL_SECONDS
     ):
         raise HTTPException(status_code=403, detail={"code": "SIGNED_URL_INVALID"})
-    message = f"{asset_id}.{workspace_id}.{expires}".encode()
+    message = (
+        f"{asset_id}.{workspace_id}.{expires}"
+        f"{'.inline' if inline else ''}"
+    ).encode()
     expected = hmac.new(settings.asset_signing_secret.encode(), message, hashlib.sha256).hexdigest()
     if not hmac.compare_digest(signature, expected):
         raise HTTPException(status_code=403, detail={"code": "SIGNED_URL_INVALID"})
@@ -212,7 +232,7 @@ def download_asset(
         path,
         media_type=asset.media_type,
         filename=asset.original_filename,
-        content_disposition_type="attachment",
+        content_disposition_type="inline" if inline else "attachment",
     )
 
 

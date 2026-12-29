@@ -54,6 +54,8 @@ class StorageBackend(Protocol):
         storage_key: str,
         expires_seconds: int,
         download_name: str,
+        *,
+        inline: bool = False,
     ) -> tuple[str, datetime] | None: ...
 
 
@@ -129,8 +131,10 @@ class LocalDiskStorage:
         storage_key: str,
         expires_seconds: int,
         download_name: str,
+        *,
+        inline: bool = False,
     ) -> tuple[str, datetime] | None:
-        del storage_key, expires_seconds, download_name
+        del storage_key, expires_seconds, download_name, inline
         return None
 
 
@@ -280,6 +284,8 @@ class S3CompatibleStorage:
         storage_key: str,
         expires_seconds: int,
         download_name: str,
+        *,
+        inline: bool = False,
     ) -> tuple[str, datetime]:
         self._cache_path(storage_key)
         if not 1 <= expires_seconds <= 900:
@@ -288,7 +294,8 @@ class S3CompatibleStorage:
             "Bucket": self.bucket,
             "Key": storage_key,
             "ResponseContentDisposition": (
-                f"attachment; filename*=UTF-8''{quote(download_name, safe='')}"
+                f"{'inline' if inline else 'attachment'}; "
+                f"filename*=UTF-8''{quote(download_name, safe='')}"
             ),
         }
         try:

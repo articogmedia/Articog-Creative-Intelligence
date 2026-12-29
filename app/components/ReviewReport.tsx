@@ -2763,6 +2763,17 @@ export default function ReviewReport({
           {project?.video_type === "feature_film" && (
             <FilmReviewPanel
               projectId={project.id}
+              jobId={job?.id ?? null}
+              mainAssetId={job?.main_asset_id ?? null}
+              checkResults={job?.check_results_json ?? []}
+              onSyncUpdated={(updatedJobId, checks, status) => {
+                if (job?.id !== updatedJobId) return;
+                onCreativeAssessmentUpdated({
+                  ...job,
+                  check_results_json: checks,
+                  technical_status: status,
+                });
+              }}
               currentUserRole={currentUserRole}
               demoMode={demoMode}
               reviewMode={job?.review_mode}

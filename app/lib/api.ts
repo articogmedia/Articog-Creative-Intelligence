@@ -289,6 +289,18 @@ export type FilmDailyFootageResponse = {
     status: "complete" | "incomplete";
     message: string;
   }[];
+  visual_reviews: {
+    previous_take_number: number | null;
+    take_number: number;
+    assessments: {
+      field: "props" | "hair" | "costume" | "eye_line" | "screen_direction";
+      decision: "consistent" | "difference";
+      note: string | null;
+    }[];
+    reviewer_id: string;
+    reviewer_name: string;
+    reviewed_at: string;
+  }[];
 };
 
 export type FilmContinuityConflictResponse = {
@@ -775,6 +787,55 @@ export function getFilmTakes(
   );
 }
 
+export function reviewFilmTakeVisualContinuity(
+  projectId: string,
+  sceneId: string,
+  takeNumber: number,
+  payload: {
+    previous_take_number: number | null;
+    assessments: {
+      field: "props" | "hair" | "costume" | "eye_line" | "screen_direction";
+      decision: "consistent" | "difference";
+      note?: string | null;
+    }[];
+  },
+): Promise<FilmDailyFootageResponse> {
+  if (isDemoMode()) return demoUnavailable();
+  return requestJson(
+    `/projects/${projectId}/film-scenes/${encodeURIComponent(sceneId)}/takes/${takeNumber}/visual-review`,
+    "POST",
+    payload,
+  );
+}
+
+export function verifyFilmMasterCheck(
+  jobId: string,
+  checkId:
+    | "film_subtitle_audio_sync"
+    | "film_caption_audio_sync"
+    | "film_credits_presence"
+    | "film_cut_continuity",
+  verified: boolean,
+  note: string | null,
+  cutReviews: {
+    timestamp_seconds: number;
+    decision: "no_issue" | "continuity_issue";
+    note?: string | null;
+  }[] = [],
+): Promise<{
+  job_id: string;
+  check_id: string;
+  check_results: ReviewJobResponse["check_results_json"];
+  technical_status: ReviewJobResponse["technical_status"];
+}> {
+  if (isDemoMode()) return demoUnavailable();
+  return requestJson(
+    `/jobs/${jobId}/film-master-checks/${checkId}/verification`,
+    "POST",
+    { verified, note, cut_reviews: cutReviews },
+  );
+}
+
 export async function uploadFilmTake(
   projectId: string,
   sceneId: string,
@@ -1099,13 +1160,22 @@ export function getReviewJob(jobId: string): Promise<ReviewJobResponse> {
   return requestJson(`/jobs/${jobId}`, "GET");
 }
 
-export function getSignedAssetUrl(assetId: string): Promise<SignedAssetUrlResponse> {
+export function getSignedAssetUrl(
+  assetId: string,
+  inline = false,
+): Promise<SignedAssetUrlResponse> {
   if (isDemoMode()) {
     return Promise.resolve({ url: "#demo-sample", expires_at: "2099-01-01T00:00:00.000Z" });
   }
-  return requestJson<SignedAssetUrlResponse>(`/assets/${assetId}/signed-url`, "GET").then((response) => ({
+  const query = inline ? "?inline=true" : "";
+  return requestJson<SignedAssetUrlResponse>(
+    `/assets/${assetId}/signed-url${query}`,
+    "GET",
+  ).then((response) => ({
     ...response,
-    url: `/api/backend${response.url}`,
+    url: response.url.startsWith("/api/v1/")
+      ? `/api/backend${response.url}`
+      : response.url,
   }));
 }
 

@@ -1,13 +1,16 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   getFilmContinuityLedger,
   getFilmReviewGuidance,
   getFilmSceneExportPath,
   getFilmScenes,
   getFilmTakes,
+  getSignedAssetUrl,
   parseFilmScreenplay,
+  reviewFilmTakeVisualContinuity,
+  verifyFilmMasterCheck,
   saveFilmScene,
   splitFilmScenes,
   uploadFilmSceneTimeline,
@@ -128,18 +131,137 @@ function parseState(value: string, label: string): Record<string, string> {
   );
 }
 
+const VISUAL_CONTINUITY_FIELDS = [
+  "props",
+  "hair",
+  "costume",
+  "eye_line",
+  "screen_direction",
+] as const;
+type VisualContinuityField = (typeof VISUAL_CONTINUITY_FIELDS)[number];
+type FilmMasterReviewCheckId =
+  | "film_subtitle_audio_sync"
+  | "film_caption_audio_sync"
+  | "film_credits_presence"
+  | "film_cut_continuity";
+type VisualReviewChoice = {
+  decision: "" | "consistent" | "difference";
+  note: string;
+};
+type CutReviewChoice = {
+  decision: "" | "no_issue" | "continuity_issue";
+  note: string;
+};
+
+function isFilmMasterReviewCheckId(value: string): value is FilmMasterReviewCheckId {
+  return (
+    value === "film_subtitle_audio_sync" ||
+    value === "film_caption_audio_sync" ||
+    value === "film_credits_presence" ||
+    value === "film_cut_continuity"
+  );
+}
+
+function getManualFilmCheckVerification(
+  check: ReviewJobResponse["check_results_json"][number],
+): { verified: boolean; reviewer_name: string; note: string } | null {
+  const value = check.measured_values.manual_verification;
+  if (
+    typeof value !== "object" ||
+    value === null ||
+    !("verified" in value) ||
+    value.verified !== true ||
+    !("reviewer_name" in value) ||
+    typeof value.reviewer_name !== "string" ||
+    !("note" in value) ||
+    typeof value.note !== "string"
+  ) {
+    return null;
+  }
+  return {
+    verified: true,
+    reviewer_name: value.reviewer_name,
+    note: value.note,
+  };
+}
+
+function getFilmCutTimestamps(
+  check: ReviewJobResponse["check_results_json"][number],
+): number[] {
+  const raw = check.measured_values.cut_timestamps;
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter(
+      (timestamp): timestamp is number =>
+        typeof timestamp === "number" &&
+        Number.isFinite(timestamp) &&
+        timestamp > 0,
+    )
+    .map((timestamp) => Math.round(timestamp * 100) / 100);
+}
+
+function getSavedCutReview(
+  check: ReviewJobResponse["check_results_json"][number],
+  timestampSeconds: number,
+): CutReviewChoice {
+  const verification = check.measured_values.manual_verification;
+  if (
+    typeof verification !== "object" ||
+    verification === null ||
+    !("cut_reviews" in verification) ||
+    !Array.isArray(verification.cut_reviews)
+  ) {
+    return { decision: "", note: "" };
+  }
+  const saved = verification.cut_reviews.find(
+    (review) =>
+      typeof review === "object" &&
+      review !== null &&
+      "timestamp_seconds" in review &&
+      typeof review.timestamp_seconds === "number" &&
+      Math.round(review.timestamp_seconds * 100) / 100 === timestampSeconds,
+  );
+  if (
+    typeof saved !== "object" ||
+    saved === null ||
+    !("decision" in saved) ||
+    (saved.decision !== "no_issue" && saved.decision !== "continuity_issue")
+  ) {
+    return { decision: "", note: "" };
+  }
+  return {
+    decision: saved.decision,
+    note:
+      "note" in saved && typeof saved.note === "string"
+        ? saved.note
+        : "",
+  };
+}
+
 export default function FilmReviewPanel({
   projectId,
+  jobId,
+  mainAssetId,
+  checkResults,
   currentUserRole,
   demoMode,
   reviewMode,
   technicalStatus,
+  onSyncUpdated,
 }: {
   projectId: string;
+  jobId: string | null;
+  mainAssetId: string | null;
+  checkResults: ReviewJobResponse["check_results_json"];
   currentUserRole: UserRole | null;
   demoMode: boolean;
   reviewMode: ReviewJobResponse["review_mode"];
   technicalStatus: ReviewJobResponse["technical_status"];
+  onSyncUpdated: (
+    updatedJobId: string,
+    checks: ReviewJobResponse["check_results_json"],
+    status: ReviewJobResponse["technical_status"],
+  ) => void;
 }) {
   const [scenes, setScenes] = useState<FilmSceneResponse[]>([]);
   const [ledger, setLedger] = useState<FilmContinuityConflictResponse[]>([]);
@@ -172,6 +294,16 @@ export default function FilmReviewPanel({
   const [takeNumber, setTakeNumber] = useState("1");
   const [takeObservations, setTakeObservations] = useState("{}");
   const [takeReview, setTakeReview] = useState<FilmDailyFootageResponse | null>(null);
+  const [takePreviewUrls, setTakePreviewUrls] = useState<Record<string, string>>({});
+  const [visualReviewEdits, setVisualReviewEdits] = useState<
+    Record<string, VisualReviewChoice>
+  >({});
+  const [filmMasterPreviewUrl, setFilmMasterPreviewUrl] = useState("");
+  const [masterReviewNotes, setMasterReviewNotes] = useState<Record<string, string>>({});
+  const [cutReviewEdits, setCutReviewEdits] = useState<
+    Record<string, CutReviewChoice>
+  >({});
+  const filmMasterVideoRef = useRef<HTMLVideoElement | null>(null);
   const [decisionReason, setDecisionReason] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -184,9 +316,30 @@ export default function FilmReviewPanel({
 
   const loadTakes = useCallback(async (targetSceneId: string) => {
     setTakeReview(null);
+    setTakePreviewUrls({});
     if (!targetSceneId) return;
     try {
-      setTakeReview(await getFilmTakes(projectId, targetSceneId));
+      const response = await getFilmTakes(projectId, targetSceneId);
+      setTakeReview(response);
+      const previewResults = await Promise.all(
+        response.takes.map(async (take) => {
+          try {
+            const preview = await getSignedAssetUrl(take.asset_id, true);
+            return [take.asset_id, preview.url] as const;
+          } catch {
+            return null;
+          }
+        }),
+      );
+      const previewUrls = Object.fromEntries(
+        previewResults.filter(
+          (result): result is readonly [string, string] => result !== null,
+        ),
+      );
+      setTakePreviewUrls(previewUrls);
+      if (Object.keys(previewUrls).length !== response.takes.length) {
+        setError("Some take previews are unavailable; visual comparisons remain incomplete.");
+      }
     } catch {
       setError("Daily-footage takes could not be loaded. Check access and written consent.");
     }
@@ -221,6 +374,24 @@ export default function FilmReviewPanel({
     }
     void load();
   }, [currentUserRole, demoMode, load]);
+
+  useEffect(() => {
+    let active = true;
+    setFilmMasterPreviewUrl("");
+    if (demoMode || reviewMode !== "film" || !mainAssetId) return;
+    void getSignedAssetUrl(mainAssetId, true)
+      .then((preview) => {
+        if (active) setFilmMasterPreviewUrl(preview.url);
+      })
+      .catch(() => {
+        if (active) {
+          setError("The final-master preview is unavailable; manual checks remain incomplete.");
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [demoMode, mainAssetId, reviewMode]);
 
   function chooseScene(scene: FilmSceneResponse) {
     setSelectedId(scene.scene_id);
@@ -356,21 +527,210 @@ export default function FilmReviewPanel({
     setError("");
     setSaving(true);
     try {
-      setTakeReview(
-        await uploadFilmTake(
-          projectId,
-          selectedId,
-          parsedTakeNumber,
-          takeFile,
-          takeObservations,
-        ),
+      await uploadFilmTake(
+        projectId,
+        selectedId,
+        parsedTakeNumber,
+        takeFile,
+        takeObservations,
       );
       setTakeFile(null);
+      await loadTakes(selectedId);
     } catch {
       setError("The take could not be uploaded. Check written consent, scene, and observation fields.");
     } finally {
       setSaving(false);
     }
+  }
+
+  function visualReviewEditKey(
+    targetSceneId: string,
+    previousTakeNumber: number | null,
+    targetTakeNumber: number,
+    field: VisualContinuityField,
+  ): string {
+    return `${targetSceneId}:${previousTakeNumber ?? "ledger"}:${targetTakeNumber}:${field}`;
+  }
+
+  function getVisualReviewChoice(
+    targetSceneId: string,
+    previousTakeNumber: number | null,
+    targetTakeNumber: number,
+    field: VisualContinuityField,
+  ): VisualReviewChoice {
+    const key = visualReviewEditKey(
+      targetSceneId,
+      previousTakeNumber,
+      targetTakeNumber,
+      field,
+    );
+    const edit = visualReviewEdits[key];
+    if (edit) return edit;
+    const savedReview = takeReview?.visual_reviews.find(
+      (review) =>
+        review.take_number === targetTakeNumber &&
+        review.previous_take_number === previousTakeNumber,
+    );
+    const assessment = savedReview?.assessments.find((item) => item.field === field);
+    return assessment
+      ? { decision: assessment.decision, note: assessment.note ?? "" }
+      : { decision: "", note: "" };
+  }
+
+  function updateVisualReviewChoice(
+    targetSceneId: string,
+    previousTakeNumber: number | null,
+    targetTakeNumber: number,
+    field: VisualContinuityField,
+    update: Partial<VisualReviewChoice>,
+  ) {
+    const key = visualReviewEditKey(
+      targetSceneId,
+      previousTakeNumber,
+      targetTakeNumber,
+      field,
+    );
+    const current = getVisualReviewChoice(
+      targetSceneId,
+      previousTakeNumber,
+      targetTakeNumber,
+      field,
+    );
+    setVisualReviewEdits((edits) => ({
+      ...edits,
+      [key]: { ...current, ...update },
+    }));
+  }
+
+  async function saveVisualReview(
+    targetSceneId: string,
+    previousTakeNumber: number | null,
+    targetTakeNumber: number,
+  ) {
+    if (!takeReview || !takePreviewUrls[takeReview.takes.find(
+      (take) => take.take_number === targetTakeNumber,
+    )?.asset_id ?? ""]) {
+      setError("The take video is not available for inspection; no visual review was saved.");
+      return;
+    }
+    const assessments = VISUAL_CONTINUITY_FIELDS.map((field) => ({
+      field,
+      ...getVisualReviewChoice(
+        targetSceneId,
+        previousTakeNumber,
+        targetTakeNumber,
+        field,
+      ),
+    }));
+    if (
+      assessments.some(
+        ({ decision, note }) =>
+          !decision || (decision === "difference" && !note.trim()),
+      )
+    ) {
+      setError("Choose a visual result for each field and explain every difference.");
+      return;
+    }
+    setError("");
+    setSaving(true);
+    try {
+      setTakeReview(
+        await reviewFilmTakeVisualContinuity(projectId, targetSceneId, targetTakeNumber, {
+          previous_take_number: previousTakeNumber,
+          assessments: assessments.map(({ field, decision, note }) => ({
+            field,
+            decision: decision as "consistent" | "difference",
+            note: note.trim() || null,
+          })),
+        }),
+      );
+    } catch {
+      setError("The take comparison could not be recorded. Check your role and refresh the takes.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function saveMasterCheckVerification(
+    checkId: FilmMasterReviewCheckId,
+    verified: boolean,
+    cutReviews: {
+      timestamp_seconds: number;
+      decision: "no_issue" | "continuity_issue";
+      note?: string | null;
+    }[] = [],
+  ) {
+    if (!jobId || !filmMasterPreviewUrl) {
+      setError("The final master is unavailable for inspection; no sync result was recorded.");
+      return;
+    }
+    const note = masterReviewNotes[checkId]?.trim() ?? "";
+    if (verified && !note) {
+      setError("Record what you inspected before verifying synchronization.");
+      return;
+    }
+    setError("");
+    setSaving(true);
+    try {
+      const response = await verifyFilmMasterCheck(
+        jobId,
+        checkId,
+        verified,
+        note || null,
+        cutReviews,
+      );
+      onSyncUpdated(response.job_id, response.check_results, response.technical_status);
+    } catch {
+      setError("The final-master review could not be saved. Check your role and try again.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function saveCutContinuityReview(
+    check: ReviewJobResponse["check_results_json"][number],
+  ) {
+    if (
+      check.measured_values.heuristic_only !== true ||
+      !Array.isArray(check.measured_values.cut_timestamps)
+    ) {
+      setError("Cut timestamps are unavailable; visual cut review remains incomplete.");
+      return;
+    }
+    const cutReviews = getFilmCutTimestamps(check).map((timestampSeconds) => {
+      const key = `${check.check_id}:${timestampSeconds}`;
+      const choice = cutReviewEdits[key] ?? getSavedCutReview(check, timestampSeconds);
+      return {
+        timestamp_seconds: timestampSeconds,
+        decision: choice.decision,
+        note: choice.note.trim() || null,
+      };
+    });
+    if (
+      cutReviews.some(
+        ({ decision, note }) =>
+          !decision || (decision === "continuity_issue" && !note),
+      )
+    ) {
+      setError("Review every detected cut and describe each continuity issue.");
+      return;
+    }
+    await saveMasterCheckVerification(
+      "film_cut_continuity",
+      true,
+      cutReviews.map(({ timestamp_seconds, decision, note }) => ({
+        timestamp_seconds,
+        decision: decision as "no_issue" | "continuity_issue",
+        note,
+      })),
+    );
+  }
+
+  function seekFilmMaster(timestampSeconds: number) {
+    const player = filmMasterVideoRef.current;
+    if (!player) return;
+    player.currentTime = timestampSeconds;
+    player.focus();
   }
 
   function selectSplitSegment(segment: FilmSceneSplitSegment) {
@@ -497,6 +857,12 @@ export default function FilmReviewPanel({
   if (demoMode || currentUserRole === "client") return null;
 
   const selected = scenes.find((scene) => scene.scene_id === selectedId) ?? null;
+  const masterReviewChecks = checkResults.filter(
+    (
+      check,
+    ): check is (typeof check) & { check_id: FilmMasterReviewCheckId } =>
+      isFilmMasterReviewCheckId(check.check_id),
+  );
   const sceneDecisionCounts = summarizeFilmSceneDecisions(
     scenes.map((scene) => scene.decision),
   );
@@ -533,6 +899,192 @@ export default function FilmReviewPanel({
           <p>{error}</p>
           <p>Check the file or settings above, then try the action again.</p>
         </div>
+      )}
+      {reviewMode === "film" && jobId && masterReviewChecks.length > 0 && (
+        <section className="film-scene-form" aria-labelledby="film-sync-review-title">
+          <h3 className="section-title" id="film-sync-review-title">
+            Final-master human review
+          </h3>
+          <p className="small muted">
+            Machine transcript, OCR, and timestamp measurements are screening evidence, not proof.
+            Inspect the actual master before recording a result.
+          </p>
+          {filmMasterPreviewUrl ? (
+            <video
+              ref={filmMasterVideoRef}
+              controls
+              preload="metadata"
+              src={filmMasterPreviewUrl}
+              aria-label="Final master for synchronization review"
+            />
+          ) : (
+            <p className="small muted">Final-master video preview is unavailable.</p>
+          )}
+          {masterReviewChecks.map((check) => {
+            const checkId = check.check_id;
+            const verification = getManualFilmCheckVerification(check);
+            return (
+              <article className="film-take-visual-review" key={checkId}>
+                <h4 className="section-title">
+                  {checkId === "film_caption_audio_sync"
+                    ? "Closed-caption synchronization"
+                    : checkId === "film_subtitle_audio_sync"
+                      ? "Subtitle synchronization"
+                      : checkId === "film_credits_presence"
+                        ? "Ending credits presence"
+                        : "Visual cut continuity"}
+                </h4>
+                <p className="small">{check.message}</p>
+                {checkId === "film_credits_presence" && (
+                  <details>
+                    <summary>OCR sample text (screening only)</summary>
+                    <pre>
+                      {JSON.stringify(
+                        check.measured_values.text_samples ??
+                          "No OCR sample text is available.",
+                        null,
+                        2,
+                      )}
+                    </pre>
+                  </details>
+                )}
+                {checkId === "film_cut_continuity" && (
+                  <div className="film-cut-review-list">
+                    <p className="small muted">
+                      Detected cut times and motion flags are heuristic candidates. Review each
+                      detected cut in the master; do not treat an unflagged cut as certified.
+                    </p>
+                    <details>
+                      <summary>Possible heuristic flags</summary>
+                      <pre>
+                        {JSON.stringify(
+                          check.measured_values.possible_flags ??
+                            "No heuristic flag data is available.",
+                          null,
+                          2,
+                        )}
+                      </pre>
+                    </details>
+                    {check.measured_values.heuristic_only === true &&
+                    Array.isArray(check.measured_values.cut_timestamps) ? (
+                      getFilmCutTimestamps(check).length ? (
+                        getFilmCutTimestamps(check).map((timestampSeconds) => {
+                          const key = `${checkId}:${timestampSeconds}`;
+                          const choice =
+                            cutReviewEdits[key] ??
+                            getSavedCutReview(check, timestampSeconds);
+                          return (
+                            <div className="film-cut-review-item" key={key}>
+                              <button
+                                type="button"
+                                className="btn ghost"
+                                disabled={!filmMasterPreviewUrl}
+                                onClick={() => seekFilmMaster(timestampSeconds)}
+                              >
+                                Inspect cut at {timestampSeconds.toFixed(2)}s
+                              </button>
+                              <label className="field" htmlFor={`${key}-decision`}>
+                                <span>Visual continuity result</span>
+                                <select
+                                  id={`${key}-decision`}
+                                  className="input"
+                                  value={choice.decision}
+                                  onChange={(event) =>
+                                    setCutReviewEdits((edits) => ({
+                                      ...edits,
+                                      [key]: {
+                                        ...choice,
+                                        decision: event.target.value as CutReviewChoice["decision"],
+                                      },
+                                    }))
+                                  }
+                                >
+                                  <option value="">Select a result</option>
+                                  <option value="no_issue">No issue observed</option>
+                                  <option value="continuity_issue">Continuity issue</option>
+                                </select>
+                              </label>
+                              {choice.decision === "continuity_issue" && (
+                                <label className="field" htmlFor={`${key}-note`}>
+                                  <span>Describe the continuity issue</span>
+                                  <input
+                                    id={`${key}-note`}
+                                    className="input"
+                                    maxLength={1000}
+                                    value={choice.note}
+                                    onChange={(event) =>
+                                      setCutReviewEdits((edits) => ({
+                                        ...edits,
+                                        [key]: { ...choice, note: event.target.value },
+                                      }))
+                                    }
+                                  />
+                                </label>
+                              )}
+                            </div>
+                          );
+                        })
+                      ) : (
+                        <p className="small muted">
+                          No positive cut timestamps were measured. Review the master and record
+                          that no cuts were present.
+                        </p>
+                      )
+                    ) : (
+                      <p className="small muted">
+                        Cut detection did not return a usable timeline; this check cannot be verified.
+                      </p>
+                    )}
+                  </div>
+                )}
+                {verification && (
+                  <p className="small">
+                    Human-verified by {verification.reviewer_name}: {verification.note}
+                  </p>
+                )}
+                {canAdjudicate ? (
+                  <>
+                    <label className="field" htmlFor={`${checkId}-review-note`}>
+                      <span>What did you inspect?</span>
+                      <textarea
+                        id={`${checkId}-review-note`}
+                        className="textarea"
+                        maxLength={2000}
+                        value={masterReviewNotes[checkId] ?? verification?.note ?? ""}
+                        onChange={(event) =>
+                          setMasterReviewNotes((notes) => ({
+                            ...notes,
+                            [checkId]: event.target.value,
+                          }))
+                        }
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      className="btn ghost"
+                      disabled={saving || !filmMasterPreviewUrl}
+                      onClick={() =>
+                        checkId === "film_cut_continuity"
+                          ? void saveCutContinuityReview(check)
+                          : void saveMasterCheckVerification(checkId, !verification?.verified)
+                      }
+                    >
+                      {saving
+                        ? "Saving…"
+                        : verification
+                          ? "Revoke manual verification"
+                          : "Record manual verification"}
+                    </button>
+                  </>
+                ) : (
+                  <p className="small muted">
+                    A creative director or admin must complete this human review.
+                  </p>
+                )}
+              </article>
+            );
+          })}
+        </section>
       )}
       {canManage && (
         <section className="film-scene-form" aria-labelledby="film-screenplay-title">
@@ -900,6 +1452,142 @@ export default function FilmReviewPanel({
                         </li>
                       ))}
                     </ul>
+                    <h5 className="section-title">Visual continuity review</h5>
+                    {takeReview.takes.map((take, index) => {
+                      const previousTake = index > 0 ? takeReview.takes[index - 1] : null;
+                      const currentPreviewUrl = takePreviewUrls[take.asset_id];
+                      const previousPreviewUrl = previousTake
+                        ? takePreviewUrls[previousTake.asset_id]
+                        : null;
+                      return (
+                        <article
+                          className="film-take-visual-review"
+                          key={`visual-review-${take.asset_id}`}
+                        >
+                          <h6>
+                            {previousTake
+                              ? `Take ${previousTake.take_number} vs take ${take.take_number}`
+                              : `Scene ledger vs take ${take.take_number}`}
+                          </h6>
+                          <div className="film-take-video-pair">
+                            {previousTake && (
+                              <div>
+                                <span className="small">Take {previousTake.take_number}</span>
+                                {previousPreviewUrl ? (
+                                  <video
+                                    controls
+                                    preload="metadata"
+                                    src={previousPreviewUrl}
+                                    aria-label={`Video for take ${previousTake.take_number}`}
+                                  />
+                                ) : (
+                                  <p className="small muted">Take preview unavailable.</p>
+                                )}
+                              </div>
+                            )}
+                            <div>
+                              <span className="small">Take {take.take_number}</span>
+                              {currentPreviewUrl ? (
+                                <video
+                                  controls
+                                  preload="metadata"
+                                  src={currentPreviewUrl}
+                                  aria-label={`Video for take ${take.take_number}`}
+                                />
+                              ) : (
+                                <p className="small muted">Take preview unavailable.</p>
+                              )}
+                            </div>
+                          </div>
+                          {canAdjudicate ? (
+                            <>
+                              <p className="small muted">
+                                Inspect the footage. The ledger contains notes, not a reference video.
+                                Record a result only after comparing the available material.
+                              </p>
+                              {VISUAL_CONTINUITY_FIELDS.map((field) => {
+                                const choice = getVisualReviewChoice(
+                                  selectedId,
+                                  previousTake?.take_number ?? null,
+                                  take.take_number,
+                                  field,
+                                );
+                                const fieldId = `film-take-${take.take_number}-${field}`;
+                                return (
+                                  <div className="film-take-visual-field" key={field}>
+                                    <label className="field" htmlFor={fieldId}>
+                                      <span>{field.replaceAll("_", " ")}</span>
+                                      <select
+                                        id={fieldId}
+                                        className="input"
+                                        value={choice.decision}
+                                        onChange={(event) =>
+                                          updateVisualReviewChoice(
+                                            selectedId,
+                                            previousTake?.take_number ?? null,
+                                            take.take_number,
+                                            field,
+                                            {
+                                              decision: event.target.value as VisualReviewChoice["decision"],
+                                            },
+                                          )
+                                        }
+                                      >
+                                        <option value="">Select a visual result</option>
+                                        <option value="consistent">Consistent</option>
+                                        <option value="difference">Difference found</option>
+                                      </select>
+                                    </label>
+                                    {choice.decision === "difference" && (
+                                      <label className="field" htmlFor={`${fieldId}-note`}>
+                                        <span>Describe the difference</span>
+                                        <input
+                                          id={`${fieldId}-note`}
+                                          className="input"
+                                          value={choice.note}
+                                          maxLength={1000}
+                                          onChange={(event) =>
+                                            updateVisualReviewChoice(
+                                              selectedId,
+                                              previousTake?.take_number ?? null,
+                                              take.take_number,
+                                              field,
+                                              { note: event.target.value },
+                                            )
+                                          }
+                                        />
+                                      </label>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                              <button
+                                type="button"
+                                className="btn ghost"
+                                disabled={
+                                  saving ||
+                                  !currentPreviewUrl ||
+                                  Boolean(previousTake && !previousPreviewUrl)
+                                }
+                                onClick={() =>
+                                  void saveVisualReview(
+                                    selectedId,
+                                    previousTake?.take_number ?? null,
+                                    take.take_number,
+                                  )
+                                }
+                              >
+                                {saving ? "Saving…" : "Save visual review"}
+                              </button>
+                            </>
+                          ) : (
+                            <p className="small muted">
+                              A creative director or admin must record this visual review.
+                            </p>
+                          )}
+                        </article>
+                      );
+                    })}
                     <h5 className="section-title">Take differences</h5>
                     {takeReview.differences.length ? (
                       <ul>
